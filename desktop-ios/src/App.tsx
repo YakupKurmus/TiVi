@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, Film, Play, Plus, Radio, Search, Settings, Star, Tv } from 'lucide-react';
 import { VideoPlayer } from './components/VideoPlayer';
 import { loadXtream, parseM3u } from './parsers';
@@ -17,8 +17,37 @@ import {
 
 const LiveIcon = Radio;
 
+interface AppSettings {
+  startTab: AppTab;
+  autoLoad: boolean;
+  rememberChannel: boolean;
+  clock24: boolean;
+  compact: boolean;
+}
+const DEFAULT_SETTINGS: AppSettings = { startTab: 'live', autoLoad: true, rememberChannel: true, clock24: true, compact: false };
+const loadJson = <T,>(key: string, fallback: T): T => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
+  } catch {
+    return fallback;
+  }
+};
+const SHORTCUTS: [string, string][] = [
+  ['Strg/⌘ + 1 … 5', 'Zwischen Live TV, Filme, Serien, Suche, Einstellungen wechseln'],
+  ['Strg/⌘ + K  oder  /', 'Suche öffnen'],
+  ['Esc', 'Detailseite schließen / Player verlassen'],
+  ['Enter · Leertaste', 'Im Player: Senderliste (frei belegbar)'],
+  ['▲ ▼', 'Im Player: Sender wechseln'],
+  ['F', 'Favorit setzen'],
+  ['P', 'Bild-in-Bild'],
+  ['M', 'Einstellungen öffnen']
+];
+
 export function App() {
-  const [tab, setTab] = useState<AppTab>('live');
+  const [settings, setSettings] = useState<AppSettings>(() => loadJson('tivi_settings', DEFAULT_SETTINGS));
+  const [tab, setTab] = useState<AppTab>(() => loadJson('tivi_settings', DEFAULT_SETTINGS).startTab);
+  const searchRef = useRef<HTMLInputElement>(null);
   const [channels, setChannels] = useState<Channel[]>(DEMO_CHANNELS);
   const [vodItems, setVodItems] = useState<VodItem[]>(DEMO_VOD);
   const [group, setGroup] = useState<string>('Deutschland');
@@ -40,7 +69,7 @@ export function App() {
   const [vodGenre, setVodGenre] = useState<string>('Alle');
   const [vodDetail, setVodDetail] = useState<VodItem | null>(null);
   const [search, setSearch] = useState<string>('');
-  const [settingsSection, setSettingsSection] = useState<'playlist' | 'remote' | 'about'>('playlist');
+  const [settingsSection, setSettingsSection] = useState<'playlist' | 'general' | 'remote' | 'keys' | 'about'>('playlist');
   const [remoteContext, setRemoteContext] = useState<RemoteContext>('Player');
   const [remoteBindings, setRemoteBindings] = useState<Record<RemoteContext, RemoteBinding[]>>(() => {
     try {
@@ -50,25 +79,66 @@ export function App() {
       return DEFAULT_REMOTE_BINDINGS;
     }
   });
-  const [playlist, setPlaylist] = useState<PlaylistConfig>({
-    type: 'demo',
-    m3uUrl: '',
-    epgUrl: '',
-    xtreamHost: '',
-    xtreamUser: '',
-    xtreamPass: ''
-  });
+  const [playlist, setPlaylist] = useState<PlaylistConfig>(() =>
+    loadJson<PlaylistConfig>('tivi_playlist', { type: 'demo', m3uUrl: '', epgUrl: '', xtreamHost: '', xtreamUser: '', xtreamPass: '' })
+  );
   const [status, setStatus] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [showReminder, setShowReminder] = useState(false);
-  const [clock, setClock] = useState(() => new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }));
+  const [clock, setClock] = useState(() => new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', hour12: !loadJson('tivi_settings', DEFAULT_SETTINGS).clock24 }));
 
   useEffect(() => {
     const id = setInterval(() => {
-      setClock(new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }));
+      setClock(new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', hour12: !loadJson('tivi_settings', DEFAULT_SETTINGS).clock24 }));
     }, 15000);
     return () => clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    localStorage.setItem('tivi_settings', JSON.stringify(settings));
+  }, [settings]);
+
+  useEffect(() => {
+    localStorage.setItem('tivi_playlist', JSON.stringify(playlist));
+  }, [playlist]);
+
+  // Auto-load last playlist + last channel on start
+  useEffect(() => {
+    if (settings.autoLoad && playlist.type !== 'demo') handleLoadPlaylist();
+    if (settings.rememberChannel) {
+      const last = localStorage.getItem('tivi_last_channel');
+      const found = DEMO_CHANNELS.find((c) => c.id === last);
+      if (found) setSelectedChannel(found);
+    }
+  }, []);
+
+  // Global keyboard shortcuts (Desktop)
+  useEffect(() => {
+    if (playerState.open) return;
+    const h = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      const typing = !!el && ['INPUT', 'TEXTAREA'].includes(el.tagName);
+      const mod = e.ctrlKey || e.metaKey;
+      const order: AppTab[] = ['live', 'movies', 'series', 'search', 'settings'];
+      if (mod && /^[1-5]$/.test(e.key)) {
+        e.preventDefault();
+        setTab(order[Number(e.key) - 1]);
+        setVodDetail(null);
+      } else if ((mod && e.key.toLowerCase() === 'k') || (!typing && e.key === '/')) {
+        e.preventDefault();
+        setTab('search');
+        setVodDetail(null);
+        setTimeout(() => searchRef.current?.focus(), 30);
+      } else if (e.key === 'Escape') {
+        if (typing) el?.blur();
+        else setVodDetail(null);
+      } else if (!typing && !mod && e.key.toLowerCase() === 'm') {
+        setTab('settings');
+      }
+    };
+    window.addEventListener('keydown', h);
+    return () => window.removeEventListener('keydown', h);
+  }, [playerState.open]);
 
   useEffect(() => {
     localStorage.setItem('tivi_favs', JSON.stringify(Array.from(favorites)));
@@ -100,6 +170,7 @@ export function App() {
 
   const openChannel = (ch: Channel) => {
     setSelectedChannel(ch);
+    localStorage.setItem('tivi_last_channel', ch.id);
     setPlayerState({
       open: true,
       url: ch.streamUrl,
@@ -178,6 +249,11 @@ export function App() {
         onToggleFavorite={toggleFav}
         onDismissReminder={() => setShowReminder(false)}
         onClose={() => setPlayerState((p) => ({ ...p, open: false }))}
+        bindings={remoteBindings.Player}
+        onOpenSettings={() => {
+          setPlayerState((p) => ({ ...p, open: false }));
+          setTab('settings');
+        }}
       />
     );
   }
@@ -192,7 +268,7 @@ export function App() {
   ];
 
   return (
-    <div className="h-full flex flex-col gap-4 safe-pad overflow-hidden">
+    <div className={`h-full flex flex-col ${settings.compact ? 'gap-2 text-[13px]' : 'gap-4'} safe-pad overflow-hidden`}>
       {/* Top Apple TV floating glass pill nav bar */}
       <header className="flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2.5">
@@ -211,6 +287,7 @@ export function App() {
                 setVodDetail(null);
                 setVodGenre('Alle');
               }}
+              title={`Strg/⌘ + ${tabs.findIndex((x) => x.id === t.id) + 1}`}
               className={`px-3.5 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
                 tab === t.id ? 'pill-active font-semibold' : 'text-white/75 hover:text-white'
               }`}
@@ -221,7 +298,7 @@ export function App() {
           ))}
         </nav>
 
-        <span className="text-sm font-medium text-white/75 tabular-nums">{clock}</span>
+        <span className="text-sm font-medium text-white/75 tabular-nums" title="Strg/⌘+K = Suche">{clock}</span>
       </header>
 
       <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -399,15 +476,17 @@ export function App() {
         ) : tab === 'search' ? (
           <div className="space-y-4 flex-1 overflow-y-auto">
             <input
+              ref={searchRef}
+              autoFocus
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Sender, Filme oder Serien suchen…"
-              className="w-full max-w-md px-4 py-2.5 rounded-2xl glass text-sm outline-none focus:border-white"
+              className="w-full max-w-xl px-4 py-2.5 rounded-2xl glass text-sm outline-none focus:border-white sticky top-0 z-10"
             />
             <div>
               <h3 className="text-sm font-semibold mb-2 text-white/80">Live-Sender</h3>
               <div className="flex flex-wrap gap-2.5">
-                {channels.filter((c) => !search || c.name.toLowerCase().includes(search.toLowerCase())).slice(0, 8).map((c) => (
+                {channels.filter((c) => !search || c.name.toLowerCase().includes(search.toLowerCase())).slice(0, 40).map((c) => (
                   <button key={c.id} onClick={() => openChannel(c)} className="glass rounded-2xl px-4 py-3 text-left tv-tile transition cursor-pointer">
                     <div className="text-sm font-semibold">{c.name}</div>
                     <div className="text-xs opacity-65">{c.group} • {c.badge}</div>
@@ -433,7 +512,9 @@ export function App() {
               <div className="hidden md:block text-[11px] font-semibold text-white/45 px-3 py-1">EINSTELLUNGEN</div>
               {([
                 ['playlist', 'Wiedergabelisten'],
+                ['general', 'Allgemein'],
                 ['remote', 'Fernbedienung'],
+                ['keys', 'Tastenkürzel'],
                 ['about', 'Über TiVi']
               ] as const).map(([id, label]) => (
                 <button
@@ -525,6 +606,72 @@ export function App() {
                 </div>
               )}
 
+              {settingsSection === 'general' && (
+                <div className="space-y-3 max-w-2xl">
+                  <h2 className="text-2xl font-semibold">Allgemein</h2>
+                  <div className="glass rounded-2xl p-4 flex items-center justify-between gap-3">
+                    <span className="text-sm font-medium">Start-Bereich</span>
+                    <select
+                      value={settings.startTab}
+                      onChange={(e) => setSettings((v) => ({ ...v, startTab: e.target.value as AppTab }))}
+                      className="bg-white/10 rounded-full px-3 py-1.5 text-xs outline-none"
+                    >
+                      {tabs.map((t) => (
+                        <option key={t.id} value={t.id} className="text-black">{t.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  {([
+                    ['autoLoad', 'Letzte Playlist beim Start automatisch laden'],
+                    ['rememberChannel', 'Zuletzt gesehenen Sender merken'],
+                    ['clock24', '24-Stunden-Uhr'],
+                    ['compact', 'Kompakte Darstellung (mehr Inhalt, kleinere Abstände)']
+                  ] as [keyof AppSettings, string][]).map(([key, label]) => (
+                    <button
+                      key={key}
+                      onClick={() => setSettings((v) => ({ ...v, [key]: !v[key] }))}
+                      className="w-full glass rounded-2xl p-4 flex items-center justify-between text-left tv-tile transition cursor-pointer"
+                    >
+                      <span className="text-sm font-medium">{label}</span>
+                      <span className={`w-11 h-6 rounded-full p-0.5 transition ${settings[key] ? 'bg-white' : 'bg-white/20'}`}>
+                        <span className={`block w-5 h-5 rounded-full transition ${settings[key] ? 'translate-x-5 bg-black' : 'bg-white'}`} />
+                      </span>
+                    </button>
+                  ))}
+                  <div className="flex flex-wrap gap-2 pt-2">
+                    <button
+                      onClick={() => { setFavorites(new Set()); setStatus('Favoriten gelöscht'); }}
+                      className="px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold cursor-pointer"
+                    >
+                      Favoriten löschen
+                    </button>
+                    <button
+                      onClick={() => {
+                        if (!confirm('Alle Einstellungen zurücksetzen?')) return;
+                        ['tivi_settings', 'tivi_playlist', 'tivi_remote', 'tivi_favs', 'tivi_last_channel'].forEach((k) => localStorage.removeItem(k));
+                        location.reload();
+                      }}
+                      className="px-4 py-2 rounded-full bg-red-500/30 hover:bg-red-500/50 text-xs font-semibold cursor-pointer"
+                    >
+                      Alles zurücksetzen
+                    </button>
+                  </div>
+                  {status && <div className="text-xs text-white/70">{status}</div>}
+                </div>
+              )}
+
+              {settingsSection === 'keys' && (
+                <div className="space-y-3 max-w-2xl">
+                  <h2 className="text-2xl font-semibold">Tastenkürzel</h2>
+                  {SHORTCUTS.map(([k, d]) => (
+                    <div key={k} className="glass rounded-2xl px-4 py-3 flex items-center justify-between gap-4">
+                      <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-white/15 whitespace-nowrap">{k}</span>
+                      <span className="text-sm text-white/80 text-right">{d}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {settingsSection === 'remote' && (
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -546,6 +693,12 @@ export function App() {
                       ))}
                     </div>
                   </div>
+                  <button
+                    onClick={() => setRemoteBindings(DEFAULT_REMOTE_BINDINGS)}
+                    className="px-4 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold cursor-pointer"
+                  >
+                    Auf Standard zurücksetzen
+                  </button>
                   <div className="space-y-2">
                     {remoteBindings[remoteContext].map((row, idx) => (
                       <button
@@ -566,7 +719,7 @@ export function App() {
 
               {settingsSection === 'about' && (
                 <div className="space-y-3 max-w-2xl">
-                  <h2 className="text-2xl font-semibold">TiVi Multi-Plattform (v0.1.0)</h2>
+                  <h2 className="text-2xl font-semibold">TiVi Multi-Plattform (v0.2.0)</h2>
                   <p className="text-sm text-white/75 leading-relaxed">
                     Läuft nativ auf <strong>Windows</strong> &amp; <strong>macOS</strong> (Electron Desktop-App) sowie auf <strong>iPhone &amp; iPad (iOS)</strong> als installierbare Web-App (Safari → Teilen → Zum Home-Bildschirm) – im identischen Apple-TV-(tvOS)-Milchglas-Design wie die Android-TV-Version.
                   </p>

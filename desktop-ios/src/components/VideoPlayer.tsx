@@ -1,7 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import { Bell, PictureInPicture2, Star, Tv, X } from 'lucide-react';
-import { Channel } from '../types';
+import { Channel, RemoteBinding } from '../types';
+
+const BADGE_KEYS: Record<string, string[]> = {
+  Enter: ['Enter'], Space: [' '], '▲▼': ['ArrowUp', 'ArrowDown'], '◀': ['ArrowLeft'], '▶': ['ArrowRight'], Esc: ['Escape'], M: ['m'], F: ['f'], P: ['p']
+};
 
 interface VideoPlayerProps {
   streamUrl: string;
@@ -19,6 +23,8 @@ interface VideoPlayerProps {
   onToggleFavorite: (id: string) => void;
   onDismissReminder: () => void;
   onClose: () => void;
+  bindings?: RemoteBinding[];
+  onOpenSettings?: () => void;
 }
 
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
@@ -36,7 +42,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onZap,
   onToggleFavorite,
   onDismissReminder,
-  onClose
+  onClose,
+  bindings,
+  onOpenSettings
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [showList, setShowList] = useState(false);
@@ -79,29 +87,48 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
   }, [streamUrl]);
 
-  // Keyboard / remote control shortcuts
+  // Keyboard / remote control shortcuts (freely remappable in Settings → Fernbedienung)
   useEffect(() => {
+    const run = (action: string, key: string) => {
+      switch (action) {
+        case 'Senderliste öffnen': setShowList((v) => !v); break;
+        case 'Schnellmenü öffnen': setShowInfo(true); setShowList(true); break;
+        case 'Sender wechseln': onZap(key === 'ArrowUp' ? -1 : 1); break;
+        case 'Vorheriger Sender': onZap(-1); break;
+        case 'Info-Leiste anzeigen': setShowInfo((v) => !v); break;
+        case 'TV-Guide öffnen': onClose(); break;
+        case 'Einstellungen öffnen': onOpenSettings ? onOpenSettings() : onClose(); break;
+        case 'Zu Favoriten': if (activeChannel) onToggleFavorite(activeChannel.id); break;
+        case 'Bild-in-Bild': togglePipRef.current(); break;
+      }
+    };
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (showList) setShowList(false);
-        else onClose();
-      } else if (e.key === 'Enter' || e.key === ' ') {
+      const t = e.target as HTMLElement | null;
+      if (t && ['INPUT', 'TEXTAREA'].includes(t.tagName)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'Escape' && showList) { setShowList(false); return; }
+      if (showList && e.key.startsWith('Arrow')) return;
+      const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+      const row = (bindings || []).find((r) => (BADGE_KEYS[r.badge] || []).includes(k));
+      if (row) {
+        e.preventDefault();
+        run(row.action, e.key);
+      } else if (k === 'Escape') {
+        onClose();
+      } else if (k === 'f' && activeChannel) {
+        onToggleFavorite(activeChannel.id);
+      } else if (k === 'p') {
+        togglePipRef.current();
+      } else if (k === 'Enter' || k === ' ') {
         e.preventDefault();
         setShowList((v) => !v);
-      } else if (e.key === 'ArrowUp' && !showList) {
-        onZap(-1);
-      } else if (e.key === 'ArrowDown' && !showList) {
-        onZap(1);
-      } else if (e.key === 'ArrowRight' && !showList) {
-        setShowInfo((v) => !v);
-      } else if (e.key.toLowerCase() === 'f' && activeChannel) {
-        onToggleFavorite(activeChannel.id);
       }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [showList, activeChannel, onClose, onZap, onToggleFavorite]);
+  }, [showList, activeChannel, bindings, onClose, onZap, onToggleFavorite, onOpenSettings]);
 
+  const togglePipRef = useRef<() => void>(() => {});
   const togglePip = async () => {
     try {
       const video = videoRef.current;
@@ -112,6 +139,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       // PiP unavailable
     }
   };
+
+  togglePipRef.current = togglePip;
 
   return (
     <div className="fixed inset-0 z-50 bg-black flex flex-col justify-between overflow-hidden">
