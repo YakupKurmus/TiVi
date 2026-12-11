@@ -8,13 +8,15 @@ Eine saubere **IPTV-App** im **Apple TV (tvOS) Milchglas-Design** (Obsidian-Hint
 | **Android TV & Fire TV** | `app/` (Kotlin, Jetpack Compose, Media3 ExoPlayer) | `gradle :app:assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk` |
 | **Windows** | `desktop-ios/` (Electron + React + TypeScript + `hls.js`) | `cd desktop-ios && npm install && npm run build:win` |
 | **macOS** | `desktop-ios/` (Electron + React + TypeScript + `hls.js`) | `cd desktop-ios && npm install && npm run build:mac` |
-| **iOS (iPhone / iPad)** | `desktop-ios/` (Installierbare PWA + natives Safari HLS) | `cd desktop-ios && npm run build` (hosten & in Safari: *Teilen → Zum Home-Bildschirm*) |
+| **iOS (native `.ipa`)** | `ios/` (Swift + `WKWebView` + XcodeGen, bündelt `desktop-ios/dist`) | Automatisch über GitHub Actions → `TiVi-v1.0.0-iOS-unsigned.ipa` (Installation via Sideloadly / AltStore / SideStore / TrollStore) |
+| **iOS (Web-App / PWA)** | `desktop-ios/` (Installierbare PWA + natives Safari HLS) | Live unter https://yakupkurmus.github.io/TiVi/ (Safari: *Teilen → Zum Home-Bildschirm*) |
 
 ## Automatische Builds (GitHub Actions)
-Mit jedem Push auf `main` baut [`.github/workflows/build-all.yml`](.github/workflows/build-all.yml) automatisch:
-- `TiVi-Android-TV-APK` (Android TV & Fire TV)
-- `TiVi-Windows-Installer` (Windows `.exe`)
-- `TiVi-macOS-App` (macOS `.dmg` & `.zip`)
+Mit jedem Push auf `main` (und automatisch als Release bei jedem `v*`-Tag) baut [`.github/workflows/build-all.yml`](.github/workflows/build-all.yml):
+- `TiVi-Android-TV-APK` (Android TV & Fire TV `.apk`)
+- `TiVi-iOS-IPA` (iPhone & iPad native `.ipa`, unsigniert für Sideloading)
+- `TiVi-Windows-Installer` (Windows Installer & Portable `.exe`)
+- `TiVi-macOS-App` (macOS Apple Silicon & Intel `.dmg` & `.zip`)
 - `TiVi-iOS-PWA-Bundle` (iOS Web-App / PWA)
 
 Die fertigen Dateien findest du im Repository unter dem Tab **Actions → letzter Workflow-Lauf → Artifacts**.

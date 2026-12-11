@@ -81,6 +81,54 @@ jobs:
           name: TiVi-iOS-PWA-Bundle
           path: desktop-ios/dist
 
+  ios-ipa:
+    name: iOS App (.ipa)
+    needs: ios-pwa
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: TiVi-iOS-PWA-Bundle
+          path: ios/web
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+      - name: Build unsigned iOS .ipa
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          rm -f web/.gitkeep
+          xcodegen generate
+          xcodebuild \
+            -project TiVi.xcodeproj \
+            -scheme TiVi \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+
+          APP_PATH="build/Build/Products/Release-iphoneos/TiVi.app"
+          test -d "$APP_PATH"
+          test -f "$APP_PATH/TiVi"
+          test -f "$APP_PATH/web/index.html"
+
+          mkdir -p out/Payload
+          cp -R "$APP_PATH" out/Payload/
+          (cd out && zip -qr TiVi-iOS-unsigned.ipa Payload)
+          ls -lh out/TiVi-iOS-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TiVi-iOS-IPA
+          path: ios/out/TiVi-iOS-unsigned.ipa
+
   deploy-ios-pages:
     name: Deploy iOS PWA to GitHub Pages
     if: github.ref == 'refs/heads/main'
@@ -111,7 +159,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [ android-tv, desktop-windows, desktop-macos, ios-pwa ]
+    needs: [ android-tv, desktop-windows, desktop-macos, ios-pwa, ios-ipa ]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -136,6 +184,9 @@ jobs:
           cp release-artifacts/TiVi-macOS-App/*.dmg upload/
           cp release-artifacts/TiVi-macOS-App/*.zip upload/
 
+          # iOS native IPA (unsigned, for AltStore / SideStore / Sideloadly / TrollStore)
+          cp release-artifacts/TiVi-iOS-IPA/TiVi-iOS-unsigned.ipa "upload/TiVi-${TAG}-iOS-unsigned.ipa"
+
           # iOS PWA Bundle (.zip for self-hosting)
           (cd release-artifacts/TiVi-iOS-PWA-Bundle && zip -qr "../../upload/TiVi-${TAG}-iOS-PWA.zip" .)
 
@@ -157,14 +208,15 @@ jobs:
           | Plattform | Datei / Link | Installation |
           |---|---|---|
           | **Android TV & Fire TV** | `TiVi-v1.0.0-Android-TV-FireTV.apk` | Sideload per *Downloader*-App, USB-Stick oder `adb install` (100 % Fernbedienung, ohne Touch) |
-          | **Windows** | `TiVi Setup 1.0.0.exe` (Installer) / `TiVi 1.0.0.exe` (Portable) | Ausführen (bei SmartScreen: *Weitere Informationen → Trotzdem ausführen*) |
+          | **iPhone & iPad (native `.ipa`)** | `TiVi-v1.0.0-iOS-unsigned.ipa` | Installation per **Sideloadly**, **AltStore**, **SideStore** (mit kostenloser Apple-ID) oder **TrollStore** — inkl. HTTP-IPTV-Support ohne CORS-Sperre & nativem PiP |
+          | **iPhone & iPad (Web-App)** | **https://yakupkurmus.github.io/TiVi/** (oder `TiVi-v1.0.0-iOS-PWA.zip`) | Ohne PC direkt in Safari öffnen → *Teilen* → *Zum Home-Bildschirm* |
+          | **Windows** | `TiVi.Setup.1.0.0.exe` (Installer) / `TiVi.1.0.0.exe` (Portable) | Ausführen (bei SmartScreen: *Weitere Informationen → Trotzdem ausführen*) |
           | **macOS** | `TiVi-1.0.0-arm64.dmg` (Apple Silicon M1–M4) / `TiVi-1.0.0.dmg` (Intel) | `.dmg` öffnen & in *Programme* ziehen (bei Gatekeeper: Rechtsklick → *Öffnen*) |
-          | **iPhone & iPad (iOS)** | Live Web-App: **https://yakupkurmus.github.io/TiVi/** (oder `TiVi-v1.0.0-iOS-PWA.zip`) | In Safari öffnen → *Teilen* → *Zum Home-Bildschirm* |
 
           ### Highlights in v1.0.0
           - **Android TV & Fire TV**: 100 % D-Pad/Fernbedienungs-Navigation, Kurz-/Lang-OK, Kanalnummern `0–9`, Media- & Farbtasten, 5 % Overscan-Safe-Area, Standby-Schutz (`FLAG_KEEP_SCREEN_ON`)
+          - **iPhone & iPad (iOS `.ipa` & PWA)**: Eigene Touch-Oberfläche (untere Milchglas-Tab-Leiste, Safe-Areas, Vollbild-Player mit Wisch-Zapping, Senderlisten-Bottom-Sheet, Bild-im-Bild); die native `.ipa` umgeht zusätzlich Browser-CORS-Sperren für M3U/Xtream-Server und unterstützt unverschlüsselte HTTP-Streams
           - **Windows & macOS**: Electron-Desktop-App mit konfigurierbarer Tastenbelegung, globalen Tastenkürzeln (`Strg/⌘+1–5`, `Strg/⌘+K`), persistenten Playlists & kompaktem Modus
-          - **iPhone (iOS)**: Eigene Touch-Oberfläche (untere Milchglas-Tab-Leiste, Safe-Areas, Vollbild-Player mit Wisch-Zapping, Senderlisten-Bottom-Sheet, Bild-im-Bild & PNG-Home-Icon)
           EOF
 
           if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
