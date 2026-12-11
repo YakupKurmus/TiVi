@@ -12,3 +12,7 @@ app/build/
 *.aab
 *.keystore
 *.jks
+desktop-ios/node_modules/
+desktop-ios/dist/
+desktop-ios/release/
+

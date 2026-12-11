@@ -1,0 +1,18 @@
+{
+  "name": "TiVi",
+  "short_name": "TiVi",
+  "description": "IPTV App für Windows, macOS & iOS im Apple-TV-Milchglas-Design",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#0A0A0D",
+  "theme_color": "#0A0A0D",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

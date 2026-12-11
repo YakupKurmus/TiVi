@@ -1,0 +1,81 @@
+name: Build TiVi (Android, Windows, macOS, iOS PWA)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  android-tv:
+    name: Android TV APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.8'
+      - run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TiVi-Android-TV-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+  desktop-windows:
+    name: Windows (.exe)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop-ios
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install
+      - run: npm run build:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TiVi-Windows-Installer
+          path: desktop-ios/release/*.exe
+
+  desktop-macos:
+    name: macOS (.dmg / .zip)
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: desktop-ios
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install
+      - run: npm run build:mac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TiVi-macOS-App
+          path: |
+            desktop-ios/release/*.dmg
+            desktop-ios/release/*.zip
+
+  ios-pwa:
+    name: iOS Web-App / PWA Bundle
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop-ios
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TiVi-iOS-PWA-Bundle
+          path: desktop-ios/dist
