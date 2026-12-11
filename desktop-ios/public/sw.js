@@ -1,8 +1,8 @@
-const CACHE_NAME = 'tivi-pwa-v1';
+const CACHE_NAME = 'tivi-pwa-v2';
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(['./', './index.html', './icon.svg', './manifest.webmanifest']))
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(['./', './index.html', './icon.svg', './apple-touch-icon.png', './manifest.webmanifest']))
   );
 });
 self.addEventListener('activate', (event) => {

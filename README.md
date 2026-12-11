@@ -27,3 +27,6 @@ Die fertigen Dateien findest du im Repository unter dem Tab **Actions → letzte
 - **Einheitliche Suche** über Sender, Filme & Serien
 - **Playlist-Wizard** (M3U + XMLTV-EPG, Xtream Codes & Demo-Inhalte)
 - **Fernbedienung / Tastenbelegung** (lokal gespeichert)
+
+## iPhone-Optimierung
+Auf dem iPhone (Breite ≤ 820 px) startet automatisch eine eigene Touch-Oberfläche: untere Tab-Leiste, Safe-Areas, große Touch-Ziele, Vollbild-Player mit Wischgesten (hoch/runter = Sender wechseln), Senderliste als Bottom-Sheet, Bild-im-Bild, Favoriten per Stern.
