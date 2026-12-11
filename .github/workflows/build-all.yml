@@ -79,3 +79,32 @@ jobs:
         with:
           name: TiVi-iOS-PWA-Bundle
           path: desktop-ios/dist
+
+  deploy-ios-pages:
+    name: Deploy iOS PWA to GitHub Pages
+    needs: ios-pwa
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    defaults:
+      run:
+        working-directory: desktop-ios
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install
+      - run: npm run build
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: desktop-ios/dist
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
