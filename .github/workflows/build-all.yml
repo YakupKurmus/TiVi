@@ -1,13 +1,14 @@
-name: Build TiVi (Android, Windows, macOS, iOS PWA)
+name: Build & Publish TiVi (Android TV, Windows, macOS, iOS)
 
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   workflow_dispatch:
 
 jobs:
   android-tv:
-    name: Android TV APK
+    name: Android TV & Fire TV (.apk)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -82,8 +83,12 @@ jobs:
 
   deploy-ios-pages:
     name: Deploy iOS PWA to GitHub Pages
+    if: github.ref == 'refs/heads/main'
     needs: ios-pwa
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     permissions:
       contents: read
       pages: write
@@ -91,20 +96,80 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    defaults:
-      run:
-        working-directory: desktop-ios
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v4
         with:
-          node-version: '22'
-      - run: npm install
-      - run: npm run build
+          name: TiVi-iOS-PWA-Bundle
+          path: pages-dist
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: desktop-ios/dist
+          path: pages-dist
       - id: deployment
         uses: actions/deploy-pages@v4
 
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ android-tv, desktop-windows, desktop-macos, ios-pwa ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+      - name: Prepare release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p upload
+
+          # Android TV & Fire TV APK
+          cp release-artifacts/TiVi-Android-TV-APK/app-debug.apk "upload/TiVi-${TAG}-Android-TV-FireTV.apk"
+
+          # Windows Installer & Portable (.exe)
+          cp release-artifacts/TiVi-Windows-Installer/*.exe upload/
+
+          # macOS (.dmg & .zip for Apple Silicon + Intel)
+          cp release-artifacts/TiVi-macOS-App/*.dmg upload/
+          cp release-artifacts/TiVi-macOS-App/*.zip upload/
+
+          # iOS PWA Bundle (.zip for self-hosting)
+          (cd release-artifacts/TiVi-iOS-PWA-Bundle && zip -qr "../../upload/TiVi-${TAG}-iOS-PWA.zip" .)
+
+          ls -lh upload/
+      - name: Create & publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          cat > release-notes.md <<'EOF'
+          ## TiVi v1.0.0 — Erstes Release für alle Plattformen
+
+          Eine saubere IPTV-App im **Apple TV (tvOS) Milchglas-Design** (Live TV & EPG, Vollbild-Player mit Senderlisten-Overlay, Filme & Serien / VOD, Suche, M3U / XMLTV / Xtream Codes, Favoriten & frei belegbare Fernbedienung).
+
+          ### Downloads & Installation
+
+          | Plattform | Datei / Link | Installation |
+          |---|---|---|
+          | **Android TV & Fire TV** | `TiVi-v1.0.0-Android-TV-FireTV.apk` | Sideload per *Downloader*-App, USB-Stick oder `adb install` (100 % Fernbedienung, ohne Touch) |
+          | **Windows** | `TiVi Setup 1.0.0.exe` (Installer) / `TiVi 1.0.0.exe` (Portable) | Ausführen (bei SmartScreen: *Weitere Informationen → Trotzdem ausführen*) |
+          | **macOS** | `TiVi-1.0.0-arm64.dmg` (Apple Silicon M1–M4) / `TiVi-1.0.0.dmg` (Intel) | `.dmg` öffnen & in *Programme* ziehen (bei Gatekeeper: Rechtsklick → *Öffnen*) |
+          | **iPhone & iPad (iOS)** | Live Web-App: **https://yakupkurmus.github.io/TiVi/** (oder `TiVi-v1.0.0-iOS-PWA.zip`) | In Safari öffnen → *Teilen* → *Zum Home-Bildschirm* |
+
+          ### Highlights in v1.0.0
+          - **Android TV & Fire TV**: 100 % D-Pad/Fernbedienungs-Navigation, Kurz-/Lang-OK, Kanalnummern `0–9`, Media- & Farbtasten, 5 % Overscan-Safe-Area, Standby-Schutz (`FLAG_KEEP_SCREEN_ON`)
+          - **Windows & macOS**: Electron-Desktop-App mit konfigurierbarer Tastenbelegung, globalen Tastenkürzeln (`Strg/⌘+1–5`, `Strg/⌘+K`), persistenten Playlists & kompaktem Modus
+          - **iPhone (iOS)**: Eigene Touch-Oberfläche (untere Milchglas-Tab-Leiste, Safe-Areas, Vollbild-Player mit Wisch-Zapping, Senderlisten-Bottom-Sheet, Bild-im-Bild & PNG-Home-Icon)
+          EOF
+
+          if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$TAG" upload/* --clobber --repo "${GITHUB_REPOSITORY}"
+            gh release edit "$TAG" --title "TiVi $TAG" --notes-file release-notes.md --draft=false --latest --repo "${GITHUB_REPOSITORY}"
+          else
+            gh release create "$TAG" upload/* --title "TiVi $TAG" --notes-file release-notes.md --latest --repo "${GITHUB_REPOSITORY}"
+          fi

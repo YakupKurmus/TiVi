@@ -719,7 +719,7 @@ export function App() {
 
               {settingsSection === 'about' && (
                 <div className="space-y-3 max-w-2xl">
-                  <h2 className="text-2xl font-semibold">TiVi Multi-Plattform (v0.2.0)</h2>
+                  <h2 className="text-2xl font-semibold">TiVi Multi-Plattform (v1.0.0)</h2>
                   <p className="text-sm text-white/75 leading-relaxed">
                     Läuft nativ auf <strong>Windows</strong> &amp; <strong>macOS</strong> (Electron Desktop-App) sowie auf <strong>iPhone &amp; iPad (iOS)</strong> als installierbare Web-App (Safari → Teilen → Zum Home-Bildschirm) – im identischen Apple-TV-(tvOS)-Milchglas-Design wie die Android-TV-Version.
                   </p>
