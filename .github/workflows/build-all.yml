@@ -91,17 +91,11 @@ jobs:
         with:
           name: TiVi-iOS-PWA-Bundle
           path: ios/web
-      - name: Install XcodeGen
-        run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
       - name: Build unsigned iOS .ipa
         working-directory: ios
         run: |
           set -euo pipefail
           rm -f web/.gitkeep
-          xcodegen generate
           xcodebuild \
             -project TiVi.xcodeproj \
             -scheme TiVi \
