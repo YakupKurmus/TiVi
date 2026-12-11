@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.TiVi" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/tivi_obsidian</item>
+        <item name="android:colorPrimary">@color/tivi_white</item>
+        <item name="android:colorBackground">@color/tivi_obsidian</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:statusBarColor">@color/tivi_obsidian</item>
+        <item name="android:navigationBarColor">@color/tivi_obsidian</item>
+    </style>
+</resources>
