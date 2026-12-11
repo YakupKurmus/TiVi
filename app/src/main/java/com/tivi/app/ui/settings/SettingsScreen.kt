@@ -1,5 +1,6 @@
 package com.tivi.app.ui.settings
 
+import android.view.KeyEvent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,12 +13,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.SettingsRemote
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -28,7 +31,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -89,7 +97,7 @@ fun SettingsScreen(
                 )
                 SettingsSection.entries.forEach { sec ->
                     val icon = when (sec) {
-                        SettingsSection.PLAYLISTS -> Icons.Rounded.PlaylistPlay
+                        SettingsSection.PLAYLISTS -> Icons.AutoMirrored.Rounded.PlaylistPlay
                         SettingsSection.REMOTE -> Icons.Rounded.SettingsRemote
                         SettingsSection.STORAGE -> Icons.Rounded.Folder
                         SettingsSection.ABOUT -> Icons.Rounded.Info
@@ -139,12 +147,35 @@ private fun PlaylistWizardPanel(
     statusMessage: String?,
     onSubmit: (PlaylistConfig) -> Unit
 ) {
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+
     var selectedType by remember(current.type) { mutableStateOf(current.type) }
     var m3uUrl by remember(current.m3uUrl) { mutableStateOf(current.m3uUrl) }
     var epgUrl by remember(current.epgUrl) { mutableStateOf(current.epgUrl) }
     var host by remember(current.xtreamHost) { mutableStateOf(current.xtreamHost) }
     var user by remember(current.xtreamUsername) { mutableStateOf(current.xtreamUsername) }
     var pass by remember(current.xtreamPassword) { mutableStateOf(current.xtreamPassword) }
+
+    // D-Pad up/down escape so Fire TV & Android TV remotes never get trapped inside text fields
+    fun Modifier.tvFieldEscape(): Modifier = onPreviewKeyEvent { ev ->
+        val n = ev.nativeKeyEvent
+        if (n.action == KeyEvent.ACTION_DOWN) {
+            when (n.keyCode) {
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    keyboard?.hide()
+                    focusManager.moveFocus(FocusDirection.Down)
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    keyboard?.hide()
+                    focusManager.moveFocus(FocusDirection.Up)
+                    true
+                }
+                else -> false
+            }
+        } else false
+    }
 
     Column(
         modifier = Modifier
@@ -154,7 +185,7 @@ private fun PlaylistWizardPanel(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text("Playlist hinzufügen", color = TiViColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
-        Text("Wähle den Typ deiner Quelle aus", color = TiViColors.TextSecondary, fontSize = 14.sp)
+        Text("Wähle den Typ deiner Quelle per Fernbedienung aus", color = TiViColors.TextSecondary, fontSize = 14.sp)
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PlaylistType.entries.forEach { type ->
@@ -183,18 +214,25 @@ private fun PlaylistWizardPanel(
                     onValueChange = { m3uUrl = it },
                     label = { Text("M3U-URL") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                     shape = RoundedCornerShape(14.dp),
                     colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().tvFieldEscape()
                 )
                 OutlinedTextField(
                     value = epgUrl,
                     onValueChange = { epgUrl = it },
                     label = { Text("XMLTV EPG-URL (optional)") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        keyboard?.hide()
+                        focusManager.moveFocus(FocusDirection.Down)
+                    }),
                     shape = RoundedCornerShape(14.dp),
                     colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().tvFieldEscape()
                 )
             }
             PlaylistType.XTREAM -> {
@@ -203,9 +241,11 @@ private fun PlaylistWizardPanel(
                     onValueChange = { host = it },
                     label = { Text("Server-URL (z. B. http://server:8080)") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                     shape = RoundedCornerShape(14.dp),
                     colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().tvFieldEscape()
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
@@ -213,9 +253,11 @@ private fun PlaylistWizardPanel(
                         onValueChange = { user = it },
                         label = { Text("Benutzername") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Right) }),
                         shape = RoundedCornerShape(14.dp),
                         colors = fieldColors,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).tvFieldEscape()
                     )
                     OutlinedTextField(
                         value = pass,
@@ -223,9 +265,14 @@ private fun PlaylistWizardPanel(
                         label = { Text("Passwort") },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = {
+                            keyboard?.hide()
+                            focusManager.moveFocus(FocusDirection.Down)
+                        }),
                         shape = RoundedCornerShape(14.dp),
                         colors = fieldColors,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).tvFieldEscape()
                     )
                 }
             }
@@ -293,21 +340,27 @@ private fun AboutPanel() {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("TiVi für Android TV", color = TiViColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+        Text("TiVi für Android TV & Fire TV", color = TiViColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlassBadge("Version 0.1.0")
+            GlassBadge("Version 0.2.0")
+            GlassBadge("100% Fernbedienung")
             GlassBadge("Media3 ExoPlayer")
             GlassBadge("tvOS Glass UI")
         }
         Text(
-            "Saubere Kotlin-/Compose-Architektur ohne Kopierschutz oder Ballast. Unterstützt M3U-Playlists, XMLTV-EPG, Xtream Codes (Live TV, Filme & Serien), Bild-in-Bild und frei belegbare Fernbedienungstasten.",
+            "Optimiert für Android TV, Google TV und Amazon Fire TV (ohne Touch). Unterstützt M3U-Playlists, XMLTV-EPG, Xtream Codes (Live TV, Filme & Serien), Bild-in-Bild und frei belegbare Fernbedienungstasten.",
             color = TiViColors.TextSecondary,
             fontSize = 14.sp,
             lineHeight = 21.sp
         )
+        Spacer(Modifier.height(4.dp))
+        SettingsInfoRow("Live-Player (Standard)", "OK = Senderliste  •  OK (lang) = Schnellmenü  •  ▲/▼ / CH± = Zappen  •  ◀ = Vorheriger Sender  •  ▶ = Info-Leiste  •  0–9 = Kanalnummer")
+        SettingsInfoRow("Filme & Serien (VOD)", "Play/Pause = Pause  •  ◀/▶ = ±10 Sek.  •  RW/FF = ±30 Sek.  •  Zurück = Beenden")
+        SettingsInfoRow("Fire TV & TV-Tasten", "Menü (≡) = Einstellungen/Schnellmenü  •  Rot = Favorit  •  Grün = Senderliste  •  Gelb = Vorheriger Sender  •  Blau = Bild-in-Bild")
     }
 }
 
@@ -320,7 +373,7 @@ private fun SettingsInfoRow(title: String, value: String) {
     ) {
         Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
             Text(title, color = TiViColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Text(value, color = TiViColors.TextMuted, fontSize = 13.sp)
+            Text(value, color = TiViColors.TextMuted, fontSize = 13.sp, lineHeight = 18.sp)
         }
     }
 }

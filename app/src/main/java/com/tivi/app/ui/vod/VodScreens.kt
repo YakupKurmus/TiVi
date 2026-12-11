@@ -5,8 +5,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,16 +36,16 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -104,16 +104,26 @@ fun VodCatalogScreen(
             }
         }
 
-        // 5-column poster grid with Apple TV white specular elevation on focus
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(5),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp),
-            contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            items(filtered, key = { it.id }) { item ->
-                VodPosterCard(item = item, onClick = { onOpenDetail(item) })
+        if (filtered.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = if (selectedGenre == "Merkliste") "Noch keine Einträge auf deiner Merkliste." else "Keine Inhalte in dieser Kategorie.",
+                    color = TiViColors.TextMuted,
+                    fontSize = 15.sp
+                )
+            }
+        } else {
+            // 5-column poster grid with Apple TV white specular elevation on focus
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(5),
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                verticalArrangement = Arrangement.spacedBy(22.dp),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp, start = 4.dp, end = 4.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(filtered, key = { it.id }) { item ->
+                    VodPosterCard(item = item, onClick = { onOpenDetail(item) })
+                }
             }
         }
     }
@@ -124,17 +134,16 @@ fun VodPosterCard(
     item: VodItem,
     onClick: () -> Unit
 ) {
-    var focused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
     val scale by animateFloatAsState(if (focused) 1.07f else 1f, tween(160), label = "posterScale")
     val shape = RoundedCornerShape(18.dp)
 
     Column(
         modifier = Modifier
             .scale(scale)
-            .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
             )
@@ -164,7 +173,6 @@ fun VodPosterCard(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                // Elegant minimal poster fallback
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -226,6 +234,12 @@ fun VodDetailScreen(
     onToggleWatchlist: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Auto-focus primary Play CTA when detail page opens on TV
+    val playFocus = remember { FocusRequester() }
+    LaunchedEffect(item.id) {
+        runCatching { playFocus.requestFocus() }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -307,6 +321,7 @@ fun VodDetailScreen(
                         text = playLabel,
                         icon = Icons.Rounded.PlayArrow,
                         primary = true,
+                        modifier = Modifier.focusRequester(playFocus),
                         onClick = { onPlay(firstUnfinished) }
                     )
                     TvActionButton(
@@ -325,7 +340,10 @@ fun VodDetailScreen(
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(vertical = 4.dp)
+                    ) {
                         items(item.episodes, key = { it.id }) { ep ->
                             EpisodeGlassCard(episode = ep, onClick = { onPlay(ep) })
                         }
@@ -343,16 +361,19 @@ private fun EpisodeGlassCard(
     episode: Episode,
     onClick: () -> Unit
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.04f else 1f, tween(130), label = "epScale")
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (focused) 1.05f else 1f, tween(130), label = "epScale")
 
     GlassPanel(
         modifier = Modifier
             .width(235.dp)
             .scale(scale)
-            .onFocusChanged { focused = it.isFocused }
-            .focusable()
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            ),
         cornerRadius = 16.dp,
         backgroundColor = if (focused) TiViColors.FocusWhite else TiViColors.GlassSurfaceSubtle,
         borderColor = if (focused) TiViColors.FocusWhite else TiViColors.GlassBorder

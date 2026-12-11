@@ -5,8 +5,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +32,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -119,7 +118,7 @@ fun RemoteSettingsPanel(
 
         Spacer(Modifier.height(2.dp))
         Text(
-            text = "OK Ändern  •  Speichert automatisch in DataStore",
+            text = "OK Ändern  •  Unterstützt Android TV & Fire TV Fernbedienungen  •  Speichert automatisch",
             color = TiViColors.TextMuted,
             fontSize = 12.sp
         )
@@ -132,7 +131,8 @@ private fun RemoteBindingRow(
     action: RemoteAction,
     onCycleAction: () -> Unit
 ) {
-    var focused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
     val bg by animateColorAsState(
         if (focused) TiViColors.FocusWhite else Color(0x3D262630),
         tween(130),
@@ -152,10 +152,8 @@ private fun RemoteBindingRow(
                 color = TiViColors.GlassBorder,
                 shape = RoundedCornerShape(14.dp)
             )
-            .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
                 onClick = onCycleAction
             )

@@ -127,6 +127,13 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedGroup = group) }
     }
 
+    fun selectChannel(channel: Channel) {
+        _uiState.update { state ->
+            if (state.selectedChannel?.id == channel.id) state
+            else state.copy(selectedChannel = channel)
+        }
+    }
+
     fun playChannel(channel: Channel, fullscreen: Boolean = true) {
         _uiState.update { state ->
             val currentProg = currentProgramFor(channel, state.epgPrograms)
@@ -139,6 +146,15 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
                 playerSubtitle = currentProg?.title ?: channel.group
             )
         }
+    }
+
+    fun playChannelByNumber(number: Int): Boolean {
+        val state = _uiState.value
+        val match = state.filteredChannels.firstOrNull { it.number == number }
+            ?: state.channels.firstOrNull { it.number == number }
+            ?: return false
+        playChannel(match, fullscreen = true)
+        return true
     }
 
     fun zapChannel(delta: Int) {

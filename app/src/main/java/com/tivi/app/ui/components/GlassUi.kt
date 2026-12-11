@@ -6,8 +6,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -39,7 +39,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -95,10 +94,17 @@ fun TvGlassPillItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
-    shape: Shape = RoundedCornerShape(14.dp)
+    shape: Shape = RoundedCornerShape(14.dp),
+    onFocused: (() -> Unit)? = null
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.03f else 1f, tween(140), label = "pillScale")
+    // Single FocusNode via clickable's MutableInteractionSource (prevents double D-Pad stops on TV)
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    LaunchedEffect(focused) {
+        if (focused) onFocused?.invoke()
+    }
+
+    val scale by animateFloatAsState(if (focused) 1.04f else 1f, tween(140), label = "pillScale")
     val bgColor by animateColorAsState(
         when {
             focused -> TiViColors.FocusWhite
@@ -113,7 +119,7 @@ fun TvGlassPillItem(
     Row(
         modifier = modifier
             .scale(scale)
-            .shadow(if (focused) 12.dp else 0.dp, shape)
+            .shadow(if (focused) 14.dp else 0.dp, shape)
             .clip(shape)
             .background(bgColor)
             .border(
@@ -121,10 +127,8 @@ fun TvGlassPillItem(
                 color = if (selected && !focused) TiViColors.GlassBorder else Color.Transparent,
                 shape = shape
             )
-            .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
             )
@@ -158,12 +162,13 @@ fun TvActionButton(
     icon: ImageVector? = null,
     primary: Boolean = false
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.04f else 1f, tween(130), label = "btnScale")
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (focused) 1.06f else 1f, tween(130), label = "btnScale")
     val bg by animateColorAsState(
         when {
             focused -> TiViColors.FocusWhite
-            primary -> Color(0xD9FFFFFF)
+            primary -> Color(0xCCFFFFFF)
             else -> TiViColors.GlassSurfaceSubtle
         },
         tween(130),
@@ -174,18 +179,16 @@ fun TvActionButton(
     Row(
         modifier = modifier
             .scale(scale)
-            .shadow(if (focused) 14.dp else 0.dp, CircleShape)
+            .shadow(if (focused) 16.dp else 0.dp, CircleShape)
             .clip(CircleShape)
             .background(bg)
             .border(
-                width = if (focused || primary) 0.dp else 1.dp,
-                color = TiViColors.GlassBorder,
+                width = if (focused) 2.dp else if (primary) 0.dp else 1.dp,
+                color = if (focused) TiViColors.FocusWhite else TiViColors.GlassBorder,
                 shape = CircleShape
             )
-            .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
             )
@@ -241,6 +244,24 @@ fun GlassBadge(
         contentAlignment = Alignment.Center
     ) {
         Text(text, color = fg, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+fun RemoteHintChip(keyLabel: String, actionLabel: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0x2EFFFFFF))
+                .padding(horizontal = 7.dp, vertical = 2.dp)
+        ) {
+            Text(keyLabel, color = TiViColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        }
+        Text(actionLabel, color = TiViColors.TextSecondary, fontSize = 11.sp)
     }
 }
 
