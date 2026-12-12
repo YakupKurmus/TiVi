@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronLeft, List, Maximize, Pause, PictureInPicture2, Play, Star, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, List, Maximize, Pause, PictureInPicture2, Play, Star, X } from 'lucide-react';
 import { Channel } from '../types';
 import { useHlsVideo } from '../hooks';
 
@@ -31,6 +31,7 @@ export const MobilePlayer: React.FC<Props> = (p) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [controls, setControls] = useState(true);
   const [sheet, setSheet] = useState(false);
+  const [showGroups, setShowGroups] = useState(false);
   const [playing, setPlaying] = useState(true);
   const [cur, setCur] = useState(0);
   const [dur, setDur] = useState(0);
@@ -205,7 +206,13 @@ export const MobilePlayer: React.FC<Props> = (p) => {
             )}
             {p.live && (
               <div className="flex items-center gap-2.5">
-                <button onClick={() => setSheet(true)} className="btn-pill flex-1">
+                <button
+                  onClick={() => {
+                    setShowGroups(false);
+                    setSheet(true);
+                  }}
+                  className="btn-pill flex-1"
+                >
                   <List className="w-4 h-4" /> Senderliste
                 </button>
                 {p.active && (
@@ -224,52 +231,116 @@ export const MobilePlayer: React.FC<Props> = (p) => {
         </>
       )}
 
-      {/* bottom sheet channel list */}
+      {/* bottom sheet channel list with groups dropdown inside the arrow button */}
       {sheet && (
-        <div className="absolute inset-0 z-10 flex flex-col justify-end bg-black/50" onClick={(e) => { e.stopPropagation(); setSheet(false); }}>
+        <div
+          className="absolute inset-0 z-10 flex flex-col justify-end bg-black/55"
+          onClick={(e) => {
+            e.stopPropagation();
+            setShowGroups(false);
+            setSheet(false);
+          }}
+        >
           <div
-            className="glass-strong rounded-t-[28px] flex flex-col"
-            style={{ maxHeight: '72dvh', paddingBottom: 'max(12px, env(safe-area-inset-bottom))' }}
+            className="glass-strong rounded-t-[28px] flex flex-col relative overflow-hidden"
+            style={{ maxHeight: '76dvh', paddingBottom: 'max(12px, env(safe-area-inset-bottom))' }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-4 pt-3 pb-2">
-              <div className="mx-auto absolute left-1/2 -translate-x-1/2 top-2 w-10 h-1 rounded-full bg-white/30" />
-              <h3 className="text-lg font-semibold mt-2">Senderliste</h3>
-              <button onClick={() => setSheet(false)} className="btn-round mt-2" aria-label="Schließen">
-                <ChevronDown className="w-5 h-5" />
+            {/* Grab handle */}
+            <div className="pt-2.5 pb-1 flex justify-center shrink-0">
+              <div className="w-10 h-1 rounded-full bg-white/30" />
+            </div>
+
+            {/* Header: Senderliste + active group subtitle + arrow button listing ALL groups + close */}
+            <div className="flex items-center justify-between gap-2 px-4 pt-1 pb-3 border-b border-white/10 shrink-0">
+              <button
+                onClick={() => setShowGroups((v) => !v)}
+                className="min-w-0 flex-1 text-left cursor-pointer"
+              >
+                <h3 className="text-lg font-semibold leading-tight">
+                  {showGroups ? 'Gruppen' : 'Senderliste'}
+                </h3>
+                <p className="text-xs text-white/60 truncate mt-0.5">
+                  {showGroups
+                    ? `${p.groups.length} Gruppen verfügbar`
+                    : `${p.group} · ${p.channels.length} Sender`}
+                </p>
               </button>
-            </div>
-            <div className="flex gap-2 overflow-x-auto px-4 pb-2 no-scrollbar">
-              {p.groups.map((g) => (
-                <button key={g} onClick={() => p.onSelectGroup(g)} className={`chip ${p.group === g ? 'pill-active' : ''}`}>
-                  {g}
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={() => setShowGroups((v) => !v)}
+                  className={`btn-round transition ${showGroups ? 'pill-active' : ''}`}
+                  aria-label="Alle Gruppen anzeigen"
+                  title="Alle Gruppen anzeigen"
+                >
+                  <ChevronDown
+                    className={`w-5 h-5 transition-transform duration-200 ${showGroups ? 'rotate-180' : ''}`}
+                  />
                 </button>
-              ))}
+                <button
+                  onClick={() => {
+                    setShowGroups(false);
+                    setSheet(false);
+                  }}
+                  className="btn-round"
+                  aria-label="Schließen"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
-            <div className="overflow-y-auto px-3 pb-2 space-y-1.5 overscroll-contain">
-              {p.channels.map((c) => {
-                const on = c.id === p.active?.id;
-                return (
-                  <button
-                    key={c.id}
-                    onClick={() => {
-                      p.onSelectChannel(c);
-                      setSheet(false);
-                    }}
-                    className={`w-full text-left px-3 py-3 rounded-2xl min-h-[56px] active:scale-[0.98] transition ${on ? 'pill-active' : 'bg-white/5'}`}
-                  >
-                    <div className="flex items-center gap-3">
-                      <span className="text-xs opacity-60 w-5">{c.number}</span>
-                      <div className="min-w-0 flex-1">
-                        <div className="text-sm font-semibold truncate">{c.name}</div>
-                        <div className="text-xs opacity-70 truncate">{c.show || c.group}</div>
+
+            {/* Either full scrollable Groups list (when arrow button clicked) OR Channel list */}
+            {showGroups ? (
+              <div className="overflow-y-auto px-3 py-2.5 space-y-1.5 overscroll-contain">
+                {p.groups.map((g) => {
+                  const selected = p.group === g;
+                  return (
+                    <button
+                      key={g}
+                      onClick={() => {
+                        p.onSelectGroup(g);
+                        setShowGroups(false);
+                      }}
+                      className={`w-full text-left px-4 py-3 rounded-2xl min-h-[50px] flex items-center justify-between gap-3 active:scale-[0.98] transition ${
+                        selected ? 'pill-active font-semibold' : 'bg-white/5 text-white/90 active:bg-white/15'
+                      }`}
+                    >
+                      <span className="text-sm truncate">{g}</span>
+                      {selected && <Check className="w-4 h-4 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="overflow-y-auto px-3 py-2.5 space-y-1.5 overscroll-contain">
+                {p.channels.map((c) => {
+                  const on = c.id === p.active?.id;
+                  return (
+                    <button
+                      key={c.id}
+                      onClick={() => {
+                        p.onSelectChannel(c);
+                        setSheet(false);
+                      }}
+                      className={`w-full text-left px-3 py-3 rounded-2xl min-h-[56px] active:scale-[0.98] transition ${
+                        on ? 'pill-active' : 'bg-white/5'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <span className="text-xs opacity-60 w-8 shrink-0 text-right tabular-nums">{c.number}</span>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-semibold truncate">{c.name}</div>
+                          <div className="text-xs opacity-70 truncate">{c.show || c.group}</div>
+                        </div>
+                        {p.favorites.has(c.id) && <Star className="w-4 h-4 fill-yellow-400 text-yellow-400 shrink-0" />}
                       </div>
-                      {p.favorites.has(c.id) && <Star className="w-4 h-4 fill-yellow-400 text-yellow-400" />}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}
