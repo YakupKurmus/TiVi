@@ -1,5 +1,8 @@
 package com.tivi.app.ui.vod
 
+import android.view.KeyEvent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -20,17 +23,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
@@ -38,7 +45,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,8 +57,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,7 +74,14 @@ import com.tivi.app.ui.components.GlassProgressBar
 import com.tivi.app.ui.components.TvActionButton
 import com.tivi.app.ui.components.TvGlassPillItem
 import com.tivi.app.ui.theme.TiViColors
+import kotlinx.coroutines.delay
 
+/**
+ * Apple TV-inspired Movies & Series showcase matching IMG_5048, IMG_5049, IMG_5050, IMG_5051:
+ * - Full-bleed Hero Banner carousel (Badge, big Title, Metadata, Synopsis, CTA Pill + circular '+', dots)
+ * - Horizontal shelves: "Highlights >", "Top 10 Filme/Serien >" (with bold rank numbers), "Neu >"
+ * - Genre filter pills switching cleanly into a 5-column poster grid or Watchlist empty-state.
+ */
 @Composable
 fun VodCatalogScreen(
     vodType: VodType,
@@ -85,45 +103,538 @@ fun VodCatalogScreen(
         }
     }
 
-    Column(
-        modifier = modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        // Horizontal tvOS frosted-glass genre pills
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(vertical = 2.dp)
-        ) {
-            items(genres) { genre ->
-                TvGlassPillItem(
-                    text = genre,
-                    selected = genre == selectedGenre,
-                    onClick = { onSelectGenre(genre) },
-                    shape = CircleShape
-                )
+    val heroItems = remember(typeItems) { typeItems.take(6) }
+    var heroIndex by remember(vodType) { mutableIntStateOf(0) }
+
+    LaunchedEffect(heroItems.size, selectedGenre) {
+        if (selectedGenre == "Alle" && heroItems.size > 1) {
+            while (true) {
+                delay(7_500L)
+                heroIndex = (heroIndex + 1) % heroItems.size
             }
         }
+    }
 
-        if (filtered.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    val top10Items = remember(typeItems) {
+        typeItems.sortedByDescending { it.rating.toDoubleOrNull() ?: 0.0 }.take(10)
+    }
+    val newItems = remember(typeItems) {
+        typeItems.sortedByDescending { it.year.toIntOrNull() ?: 0 }.take(20)
+    }
+    val highlightItems = remember(typeItems) { typeItems.take(20) }
+
+    val typePlural = if (vodType == VodType.SERIES) "Serien" else "Filme"
+    val typeLabel = if (vodType == VodType.SERIES) "Serie" else "Film"
+
+    if (selectedGenre != "Alle") {
+        // Genre or Merkliste (Watchlist) View — mirrors IMG_5051 clean empty state
+        Column(
+            modifier = modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(vertical = 2.dp)
+            ) {
+                items(genres) { genre ->
+                    TvGlassPillItem(
+                        text = genre,
+                        selected = genre == selectedGenre,
+                        onClick = { onSelectGenre(genre) },
+                        shape = CircleShape
+                    )
+                }
+            }
+
+            if (filtered.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (selectedGenre == "Merkliste") "Deine Merkliste ist leer" else "Keine Inhalte in dieser Kategorie",
+                            color = TiViColors.TextPrimary,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = if (selectedGenre == "Merkliste") {
+                                "Filme und Serien, die du über „+“ speicherst, erscheinen hier."
+                            } else {
+                                "Wähle oben eine andere Kategorie aus."
+                            },
+                            color = TiViColors.TextMuted,
+                            fontSize = 14.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(5),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(22.dp),
+                    contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp, start = 4.dp, end = 4.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(filtered, key = { it.id }) { item ->
+                        VodPosterCard(item = item, onClick = { onOpenDetail(item) })
+                    }
+                }
+            }
+        }
+    } else {
+        // Apple TV Showcase View (IMG_5048, IMG_5049, IMG_5050)
+        LazyColumn(
+            modifier = modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
+            contentPadding = PaddingValues(bottom = 28.dp)
+        ) {
+            // 1. Full-Bleed Hero Showcase Banner with Carousel Dots
+            if (heroItems.isNotEmpty()) {
+                val safeIdx = heroIndex.coerceIn(0, heroItems.lastIndex)
+                val hero = heroItems[safeIdx]
+                item(key = "hero") {
+                    VodHeroBanner(
+                        item = hero,
+                        typeLabel = typeLabel,
+                        count = heroItems.size,
+                        activeIndex = safeIdx,
+                        onPrev = { heroIndex = (safeIdx - 1 + heroItems.size) % heroItems.size },
+                        onNext = { heroIndex = (safeIdx + 1) % heroItems.size },
+                        onPrimaryClick = { onOpenDetail(hero) },
+                        onPlusClick = { onOpenDetail(hero) }
+                    )
+                }
+            }
+
+            // 2. Compact Genre Pills Row
+            item(key = "genres") {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp)
+                ) {
+                    items(genres) { genre ->
+                        TvGlassPillItem(
+                            text = genre,
+                            selected = genre == selectedGenre,
+                            onClick = { onSelectGenre(genre) },
+                            shape = CircleShape
+                        )
+                    }
+                }
+            }
+
+            // 3. Shelf: Highlights (IMG_5048 / IMG_5049 "Must-See Hits")
+            if (highlightItems.isNotEmpty()) {
+                item(key = "highlights") {
+                    VodShelfHeader(
+                        title = if (vodType == VodType.SERIES) "Must-See Serien" else "Highlights",
+                        subtitle = if (vodType == VodType.SERIES) "Beliebte Serien in deiner Mediathek" else "Empfohlene Filme für dich"
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                    ) {
+                        items(highlightItems, key = { "hl_${it.id}" }) { item ->
+                            VodPosterCard(
+                                item = item,
+                                onClick = { onOpenDetail(item) },
+                                cardWidth = 158.dp
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. Shelf: Top 10 with bold ranking numbers (IMG_5048–5050)
+            if (top10Items.isNotEmpty()) {
+                item(key = "top10") {
+                    VodShelfHeader(
+                        title = "Top 10 $typePlural",
+                        subtitle = "Sortiert nach Bewertung"
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                    ) {
+                        itemsIndexed(top10Items, key = { _, it -> "top_${it.id}" }) { idx, item ->
+                            VodRankedPosterCard(
+                                rank = idx + 1,
+                                item = item,
+                                onClick = { onOpenDetail(item) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 5. Shelf: Neu (IMG_5050 "New Movies")
+            if (newItems.isNotEmpty()) {
+                item(key = "new") {
+                    VodShelfHeader(
+                        title = "Neue $typePlural",
+                        subtitle = "Zuletzt veröffentlicht"
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                    ) {
+                        items(newItems, key = { "new_${it.id}" }) { item ->
+                            VodPosterCard(
+                                item = item,
+                                onClick = { onOpenDetail(item) },
+                                cardWidth = 158.dp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VodHeroBanner(
+    item: VodItem,
+    typeLabel: String,
+    count: Int,
+    activeIndex: Int,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onPrimaryClick: () -> Unit,
+    onPlusClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(26.dp)
+    val playInteraction = remember { MutableInteractionSource() }
+    val playFocused by playInteraction.collectIsFocusedAsState()
+    val plusInteraction = remember { MutableInteractionSource() }
+    val plusFocused by plusInteraction.collectIsFocusedAsState()
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(276.dp)
+            .clip(shape)
+            .background(
+                Brush.linearGradient(listOf(Color(item.accentHex), TiViColors.ObsidianBg))
+            )
+            .border(1.dp, TiViColors.GlassBorder, shape)
+            .onPreviewKeyEvent { ev ->
+                val n = ev.nativeKeyEvent
+                if (n.action == KeyEvent.ACTION_DOWN) {
+                    when (n.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            if (playFocused) {
+                                onPrev()
+                                true
+                            } else false
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            if (plusFocused) {
+                                onNext()
+                                true
+                            } else false
+                        }
+                        else -> false
+                    }
+                } else false
+            }
+    ) {
+        if (item.backdropUrl.isNotBlank() || item.posterUrl.isNotBlank()) {
+            AsyncImage(
+                model = item.backdropUrl.ifBlank { item.posterUrl },
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                alpha = 0.45f,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Apple TV soft dark scrim
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color(0x44000000),
+                            0.55f to Color(0x9908080C),
+                            1.0f to Color(0xF008080C)
+                        )
+                    )
+                )
+        )
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth(0.76f)
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            GlassBadge(if (item.type == VodType.SERIES) "NEUE FOLGEN" else "NEU")
+
+            Text(
+                text = item.title.uppercase(),
+                color = Color.White,
+                fontSize = 36.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = (-0.8).sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+
+            Text(
+                text = "$typeLabel  ·  ${item.genre}  ·  ${item.year}  ·  ★ ${item.rating}",
+                color = TiViColors.TextSecondary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+
+            if (item.synopsis.isNotBlank()) {
                 Text(
-                    text = if (selectedGenre == "Merkliste") "Noch keine Einträge auf deiner Merkliste." else "Keine Inhalte in dieser Kategorie.",
-                    color = TiViColors.TextMuted,
-                    fontSize = 15.sp
+                    text = item.synopsis,
+                    color = TiViColors.TextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
                 )
             }
-        } else {
-            // 5-column poster grid with Apple TV white specular elevation on focus
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(5),
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp),
-                contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp, start = 4.dp, end = 4.dp),
-                modifier = Modifier.fillMaxSize()
+
+            Spacer(Modifier.height(4.dp))
+
+            // Primary white CTA pill + circular glass '+' button (IMG_5048–5050)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                items(filtered, key = { it.id }) { item ->
-                    VodPosterCard(item = item, onClick = { onOpenDetail(item) })
+                Row(
+                    modifier = Modifier
+                        .scale(if (playFocused) 1.06f else 1f)
+                        .shadow(if (playFocused) 18.dp else 8.dp, CircleShape)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .clickable(
+                            interactionSource = playInteraction,
+                            indication = null,
+                            onClick = onPrimaryClick
+                        )
+                        .padding(horizontal = 26.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (item.type == VodType.SERIES) Icons.Rounded.PlayArrow else Icons.Rounded.Info,
+                        contentDescription = null,
+                        tint = Color(0xFF0E0E12),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = if (item.type == VodType.SERIES) "Wiedergeben" else "Weitere Infos",
+                        color = Color(0xFF0E0E12),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
+
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .scale(if (plusFocused) 1.1f else 1f)
+                        .clip(CircleShape)
+                        .background(if (plusFocused) Color.White else Color(0x4DFFFFFF))
+                        .border(1.dp, Color(0x55FFFFFF), CircleShape)
+                        .clickable(
+                            interactionSource = plusInteraction,
+                            indication = null,
+                            onClick = onPlusClick
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (item.isInWatchlist) Icons.Rounded.Check else Icons.Rounded.Add,
+                        contentDescription = "Merkliste",
+                        tint = if (plusFocused) Color(0xFF0E0E12) else Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            // Carousel Pagination Dots
+            if (count > 1) {
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    repeat(count) { idx ->
+                        val active = idx == activeIndex
+                        val w by animateDpAsState(if (active) 22.dp else 6.dp, tween(200), label = "dotW")
+                        val c by animateColorAsState(
+                            if (active) Color.White else Color(0x55FFFFFF),
+                            tween(200),
+                            label = "dotC"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .height(6.dp)
+                                .width(w)
+                                .clip(CircleShape)
+                                .background(c)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VodShelfHeader(
+    title: String,
+    subtitle: String? = null
+) {
+    Column(
+        modifier = Modifier.padding(horizontal = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = title,
+                color = TiViColors.TextPrimary,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = TiViColors.TextMuted,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        if (!subtitle.isNullOrBlank()) {
+            Text(
+                text = subtitle,
+                color = TiViColors.TextMuted,
+                fontSize = 12.sp
+            )
+        }
+    }
+}
+
+/**
+ * Top 10 ranked poster card with bold ranking number in top-left corner (IMG_5048–5050).
+ */
+@Composable
+private fun VodRankedPosterCard(
+    rank: Int,
+    item: VodItem,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (focused) 1.07f else 1f, tween(160), label = "rankScale")
+    val shape = RoundedCornerShape(16.dp)
+
+    Column(
+        modifier = Modifier
+            .width(156.dp)
+            .scale(scale)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.68f)
+                .shadow(if (focused) 22.dp else 8.dp, shape)
+                .clip(shape)
+                .background(
+                    Brush.verticalGradient(listOf(Color(item.accentHex), Color(0xFF0E0E14)))
+                )
+                .border(
+                    width = if (focused) 2.5.dp else 1.dp,
+                    color = if (focused) TiViColors.FocusWhite else TiViColors.GlassBorder,
+                    shape = shape
+                )
+        ) {
+            if (item.posterUrl.isNotBlank()) {
+                AsyncImage(
+                    model = item.posterUrl,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            // Top-left & bottom gradient scrims for crisp readability
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color(0x88000000),
+                                0.35f to Color.Transparent,
+                                0.72f to Color.Transparent,
+                                1.0f to Color(0xCC000000)
+                            )
+                        )
+                    )
+            )
+            Text(
+                text = rank.toString(),
+                color = Color.White,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Black,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (item.posterUrl.isBlank()) {
+                    Text(
+                        text = item.title.uppercase(),
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
+                Text(
+                    text = item.genre,
+                    color = Color(0xCCFFFFFF),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -132,15 +643,17 @@ fun VodCatalogScreen(
 @Composable
 fun VodPosterCard(
     item: VodItem,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    cardWidth: androidx.compose.ui.unit.Dp? = null
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val scale by animateFloatAsState(if (focused) 1.07f else 1f, tween(160), label = "posterScale")
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(16.dp)
 
     Column(
         modifier = Modifier
+            .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier.fillMaxWidth())
             .scale(scale)
             .clickable(
                 interactionSource = interactionSource,
@@ -196,7 +709,7 @@ fun VodPosterCard(
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(7.dp))
         Text(
             text = item.title,
             color = if (focused) TiViColors.FocusWhite else TiViColors.TextPrimary,
@@ -207,16 +720,16 @@ fun VodPosterCard(
         )
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Star,
                 contentDescription = null,
                 tint = TiViColors.StarGold,
-                modifier = Modifier.size(12.dp)
+                modifier = Modifier.size(11.dp)
             )
             Text(
-                text = "${item.rating}  •  ${item.year}  •  ${item.genre}",
+                text = "${item.rating}  •  ${item.year}",
                 color = TiViColors.TextMuted,
                 fontSize = 11.sp,
                 maxLines = 1,
@@ -234,7 +747,6 @@ fun VodDetailScreen(
     onToggleWatchlist: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // Auto-focus primary Play CTA when detail page opens on TV
     val playFocus = remember { FocusRequester() }
     LaunchedEffect(item.id) {
         runCatching { playFocus.requestFocus() }
@@ -256,7 +768,7 @@ fun VodDetailScreen(
                 model = item.backdropUrl,
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
-                alpha = 0.32f,
+                alpha = 0.35f,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -266,7 +778,7 @@ fun VodDetailScreen(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color(0x660A0A0D), Color(0xCC0A0A0D), Color(0xF50A0A0D))
+                        listOf(Color(0x550A0A0D), Color(0xCC0A0A0D), Color(0xF50A0A0D))
                     )
                 )
                 .padding(32.dp),
@@ -315,7 +827,7 @@ fun VodDetailScreen(
                     val playLabel = when {
                         item.type == VodType.SERIES && firstUnfinished != null ->
                             "Folge ${firstUnfinished.number} starten"
-                        else -> "Abspielen"
+                        else -> "Wiedergeben"
                     }
                     TvActionButton(
                         text = playLabel,

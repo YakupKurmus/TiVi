@@ -1375,9 +1375,148 @@ const VodView: React.FC<{
   const byType = useMemo(() => items.filter((v) => v.type === type), [items, type]);
   const genres = useMemo(() => ['Alle', ...Array.from(new Set(byType.map((v) => v.genre)))], [byType]);
   const shown = genre === 'Alle' ? byType : byType.filter((v) => v.genre === genre);
+  const heroItems = useMemo(() => byType.slice(0, 6), [byType]);
+  const [heroIdx, setHeroIdx] = useState(0);
+
+  useEffect(() => {
+    setHeroIdx(0);
+  }, [type]);
+
+  useEffect(() => {
+    if (genre !== 'Alle' || heroItems.length <= 1) return;
+    const id = setInterval(() => setHeroIdx((i) => (i + 1) % heroItems.length), 7000);
+    return () => clearInterval(id);
+  }, [genre, heroItems.length]);
+
+  const top10 = useMemo(
+    () => [...byType].sort((a, b) => (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0)).slice(0, 10),
+    [byType]
+  );
+  const newest = useMemo(
+    () => [...byType].sort((a, b) => (parseInt(b.year, 10) || 0) - (parseInt(a.year, 10) || 0)).slice(0, 20),
+    [byType]
+  );
+  const plural = type === 'series' ? 'Serien' : 'Filme';
+  const singular = type === 'series' ? 'Serie' : 'Film';
+  const hero = heroItems[heroIdx % Math.max(1, heroItems.length)];
+
+  const PosterCard = ({ item, rank }: { item: VodItem; rank?: number }) => (
+    <button
+      onClick={() => onOpen(item)}
+      className="text-left shrink-0 w-[160px] cursor-pointer group"
+    >
+      <div
+        className={`poster-card aspect-[2/3] rounded-2xl border border-white/15 bg-gradient-to-b ${item.gradient} overflow-hidden relative`}
+      >
+        {item.posterUrl && (
+          <img
+            src={item.posterUrl}
+            alt=""
+            className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+            loading="lazy"
+          />
+        )}
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              rank != null
+                ? 'linear-gradient(180deg, rgba(0,0,0,0.6) 0%, rgba(0,0,0,0) 35%, rgba(0,0,0,0) 70%, rgba(0,0,0,0.85) 100%)'
+                : 'linear-gradient(180deg, rgba(0,0,0,0.1) 0%, rgba(0,0,0,0) 50%, rgba(0,0,0,0.75) 100%)'
+          }}
+        />
+        {rank != null && (
+          <span className="absolute top-1.5 left-3 text-3xl font-black text-white drop-shadow-lg leading-none">
+            {rank}
+          </span>
+        )}
+        <div className="absolute inset-x-2.5 bottom-2.5 text-center">
+          {!item.posterUrl && (
+            <div className="text-sm font-bold uppercase leading-snug drop-shadow mb-0.5">{item.title}</div>
+          )}
+          {rank != null && <div className="text-[11px] text-white/80 truncate">{item.genre}</div>}
+        </div>
+      </div>
+      {rank == null && (
+        <>
+          <div className="mt-1.5 text-xs font-semibold truncate">{item.title}</div>
+          <div className="text-[11px] text-white/55 truncate">
+            ★ {item.rating} · {item.year}
+          </div>
+        </>
+      )}
+    </button>
+  );
 
   return (
-    <div className="flex flex-col gap-4 flex-1 min-h-0">
+    <div className="flex flex-col gap-5 flex-1 min-h-0 overflow-y-auto pr-1 pb-6">
+      {/* Apple TV Hero Showcase Banner (IMG_5048, IMG_5049, IMG_5050) */}
+      {genre === 'Alle' && hero && (
+        <div
+          className={`relative rounded-3xl overflow-hidden border border-white/15 shrink-0 min-h-[280px] flex flex-col items-center justify-center text-center px-6 py-8 bg-gradient-to-br ${hero.gradient}`}
+        >
+          {hero.posterUrl && (
+            <img
+              src={hero.posterUrl}
+              alt=""
+              className="absolute inset-0 w-full h-full object-cover opacity-40"
+            />
+          )}
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                'linear-gradient(180deg, rgba(10,10,13,0.25) 0%, rgba(10,10,13,0.68) 55%, rgba(10,10,13,0.94) 100%)'
+            }}
+          />
+          <div className="relative z-10 max-w-2xl flex flex-col items-center gap-2.5">
+            <span className="text-[11px] font-semibold px-3 py-0.5 rounded-full bg-white/15 border border-white/25 backdrop-blur-md">
+              {type === 'series' ? 'Neue Folgen' : 'Neu'}
+            </span>
+            <h1 className="text-4xl md:text-5xl font-black tracking-tight uppercase drop-shadow">
+              {hero.title}
+            </h1>
+            <div className="text-xs text-white/80 font-medium">
+              {singular} · {hero.genre} · {hero.year} · ★ {hero.rating}
+            </div>
+            {hero.synopsis && (
+              <p className="text-xs text-white/75 line-clamp-2 max-w-lg leading-relaxed">{hero.synopsis}</p>
+            )}
+            <div className="flex items-center gap-3 mt-2">
+              <button
+                onClick={() => onOpen(hero)}
+                className="px-6 py-2.5 rounded-full bg-white text-black text-sm font-semibold flex items-center gap-2 shadow-xl hover:scale-105 transition cursor-pointer"
+              >
+                <Play className="w-4 h-4 fill-black" />
+                {type === 'series' ? 'Wiedergeben' : 'Weitere Infos'}
+              </button>
+              <button
+                onClick={() => onOpen(hero)}
+                className="w-10 h-10 rounded-full bg-white/20 border border-white/25 flex items-center justify-center hover:bg-white hover:text-black transition cursor-pointer"
+                title="Merkliste"
+              >
+                <Plus className="w-5 h-5" />
+              </button>
+            </div>
+            {heroItems.length > 1 && (
+              <div className="flex items-center gap-1.5 mt-2">
+                {heroItems.map((_, idx) => (
+                  <button
+                    key={idx}
+                    onClick={() => setHeroIdx(idx)}
+                    className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                      idx === heroIdx ? 'w-5 bg-white' : 'w-1.5 bg-white/35 hover:bg-white/60'
+                    }`}
+                    aria-label={`Banner ${idx + 1}`}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Genre Chips */}
       <div className="flex gap-2 overflow-x-auto no-scrollbar shrink-0 pb-1">
         {genres.map((g) => (
           <button
@@ -1391,23 +1530,78 @@ const VodView: React.FC<{
           </button>
         ))}
       </div>
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4 overflow-y-auto pr-1 pb-4">
-        {shown.slice(0, 300).map((item) => (
-          <button key={item.id} onClick={() => onOpen(item)} className="text-left cursor-pointer">
-            <div className={`poster-card aspect-[2/3] rounded-2xl border border-white/15 bg-gradient-to-b ${item.gradient} p-4 flex flex-col justify-between overflow-hidden relative`}>
-              {item.posterUrl && (
-                <img src={item.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover opacity-55" loading="lazy" />
-              )}
-              <span className="relative self-start text-[10px] px-2 py-0.5 rounded bg-black/55 font-semibold">{item.quality}</span>
-              <div className="relative text-base font-bold uppercase leading-snug drop-shadow">{item.title}</div>
+
+      {genre === 'Alle' ? (
+        <div className="space-y-6">
+          {/* Shelf 1: Must-See Hits / Highlights */}
+          <section>
+            <div className="mb-2.5">
+              <h3 className="text-lg font-bold flex items-center gap-1">
+                {type === 'series' ? 'Must-See Serien' : 'Highlights'}
+                <span className="text-white/40 font-normal">›</span>
+              </h3>
+              <p className="text-xs text-white/50">
+                {type === 'series' ? 'Beliebte Serien in deiner Mediathek' : 'Empfohlene Filme für dich'}
+              </p>
             </div>
-            <div className="mt-2 text-sm font-semibold truncate">{item.title}</div>
-            <div className="text-xs text-white/55">
-              ★ {item.rating} • {item.year} • {item.genre}
+            <div className="flex gap-4 overflow-x-auto no-scrollbar pb-2">
+              {byType.slice(0, 20).map((item) => (
+                <PosterCard key={`hl_${item.id}`} item={item} />
+              ))}
             </div>
-          </button>
-        ))}
-      </div>
+          </section>
+
+          {/* Shelf 2: Top 10 Ranked */}
+          <section>
+            <div className="mb-2.5">
+              <h3 className="text-lg font-bold flex items-center gap-1">
+                Top 10 {plural}
+                <span className="text-white/40 font-normal">›</span>
+              </h3>
+            </div>
+            <div className="flex gap-4 overflow-x-auto no-scrollbar pb-2">
+              {top10.map((item, idx) => (
+                <PosterCard key={`top_${item.id}`} item={item} rank={idx + 1} />
+              ))}
+            </div>
+          </section>
+
+          {/* Shelf 3: New Releases */}
+          <section>
+            <div className="mb-2.5">
+              <h3 className="text-lg font-bold flex items-center gap-1">
+                Neue {plural}
+                <span className="text-white/40 font-normal">›</span>
+              </h3>
+            </div>
+            <div className="flex gap-4 overflow-x-auto no-scrollbar pb-2">
+              {newest.map((item) => (
+                <PosterCard key={`new_${item.id}`} item={item} />
+              ))}
+            </div>
+          </section>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
+          {shown.slice(0, 300).map((item) => (
+            <button key={item.id} onClick={() => onOpen(item)} className="text-left cursor-pointer">
+              <div className={`poster-card aspect-[2/3] rounded-2xl border border-white/15 bg-gradient-to-b ${item.gradient} p-4 flex flex-col justify-between overflow-hidden relative`}>
+                {item.posterUrl && (
+                  <img src={item.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover opacity-80" loading="lazy" />
+                )}
+                <span className="relative self-start text-[10px] px-2 py-0.5 rounded bg-black/55 font-semibold">{item.quality}</span>
+                {!item.posterUrl && (
+                  <div className="relative text-base font-bold uppercase leading-snug drop-shadow">{item.title}</div>
+                )}
+              </div>
+              <div className="mt-2 text-sm font-semibold truncate">{item.title}</div>
+              <div className="text-xs text-white/55">
+                ★ {item.rating} • {item.year} • {item.genre}
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 };

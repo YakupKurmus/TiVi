@@ -202,38 +202,158 @@ export default function MobileApp() {
   const vodOfType = (t: 'movie' | 'series') => vod.filter((v) => v.type === t);
   const genres = (t: 'movie' | 'series') => ['Alle', ...Array.from(new Set(vodOfType(t).map((v) => v.genre)))];
 
-  const Poster = ({ v }: { v: VodItem }) => (
-    <button onClick={() => openDetail(v)} className="poster-card text-left active:scale-95 transition-transform">
+  const [heroIdx, setHeroIdx] = useState(0);
+
+  const Poster = ({ v, rank }: { v: VodItem; rank?: number }) => (
+    <button onClick={() => openDetail(v)} className={`poster-card text-left active:scale-95 transition-transform ${rank != null ? 'w-[126px] shrink-0' : ''}`}>
       <div
-        className="aspect-[2/3] rounded-2xl p-3 flex flex-col justify-end"
+        className="aspect-[2/3] rounded-2xl overflow-hidden relative flex flex-col justify-end p-2.5"
         style={{ background: v.gradient || 'linear-gradient(160deg,#3a3a4a,#15151c)' }}
       >
-        <div className="font-bold leading-tight text-[17px] drop-shadow">{v.title}</div>
+        {v.posterUrl && (
+          <img src={v.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover" loading="lazy" />
+        )}
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              rank != null
+                ? 'linear-gradient(180deg, rgba(0,0,0,0.65) 0%, transparent 40%, rgba(0,0,0,0.88) 100%)'
+                : 'linear-gradient(180deg, transparent 40%, rgba(0,0,0,0.8) 100%)'
+          }}
+        />
+        {rank != null && (
+          <span className="absolute top-1.5 left-2.5 text-2xl font-black text-white drop-shadow leading-none">{rank}</span>
+        )}
+        <div className="relative text-center">
+          {!v.posterUrl && <div className="font-bold leading-tight text-sm drop-shadow uppercase">{v.title}</div>}
+          {rank != null && <div className="text-[11px] text-white/80 truncate">{v.genre}</div>}
+        </div>
       </div>
-      <div className="mt-1.5 text-xs text-white/60 px-0.5">
-        {v.year} · ★ {v.rating}
-      </div>
+      {rank == null && (
+        <div className="mt-1.5 text-xs text-white/75 truncate px-0.5 font-medium">{v.title}</div>
+      )}
     </button>
   );
 
-  const VodTab = ({ t }: { t: 'movie' | 'series' }) => (
-    <>
-      <div className="flex gap-2 overflow-x-auto no-scrollbar px-4 pb-3">
-        {genres(t).map((g) => (
-          <button key={g} onClick={() => setGenre(g)} className={`chip ${genre === g ? 'pill-active' : ''}`}>
-            {g}
-          </button>
-        ))}
-      </div>
-      <div className="grid grid-cols-2 gap-x-3 gap-y-4 px-4">
-        {vodOfType(t)
-          .filter((v) => genre === 'Alle' || v.genre === genre)
-          .map((v) => (
-            <Poster key={v.id} v={v} />
+  const VodTab = ({ t }: { t: 'movie' | 'series' }) => {
+    const items = vodOfType(t);
+    const heroList = items.slice(0, 6);
+    const heroItem = heroList[heroIdx % Math.max(1, heroList.length)];
+    const top10 = [...items].sort((a, b) => (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0)).slice(0, 10);
+    const plural = t === 'series' ? 'Serien' : 'Filme';
+    const singular = t === 'series' ? 'Serie' : 'Film';
+
+    return (
+      <div className="space-y-5 pb-4">
+        {/* Hero Showcase Banner (IMG_5048–5050) */}
+        {genre === 'Alle' && heroItem && (
+          <div
+            className="relative mx-4 rounded-3xl overflow-hidden border border-white/15 px-5 py-7 flex flex-col items-center text-center gap-2"
+            style={{ background: heroItem.gradient || 'linear-gradient(160deg,#2d2d3d,#0a0a0d)' }}
+          >
+            {heroItem.posterUrl && (
+              <img src={heroItem.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover opacity-40" />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-b from-black/25 via-black/60 to-black/95" />
+            <div className="relative z-10 flex flex-col items-center gap-2 w-full">
+              <span className="text-[10px] font-semibold px-2.5 py-0.5 rounded-full bg-white/15 border border-white/25">
+                {t === 'series' ? 'Neue Folge' : 'Neu'}
+              </span>
+              <h2 className="text-3xl font-black uppercase tracking-tight leading-none">{heroItem.title}</h2>
+              <p className="text-xs text-white/75">{singular} · {heroItem.genre} · {heroItem.year}</p>
+              {heroItem.synopsis && (
+                <p className="text-xs text-white/70 line-clamp-2 max-w-xs">{heroItem.synopsis}</p>
+              )}
+              <div className="flex items-center gap-2.5 mt-1.5">
+                <button
+                  onClick={() => openDetail(heroItem)}
+                  className="px-5 py-2.5 rounded-full bg-white text-black text-sm font-semibold flex items-center gap-1.5 active:scale-95 transition-transform"
+                >
+                  <Play size={16} fill="currentColor" /> {t === 'series' ? 'Wiedergeben' : 'Weitere Infos'}
+                </button>
+                <button
+                  onClick={() => openDetail(heroItem)}
+                  className="w-10 h-10 rounded-full bg-white/20 border border-white/25 flex items-center justify-center text-xl font-light"
+                >
+                  +
+                </button>
+              </div>
+              {heroList.length > 1 && (
+                <div className="flex items-center gap-1.5 mt-1.5">
+                  {heroList.map((_, i) => (
+                    <button
+                      key={i}
+                      onClick={() => setHeroIdx(i)}
+                      className={`h-1.5 rounded-full transition-all ${i === heroIdx % heroList.length ? 'w-5 bg-white' : 'w-1.5 bg-white/35'}`}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Genre Chips */}
+        <div className="flex gap-2 overflow-x-auto no-scrollbar px-4">
+          {genres(t).map((g) => (
+            <button key={g} onClick={() => setGenre(g)} className={`chip ${genre === g ? 'pill-active' : ''}`}>
+              {g}
+            </button>
           ))}
+        </div>
+
+        {genre === 'Alle' ? (
+          <>
+            <section className="space-y-2.5">
+              <div className="px-4">
+                <h3 className="text-lg font-bold">{t === 'series' ? 'Must-See Serien ›' : 'Highlights ›'}</h3>
+              </div>
+              <div className="flex gap-3 overflow-x-auto no-scrollbar px-4 pb-1">
+                {items.slice(0, 15).map((v) => (
+                  <div key={`mhl_${v.id}`} className="w-[122px] shrink-0">
+                    <Poster v={v} />
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="space-y-2.5">
+              <div className="px-4">
+                <h3 className="text-lg font-bold">Top 10 {plural} ›</h3>
+              </div>
+              <div className="flex gap-3 overflow-x-auto no-scrollbar px-4 pb-1">
+                {top10.map((v, i) => (
+                  <Poster key={`mtop_${v.id}`} v={v} rank={i + 1} />
+                ))}
+              </div>
+            </section>
+
+            <section className="space-y-2.5">
+              <div className="px-4">
+                <h3 className="text-lg font-bold">Neue {plural} ›</h3>
+              </div>
+              <div className="flex gap-3 overflow-x-auto no-scrollbar px-4 pb-1">
+                {[...items].sort((a, b) => (parseInt(b.year, 10) || 0) - (parseInt(a.year, 10) || 0)).slice(0, 15).map((v) => (
+                  <div key={`mnew_${v.id}`} className="w-[122px] shrink-0">
+                    <Poster v={v} />
+                  </div>
+                ))}
+              </div>
+            </section>
+          </>
+        ) : (
+          <div className="grid grid-cols-2 gap-x-3 gap-y-4 px-4">
+            {items
+              .filter((v) => v.genre === genre)
+              .map((v) => (
+                <Poster key={v.id} v={v} />
+              ))}
+          </div>
+        )}
       </div>
-    </>
-  );
+    );
+  };
 
   const q = query.trim().toLowerCase();
   const results = q
@@ -318,12 +438,34 @@ export default function MobileApp() {
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Sender, Filme, Serien …"
+              placeholder="Sendungen, Filme und mehr"
               className="glass w-full rounded-2xl px-4 py-3 outline-none"
               type="search"
               enterKeyHint="search"
             />
-            {results && (
+            {!results ? (
+              <div className="mt-4 grid grid-cols-3 gap-2.5">
+                {([
+                  ['4K HDR', '4K', 'linear-gradient(135deg,#0a84ff,#bf5af2)'],
+                  ['Action', 'Action', 'linear-gradient(135deg,#ff6b35,#541c08)'],
+                  ['Comedy', 'Comedy', 'linear-gradient(135deg,#32d74b,#0b3b1e)'],
+                  ['Drama', 'Drama', 'linear-gradient(135deg,#3b82f6,#0b192c)'],
+                  ['Sci-Fi', 'Sci-Fi', 'linear-gradient(135deg,#2dd4bf,#0f292e)'],
+                  ['Thriller', 'Thriller', 'linear-gradient(135deg,#ef4444,#2a0a0a)'],
+                  ['Kinder', 'Kinder', 'linear-gradient(135deg,#f472b6,#4a1942)'],
+                  ['Doku', 'Doku', 'linear-gradient(135deg,#fbbf24,#3e2707)']
+                ] as [string, string, string][]).map(([label, qVal, bg]) => (
+                  <button
+                    key={label}
+                    onClick={() => setQuery(qVal)}
+                    className="aspect-[3/4] rounded-2xl p-2.5 flex items-end text-left font-bold text-sm text-white active:scale-95 transition-transform border border-white/15"
+                    style={{ background: bg }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            ) : (
               <div className="mt-4 space-y-5">
                 {results.ch.length > 0 && (
                   <section>
