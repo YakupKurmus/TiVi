@@ -1,31 +1,55 @@
 package com.tivi.app.data.network
 
+import android.util.JsonReader
+import android.util.JsonToken
 import com.tivi.app.data.model.Channel
+import com.tivi.app.data.model.EpgProgram
 import com.tivi.app.data.model.Episode
 import com.tivi.app.data.model.PlaylistConfig
 import com.tivi.app.data.model.VodItem
 import com.tivi.app.data.model.VodType
+import com.tivi.app.data.parser.M3uParseResult
+import com.tivi.app.data.parser.M3uParser
+import com.tivi.app.data.parser.XmltvParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONArray
 import org.json.JSONObject
+import java.io.InputStream
+import java.io.InputStreamReader
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 class XtreamClient(
     private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(240, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 ) {
-    suspend fun fetchText(url: String): String = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
+    private fun buildRequest(url: String): Request =
+        Request.Builder()
             .url(url)
-            .header("User-Agent", "TiVi/0.1 (Android TV)")
+            .header("User-Agent", "TiVi/1.1 (Android TV)")
+            .header("Accept", "*/*")
             .build()
-        http.newCall(request).execute().use { response ->
+
+    suspend fun <T> fetchStream(url: String, block: (InputStream) -> T): T = withContext(Dispatchers.IO) {
+        http.newCall(buildRequest(url)).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IllegalStateException("HTTP ${response.code} beim Laden von $url")
+            }
+            val body = response.body ?: throw IllegalStateException("Leere Antwort von $url")
+            body.byteStream().use(block)
+        }
+    }
+
+    suspend fun fetchText(url: String): String = withContext(Dispatchers.IO) {
+        http.newCall(buildRequest(url)).execute().use { response ->
             if (!response.isSuccessful) {
                 throw IllegalStateException("HTTP ${response.code} beim Laden von $url")
             }
@@ -33,9 +57,15 @@ class XtreamClient(
         }
     }
 
+    suspend fun loadM3uPlaylist(url: String): M3uParseResult =
+        fetchStream(url) { M3uParser.parseStream(it) }
+
+    suspend fun loadXmltvEpg(url: String, allowedChannelKeys: Set<String>? = null): List<EpgProgram> =
+        fetchStream(url) { XmltvParser.parseStream(it, allowedChannelKeys) }
+
     private fun baseUrl(config: PlaylistConfig): String =
         config.xtreamHost.trim().trimEnd('/').let {
-            if (it.startsWith("http://") || it.startsWith("https://")) it else "http://$it"
+            if (it.startsWith("http://", true) || it.startsWith("https://", true)) it else "http://$it"
         }
 
     private fun apiUrl(config: PlaylistConfig, action: String, extra: String = ""): String {
@@ -44,96 +74,219 @@ class XtreamClient(
         return "${baseUrl(config)}/player_api.php?username=$user&password=$pass&action=$action$extra"
     }
 
+    fun xtreamXmltvUrl(config: PlaylistConfig): String {
+        val user = URLEncoder.encode(config.xtreamUsername.trim(), "UTF-8")
+        val pass = URLEncoder.encode(config.xtreamPassword.trim(), "UTF-8")
+        return "${baseUrl(config)}/xmltv.php?username=$user&password=$pass"
+    }
+
+    /**
+     * Loads ALL live channels from an Xtream Codes server via streaming JsonReader (no artificial limit).
+     */
     suspend fun loadLiveChannels(config: PlaylistConfig): List<Channel> = withContext(Dispatchers.IO) {
         val base = baseUrl(config)
-        val categoriesMap = parseCategoryMap(fetchText(apiUrl(config, "get_live_categories")))
-        val streams = JSONArray(fetchText(apiUrl(config, "get_live_streams")))
-        val result = mutableListOf<Channel>()
-        val limit = minOf(streams.length(), 1500)
-        for (i in 0 until limit) {
-            val obj = streams.optJSONObject(i) ?: continue
-            val streamId = obj.optInt("stream_id", i + 1)
-            val name = obj.optString("name", "Sender ${i + 1}")
-            val catId = obj.optString("category_id", "")
-            val group = categoriesMap[catId].orEmpty().ifBlank { "Live TV" }
-            val icon = obj.optString("stream_icon", "")
-            val epgId = obj.optString("epg_channel_id", name)
-            val streamUrl = "$base/live/${config.xtreamUsername}/${config.xtreamPassword}/$streamId.m3u8"
-            result.add(
-                Channel(
-                    id = "xt_$streamId",
-                    number = obj.optInt("num", i + 1),
-                    name = name,
-                    group = group,
-                    streamUrl = streamUrl,
-                    logoUrl = icon,
-                    tvgId = epgId.ifBlank { name },
-                    badge = if (name.contains("4K", true) || name.contains("UHD", true)) "4K" else "HD"
-                )
-            )
+        val user = config.xtreamUsername.trim()
+        val pass = config.xtreamPassword.trim()
+        val ext = config.xtreamFormat.trim().lowercase().ifBlank { "m3u8" }
+        val categoriesMap = runCatching {
+            fetchStream(apiUrl(config, "get_live_categories")) { parseCategoryMapStream(it) }
+        }.getOrDefault(emptyMap())
+
+        val result = ArrayList<Channel>(2048)
+        fetchStream(apiUrl(config, "get_live_streams")) { input ->
+            JsonReader(InputStreamReader(input, Charsets.UTF_8)).use { reader ->
+                reader.isLenient = true
+                if (reader.peek() != JsonToken.BEGIN_ARRAY) return@use
+                reader.beginArray()
+                var idx = 0
+                while (reader.hasNext()) {
+                    idx++
+                    if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                        reader.skipValue()
+                        continue
+                    }
+                    var streamId = idx
+                    var num = idx
+                    var name = ""
+                    var catId = ""
+                    var icon = ""
+                    var epgId = ""
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "stream_id" -> streamId = readSafeInt(reader, idx)
+                            "num" -> num = readSafeInt(reader, idx)
+                            "name" -> name = readSafeString(reader)
+                            "category_id" -> catId = readSafeString(reader)
+                            "stream_icon" -> icon = readSafeString(reader)
+                            "epg_channel_id" -> epgId = readSafeString(reader)
+                            else -> reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+
+                    val finalName = name.ifBlank { "Sender $idx" }
+                    val group = categoriesMap[catId].orEmpty().ifBlank { "Live TV" }
+                    val badge = when {
+                        finalName.contains("4K", true) || finalName.contains("UHD", true) -> "4K"
+                        finalName.contains("FHD", true) -> "FHD"
+                        finalName.contains("HD", true) -> "HD"
+                        else -> "SD"
+                    }
+                    result.add(
+                        Channel(
+                            id = "xt_${streamId}_$idx",
+                            number = num,
+                            name = finalName,
+                            group = group,
+                            streamUrl = "$base/live/$user/$pass/$streamId.$ext",
+                            logoUrl = icon,
+                            tvgId = epgId.ifBlank { finalName },
+                            badge = badge
+                        )
+                    )
+                }
+                reader.endArray()
+            }
         }
         result
     }
 
+    /**
+     * Loads ALL VOD movies from an Xtream Codes server via streaming JsonReader (no artificial limit).
+     */
     suspend fun loadVodMovies(config: PlaylistConfig): List<VodItem> = withContext(Dispatchers.IO) {
         val base = baseUrl(config)
-        val categoriesMap = parseCategoryMap(fetchText(apiUrl(config, "get_vod_categories")))
-        val movies = JSONArray(fetchText(apiUrl(config, "get_vod_streams")))
-        val result = mutableListOf<VodItem>()
-        val limit = minOf(movies.length(), 300)
-        for (i in 0 until limit) {
-            val obj = movies.optJSONObject(i) ?: continue
-            val id = obj.optInt("stream_id", i + 1)
-            val ext = obj.optString("container_extension", "mp4").ifBlank { "mp4" }
-            val catId = obj.optString("category_id", "")
-            val genre = categoriesMap[catId].orEmpty().ifBlank { "Filme" }
-            result.add(
-                VodItem(
-                    id = "vod_$id",
-                    title = obj.optString("name", "Film ${i + 1}"),
-                    type = VodType.MOVIE,
-                    genre = genre,
-                    year = obj.optString("year", "").ifBlank { "—" },
-                    rating = obj.optString("rating", "—").take(3),
-                    quality = "HD",
-                    durationOrSeasons = "Film",
-                    synopsis = obj.optString("plot", ""),
-                    posterUrl = obj.optString("stream_icon", ""),
-                    backdropUrl = obj.optString("stream_icon", ""),
-                    streamUrl = "$base/movie/${config.xtreamUsername}/${config.xtreamPassword}/$id.$ext"
-                )
-            )
+        val user = config.xtreamUsername.trim()
+        val pass = config.xtreamPassword.trim()
+        val categoriesMap = runCatching {
+            fetchStream(apiUrl(config, "get_vod_categories")) { parseCategoryMapStream(it) }
+        }.getOrDefault(emptyMap())
+
+        val result = ArrayList<VodItem>(1024)
+        fetchStream(apiUrl(config, "get_vod_streams")) { input ->
+            JsonReader(InputStreamReader(input, Charsets.UTF_8)).use { reader ->
+                reader.isLenient = true
+                if (reader.peek() != JsonToken.BEGIN_ARRAY) return@use
+                reader.beginArray()
+                var idx = 0
+                while (reader.hasNext()) {
+                    idx++
+                    if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                        reader.skipValue()
+                        continue
+                    }
+                    var id = idx
+                    var name = ""
+                    var ext = "mp4"
+                    var catId = ""
+                    var year = ""
+                    var rating = ""
+                    var plot = ""
+                    var icon = ""
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "stream_id" -> id = readSafeInt(reader, idx)
+                            "name" -> name = readSafeString(reader)
+                            "container_extension" -> ext = readSafeString(reader).ifBlank { "mp4" }
+                            "category_id" -> catId = readSafeString(reader)
+                            "year" -> year = readSafeString(reader)
+                            "rating" -> rating = readSafeString(reader)
+                            "plot" -> plot = readSafeString(reader)
+                            "stream_icon" -> icon = readSafeString(reader)
+                            else -> reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+
+                    val genre = categoriesMap[catId].orEmpty().ifBlank { "Filme" }
+                    result.add(
+                        VodItem(
+                            id = "vod_${id}_$idx",
+                            title = name.ifBlank { "Film $idx" },
+                            type = VodType.MOVIE,
+                            genre = genre,
+                            year = year.ifBlank { "—" },
+                            rating = rating.ifBlank { "—" }.take(3),
+                            quality = if (name.contains("4K", true) || name.contains("UHD", true)) "4K" else "HD",
+                            durationOrSeasons = "Film",
+                            synopsis = plot,
+                            posterUrl = icon,
+                            backdropUrl = icon,
+                            streamUrl = "$base/movie/$user/$pass/$id.$ext"
+                        )
+                    )
+                }
+                reader.endArray()
+            }
         }
         result
     }
 
+    /**
+     * Loads ALL series from an Xtream Codes server via streaming JsonReader (no artificial limit).
+     */
     suspend fun loadSeries(config: PlaylistConfig): List<VodItem> = withContext(Dispatchers.IO) {
-        val categoriesMap = parseCategoryMap(fetchText(apiUrl(config, "get_series_categories")))
-        val arr = JSONArray(fetchText(apiUrl(config, "get_series")))
-        val result = mutableListOf<VodItem>()
-        val limit = minOf(arr.length(), 300)
-        for (i in 0 until limit) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val id = obj.optInt("series_id", i + 1)
-            val catId = obj.optString("category_id", "")
-            val genre = categoriesMap[catId].orEmpty().ifBlank { "Serien" }
-            val cover = obj.optString("cover", "")
-            result.add(
-                VodItem(
-                    id = "ser_$id",
-                    title = obj.optString("name", "Serie ${i + 1}"),
-                    type = VodType.SERIES,
-                    genre = genre,
-                    year = obj.optString("releaseDate", "").take(4).ifBlank { "—" },
-                    rating = obj.optString("rating", "—").take(3),
-                    quality = "HD",
-                    durationOrSeasons = "Serie",
-                    synopsis = obj.optString("plot", ""),
-                    posterUrl = cover,
-                    backdropUrl = cover,
-                    episodes = emptyList()
-                )
-            )
+        val categoriesMap = runCatching {
+            fetchStream(apiUrl(config, "get_series_categories")) { parseCategoryMapStream(it) }
+        }.getOrDefault(emptyMap())
+
+        val result = ArrayList<VodItem>(512)
+        fetchStream(apiUrl(config, "get_series")) { input ->
+            JsonReader(InputStreamReader(input, Charsets.UTF_8)).use { reader ->
+                reader.isLenient = true
+                if (reader.peek() != JsonToken.BEGIN_ARRAY) return@use
+                reader.beginArray()
+                var idx = 0
+                while (reader.hasNext()) {
+                    idx++
+                    if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                        reader.skipValue()
+                        continue
+                    }
+                    var id = idx
+                    var name = ""
+                    var catId = ""
+                    var cover = ""
+                    var releaseDate = ""
+                    var rating = ""
+                    var plot = ""
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "series_id" -> id = readSafeInt(reader, idx)
+                            "name" -> name = readSafeString(reader)
+                            "category_id" -> catId = readSafeString(reader)
+                            "cover" -> cover = readSafeString(reader)
+                            "releaseDate" -> releaseDate = readSafeString(reader)
+                            "rating" -> rating = readSafeString(reader)
+                            "plot" -> plot = readSafeString(reader)
+                            else -> reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+
+                    val genre = categoriesMap[catId].orEmpty().ifBlank { "Serien" }
+                    result.add(
+                        VodItem(
+                            id = "ser_$id",
+                            title = name.ifBlank { "Serie $idx" },
+                            type = VodType.SERIES,
+                            genre = genre,
+                            year = releaseDate.take(4).ifBlank { "—" },
+                            rating = rating.ifBlank { "—" }.take(3),
+                            quality = "HD",
+                            durationOrSeasons = "Serie",
+                            synopsis = plot,
+                            posterUrl = cover,
+                            backdropUrl = cover,
+                            episodes = emptyList()
+                        )
+                    )
+                }
+                reader.endArray()
+            }
         }
         result
     }
@@ -141,6 +294,8 @@ class XtreamClient(
     suspend fun loadSeriesEpisodes(config: PlaylistConfig, seriesNumericId: String): List<Episode> =
         withContext(Dispatchers.IO) {
             val base = baseUrl(config)
+            val user = config.xtreamUsername.trim()
+            val pass = config.xtreamPassword.trim()
             val root = JSONObject(fetchText(apiUrl(config, "get_series_info", "&series_id=$seriesNumericId")))
             val episodesObj = root.optJSONObject("episodes") ?: return@withContext emptyList()
             val list = mutableListOf<Episode>()
@@ -160,7 +315,7 @@ class XtreamClient(
                             number = ep.optInt("episode_num", j + 1),
                             title = ep.optString("title", "Folge ${j + 1}"),
                             durationLabel = ep.optJSONObject("info")?.optString("duration").orEmpty().ifBlank { "—" },
-                            streamUrl = "$base/series/${config.xtreamUsername}/${config.xtreamPassword}/$epId.$ext"
+                            streamUrl = "$base/series/$user/$pass/$epId.$ext"
                         )
                     )
                 }
@@ -168,15 +323,61 @@ class XtreamClient(
             list.sortedWith(compareBy({ it.season }, { it.number }))
         }
 
-    private fun parseCategoryMap(jsonText: String): Map<String, String> {
-        val map = mutableMapOf<String, String>()
-        val arr = JSONArray(jsonText)
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val id = obj.optString("category_id", "")
-            val name = obj.optString("category_name", "")
-            if (id.isNotEmpty() && name.isNotEmpty()) map[id] = name
+    private fun parseCategoryMapStream(input: InputStream): Map<String, String> {
+        val map = HashMap<String, String>(128)
+        JsonReader(InputStreamReader(input, Charsets.UTF_8)).use { reader ->
+            reader.isLenient = true
+            if (reader.peek() != JsonToken.BEGIN_ARRAY) return map
+            reader.beginArray()
+            while (reader.hasNext()) {
+                if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                    reader.skipValue()
+                    continue
+                }
+                var id = ""
+                var name = ""
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    when (reader.nextName()) {
+                        "category_id" -> id = readSafeString(reader)
+                        "category_name" -> name = readSafeString(reader)
+                        else -> reader.skipValue()
+                    }
+                }
+                reader.endObject()
+                if (id.isNotEmpty() && name.isNotEmpty()) map[id] = name
+            }
+            reader.endArray()
         }
         return map
+    }
+
+    private fun readSafeString(reader: JsonReader): String = when (reader.peek()) {
+        JsonToken.NULL -> {
+            reader.nextNull()
+            ""
+        }
+        JsonToken.STRING -> reader.nextString().orEmpty()
+        JsonToken.NUMBER -> reader.nextString().orEmpty()
+        JsonToken.BOOLEAN -> reader.nextBoolean().toString()
+        else -> {
+            reader.skipValue()
+            ""
+        }
+    }
+
+    private fun readSafeInt(reader: JsonReader, fallback: Int): Int = when (reader.peek()) {
+        JsonToken.NULL -> {
+            reader.nextNull()
+            fallback
+        }
+        JsonToken.NUMBER -> runCatching { reader.nextInt() }.getOrElse {
+            runCatching { reader.nextDouble().toInt() }.getOrDefault(fallback)
+        }
+        JsonToken.STRING -> reader.nextString().trim().toIntOrNull() ?: fallback
+        else -> {
+            reader.skipValue()
+            fallback
+        }
     }
 }

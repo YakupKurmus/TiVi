@@ -1,9 +1,9 @@
-import React, { useMemo, useState } from 'react';
-import { ChevronLeft, Clapperboard, Film, Play, Radio, Search, Settings, Star, Tv } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ChevronLeft, Clapperboard, Film, Play, Radio, RefreshCw, Search, Settings, Star, Tv } from 'lucide-react';
 import { MobilePlayer } from './components/MobilePlayer';
-import { loadXtream, parseM3u } from './parsers';
+import { attachEpgToChannels, loadXtream, loadXtreamSeriesEpisodes, parseM3uWithMeta, parseXmltv, xtreamXmltvUrl } from './parsers';
 import { DEMO_CHANNELS, DEMO_VOD } from './sampleData';
-import { AppTab, Channel, PlaylistConfig, PlaylistType, VodItem } from './types';
+import { AppTab, Channel, ColorThemeId, PlaylistConfig, PlaylistType, VodItem } from './types';
 import { useClock } from './hooks';
 
 const TABS: { id: AppTab; label: string; icon: React.ReactNode }[] = [
@@ -12,6 +12,14 @@ const TABS: { id: AppTab; label: string; icon: React.ReactNode }[] = [
   { id: 'series', label: 'Serien', icon: <Clapperboard size={24} /> },
   { id: 'search', label: 'Suche', icon: <Search size={24} /> },
   { id: 'settings', label: 'Mehr', icon: <Settings size={24} /> },
+];
+
+const MOBILE_THEMES: { id: ColorThemeId; label: string }[] = [
+  { id: 'tivimate_midnight', label: 'TiviMate Blue' },
+  { id: 'apple_obsidian', label: 'Apple Glass' },
+  { id: 'oled_pure', label: 'OLED Schwarz' },
+  { id: 'nordic_slate', label: 'Nordic Slate' },
+  { id: 'cinema_gold', label: 'Cinema Gold' },
 ];
 
 interface PlayState {
@@ -29,6 +37,13 @@ export default function MobileApp() {
   const [group, setGroup] = useState('Alle');
   const [genre, setGenre] = useState('Alle');
   const [query, setQuery] = useState('');
+  const [theme, setTheme] = useState<ColorThemeId>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('tivi_design') || '{}').colorTheme || 'tivimate_midnight';
+    } catch {
+      return 'tivimate_midnight';
+    }
+  });
   const [favs, setFavs] = useState<Set<string>>(() => {
     try {
       return new Set(JSON.parse(localStorage.getItem('tivi_favs') || '[]'));
@@ -39,16 +54,45 @@ export default function MobileApp() {
   const [play, setPlay] = useState<PlayState | null>(null);
   const [activeCh, setActiveCh] = useState<Channel | null>(null);
   const [detail, setDetail] = useState<VodItem | null>(null);
-  const [cfg, setCfg] = useState<PlaylistConfig>({
-    type: 'demo',
-    m3uUrl: '',
-    epgUrl: '',
-    xtreamHost: '',
-    xtreamUser: '',
-    xtreamPass: '',
-  } as PlaylistConfig);
+  const [cfg, setCfg] = useState<PlaylistConfig>(() => {
+    const def: PlaylistConfig = {
+      type: 'demo',
+      name: 'TiVi Demo',
+      m3uUrl: '',
+      epgUrl: '',
+      xtreamHost: '',
+      xtreamUser: '',
+      xtreamPass: '',
+      xtreamFormat: 'm3u8',
+      autoSyncOnStart: true,
+      loadEpg: true,
+    };
+    try {
+      return { ...def, ...JSON.parse(localStorage.getItem('tivi_playlist') || '{}') };
+    } catch {
+      return def;
+    }
+  });
   const [status, setStatus] = useState('');
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      const prev = JSON.parse(localStorage.getItem('tivi_design') || '{}');
+      localStorage.setItem('tivi_design', JSON.stringify({ ...prev, colorTheme: theme }));
+    } catch {}
+  }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem('tivi_playlist', JSON.stringify(cfg));
+  }, [cfg]);
+
+  useEffect(() => {
+    if (cfg.type !== 'demo' && cfg.autoSyncOnStart !== false) {
+      loadPlaylist(cfg);
+    }
+  }, []);
 
   const groups = useMemo(() => ['Alle', 'Favoriten', ...Array.from(new Set(channels.map((c) => c.group)))], [channels]);
   const list = useMemo(
@@ -84,25 +128,69 @@ export default function MobileApp() {
     setPlay({ url, title, subtitle, live: false });
   };
 
-  const loadPlaylist = async () => {
+  const openDetail = async (item: VodItem) => {
+    setDetail(item);
+    if (item.type === 'series' && (!item.episodes || !item.episodes.length) && cfg.type === 'xtream' && item.id.startsWith('ser_')) {
+      try {
+        const eps = await loadXtreamSeriesEpisodes(cfg, item.id.slice(4));
+        setDetail((cur) => (cur?.id === item.id ? { ...cur, episodes: eps } : cur));
+      } catch {}
+    }
+  };
+
+  const loadPlaylist = async (target: PlaylistConfig = cfg) => {
     setLoading(true);
-    setStatus('Lade …');
+    setStatus('Lade komplette Playlist …');
     try {
-      if (cfg.type === 'demo') {
+      const syncedAt = Date.now();
+      if (target.type === 'demo') {
         setChannels(DEMO_CHANNELS);
         setVod(DEMO_VOD);
-        setStatus('Demo-Daten geladen');
-      } else if (cfg.type === 'm3u') {
-        const res = await fetch(cfg.m3uUrl.trim());
-        const parsed = parseM3u(await res.text());
+        setCfg((p) => ({ ...p, lastSyncedAt: syncedAt }));
+        setStatus(`Demo-Daten geladen (${DEMO_CHANNELS.length} Sender)`);
+      } else if (target.type === 'm3u') {
+        const res = await fetch(target.m3uUrl.trim());
+        const { channels: parsed, detectedEpgUrl } = parseM3uWithMeta(await res.text());
         if (!parsed.length) throw new Error('Keine Sender gefunden');
-        setChannels(parsed);
-        setStatus(`${parsed.length} Sender geladen`);
+        let loaded = parsed;
+        const epgUrl = target.epgUrl.trim() || detectedEpgUrl || '';
+        if (target.loadEpg !== false && epgUrl) {
+          try {
+            const eRes = await fetch(epgUrl);
+            if (eRes.ok) {
+              const keys = new Set<string>();
+              parsed.forEach((c) => {
+                if (c.tvgId) keys.add(c.tvgId.toLowerCase());
+                keys.add(c.name.toLowerCase());
+              });
+              loaded = attachEpgToChannels(parsed, parseXmltv(await eRes.text(), keys));
+            }
+          } catch {}
+        }
+        setChannels(loaded);
+        setCfg((p) => ({ ...p, epgUrl, lastSyncedAt: syncedAt }));
+        setStatus(`${loaded.length} Sender komplett geladen`);
       } else {
-        const r = await loadXtream(cfg);
-        setChannels(r.channels);
+        const r = await loadXtream(target, setStatus);
+        let loaded = r.channels;
+        const epgUrl = target.epgUrl.trim() || xtreamXmltvUrl(target);
+        if (target.loadEpg !== false && epgUrl) {
+          try {
+            const eRes = await fetch(epgUrl);
+            if (eRes.ok) {
+              const keys = new Set<string>();
+              r.channels.forEach((c) => {
+                if (c.tvgId) keys.add(c.tvgId.toLowerCase());
+                keys.add(c.name.toLowerCase());
+              });
+              loaded = attachEpgToChannels(r.channels, parseXmltv(await eRes.text(), keys));
+            }
+          } catch {}
+        }
+        setChannels(loaded);
         setVod(r.vod.length ? r.vod : DEMO_VOD);
-        setStatus(`${r.channels.length} Sender & ${r.vod.length} Titel geladen`);
+        setCfg((p) => ({ ...p, lastSyncedAt: syncedAt }));
+        setStatus(`${loaded.length} Sender, ${r.movieCount} Filme & ${r.seriesCount} Serien komplett geladen`);
       }
       setGroup('Alle');
     } catch (e) {
@@ -115,7 +203,7 @@ export default function MobileApp() {
   const genres = (t: 'movie' | 'series') => ['Alle', ...Array.from(new Set(vodOfType(t).map((v) => v.genre)))];
 
   const Poster = ({ v }: { v: VodItem }) => (
-    <button onClick={() => setDetail(v)} className="poster-card text-left active:scale-95 transition-transform">
+    <button onClick={() => openDetail(v)} className="poster-card text-left active:scale-95 transition-transform">
       <div
         className="aspect-[2/3] rounded-2xl p-3 flex flex-col justify-end"
         style={{ background: v.gradient || 'linear-gradient(160deg,#3a3a4a,#15151c)' }}
@@ -271,7 +359,21 @@ export default function MobileApp() {
         {tab === 'settings' && (
           <div className="px-4 space-y-4">
             <section className="glass rounded-3xl p-4 space-y-3">
-              <h2 className="font-semibold text-lg">Playlist</h2>
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-semibold text-lg">Playlist bearbeiten &amp; Sync</h2>
+                  <p className="text-xs text-white/60">
+                    {channels.length} Sender · {vod.length} Filme/Serien
+                  </p>
+                </div>
+                <button
+                  onClick={() => loadPlaylist()}
+                  disabled={loading}
+                  className="chip text-xs font-semibold gap-1.5"
+                >
+                  <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Sync
+                </button>
+              </div>
               <div className="flex gap-2">
                 {(['demo', 'm3u', 'xtream'] as PlaylistType[]).map((t) => (
                   <button key={t} onClick={() => setCfg({ ...cfg, type: t })} className={`chip flex-1 justify-center ${cfg.type === t ? 'pill-active' : ''}`}>
@@ -279,24 +381,54 @@ export default function MobileApp() {
                   </button>
                 ))}
               </div>
+              <input className="field" placeholder="Playlist-Name" value={cfg.name || ''} onChange={(e) => setCfg({ ...cfg, name: e.target.value })} />
               {cfg.type === 'm3u' && (
-                <input className="field" inputMode="url" autoCapitalize="none" autoCorrect="off" placeholder="M3U-URL" value={cfg.m3uUrl} onChange={(e) => setCfg({ ...cfg, m3uUrl: e.target.value })} />
+                <>
+                  <input className="field" inputMode="url" autoCapitalize="none" autoCorrect="off" placeholder="M3U-URL" value={cfg.m3uUrl} onChange={(e) => setCfg({ ...cfg, m3uUrl: e.target.value })} />
+                  <input className="field" inputMode="url" autoCapitalize="none" autoCorrect="off" placeholder="EPG-URL (optional)" value={cfg.epgUrl} onChange={(e) => setCfg({ ...cfg, epgUrl: e.target.value })} />
+                </>
               )}
               {cfg.type === 'xtream' && (
                 <>
                   <input className="field" inputMode="url" autoCapitalize="none" autoCorrect="off" placeholder="Server (http://host:port)" value={cfg.xtreamHost} onChange={(e) => setCfg({ ...cfg, xtreamHost: e.target.value })} />
                   <input className="field" autoCapitalize="none" autoCorrect="off" placeholder="Benutzername" value={cfg.xtreamUser} onChange={(e) => setCfg({ ...cfg, xtreamUser: e.target.value })} />
                   <input className="field" type="password" placeholder="Passwort" value={cfg.xtreamPass} onChange={(e) => setCfg({ ...cfg, xtreamPass: e.target.value })} />
+                  <div className="flex gap-2">
+                    {(['m3u8', 'ts'] as const).map((fmt) => (
+                      <button
+                        key={fmt}
+                        onClick={() => setCfg({ ...cfg, xtreamFormat: fmt })}
+                        className={`chip flex-1 justify-center text-xs ${(cfg.xtreamFormat || 'm3u8') === fmt ? 'pill-active' : ''}`}
+                      >
+                        {fmt === 'm3u8' ? 'HLS (.m3u8)' : 'MPEG-TS (.ts)'}
+                      </button>
+                    ))}
+                  </div>
                 </>
               )}
-              <button onClick={loadPlaylist} disabled={loading} className="btn-pill pill-active w-full font-semibold">
-                {loading ? 'Lade …' : 'Playlist laden'}
+              <button onClick={() => loadPlaylist()} disabled={loading} className="btn-pill pill-active w-full font-semibold">
+                {loading ? 'Lädt komplette Playlist …' : 'Speichern & Komplett laden'}
               </button>
-              {status && <p className="text-sm text-white/70">{status}</p>}
+              {status && <p className="text-sm text-white/80">{status}</p>}
+            </section>
+
+            <section className="glass rounded-3xl p-4 space-y-3">
+              <h2 className="font-semibold text-lg">Design &amp; Farbschema</h2>
+              <div className="flex flex-wrap gap-2">
+                {MOBILE_THEMES.map((th) => (
+                  <button
+                    key={th.id}
+                    onClick={() => setTheme(th.id)}
+                    className={`chip text-xs ${theme === th.id ? 'pill-active font-semibold' : ''}`}
+                  >
+                    {th.label}
+                  </button>
+                ))}
+              </div>
             </section>
 
             <section className="glass rounded-3xl p-4">
-              <h2 className="font-semibold text-lg mb-2">Gesten & Bedienung</h2>
+              <h2 className="font-semibold text-lg mb-2">Gesten &amp; Bedienung</h2>
               <ul className="text-sm text-white/70 space-y-2">
                 <li>👆 Tippen im Player: Steuerung ein/aus</li>
                 <li>↕️ Im Live-Player nach oben/unten wischen: Sender wechseln</li>
@@ -307,7 +439,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.0.0 · Apple-TV-Design für iPhone
+              <Tv size={14} /> TiVi v1.1.0 · Multi-Design für iPhone
             </p>
           </div>
         )}

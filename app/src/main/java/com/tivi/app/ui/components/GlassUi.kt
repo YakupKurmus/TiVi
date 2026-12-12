@@ -47,6 +47,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import com.tivi.app.data.model.AppTab
 import com.tivi.app.ui.theme.TiViColors
 import kotlinx.coroutines.delay
@@ -60,12 +62,46 @@ fun GlassAmbientBackground(content: @Composable BoxScope.() -> Unit) {
         modifier = Modifier
             .background(
                 Brush.radialGradient(
-                    colors = listOf(Color(0xFF1C1C26), TiViColors.ObsidianBg),
+                    colors = listOf(TiViColors.AmbientGlow, TiViColors.ObsidianBg),
                     radius = 1200f
                 )
             ),
         content = content
     )
+}
+
+@Composable
+fun ChannelLogoBox(
+    logoUrl: String,
+    name: String,
+    size: Dp = 36.dp,
+    onLightSurface: Boolean = false
+) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (onLightSurface) Color(0x18000000) else Color(0x28FFFFFF)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (logoUrl.isNotBlank()) {
+            AsyncImage(
+                model = logoUrl,
+                contentDescription = name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(size - 4.dp)
+                    .padding(2.dp)
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.LiveTv,
+                contentDescription = null,
+                tint = if (onLightSurface) TiViColors.FocusDarkText else TiViColors.TextPrimary,
+                modifier = Modifier.size(size * 0.55f)
+            )
+        }
+    }
 }
 
 @Composable

@@ -1,7 +1,7 @@
 {
   "name": "tivi-multiplatform",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "TiVi IPTV App für Windows, macOS und iOS (PWA) im Apple-TV-(tvOS)-Milchglas-Design",
   "main": "electron/main.cjs",
   "scripts": {

@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,13 +42,13 @@ import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ChildCare
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SportsSoccer
 import androidx.compose.material.icons.rounded.Star
@@ -67,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
@@ -83,10 +86,12 @@ import androidx.media3.ui.PlayerView
 import com.tivi.app.data.model.Channel
 import com.tivi.app.data.model.DefaultRemoteMappings
 import com.tivi.app.data.model.EpgProgram
+import com.tivi.app.data.model.PlayerOverlayDesign
 import com.tivi.app.data.model.ReminderItem
 import com.tivi.app.data.model.RemoteAction
 import com.tivi.app.data.model.RemoteButton
 import com.tivi.app.data.model.RemoteContext
+import com.tivi.app.ui.components.ChannelLogoBox
 import com.tivi.app.ui.components.GlassBadge
 import com.tivi.app.ui.components.GlassPanel
 import com.tivi.app.ui.components.GlassProgressBar
@@ -95,6 +100,17 @@ import com.tivi.app.ui.components.RemoteHintChip
 import com.tivi.app.ui.components.TvActionButton
 import com.tivi.app.ui.theme.TiViColors
 import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private enum class OverlayStage {
+    NONE,
+    /** IMG_5037: 1x D-Pad LEFT -> Channels + EPG Schedule + Top-right Program Detail Card over Live TV */
+    CHANNELS_EPG,
+    /** IMG_5038: 2x D-Pad LEFT -> Groups + Channels over Live TV */
+    GROUPS_CHANNELS
+}
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -106,7 +122,9 @@ fun LivePlayerScreen(
     selectedGroup: String,
     channels: List<Channel>,
     selectedChannel: Channel?,
+    overlayDesign: PlayerOverlayDesign,
     currentProgramFor: (Channel?) -> EpgProgram?,
+    programsForChannel: (Channel) -> List<EpgProgram>,
     playerKeyMap: Map<RemoteButton, RemoteAction>,
     activeReminder: ReminderItem?,
     onSelectGroup: (String) -> Unit,
@@ -115,13 +133,14 @@ fun LivePlayerScreen(
     onZapChannel: (Int) -> Unit,
     onPreviousChannel: () -> Unit,
     onToggleFavorite: (Channel) -> Unit,
+    onSyncPlaylist: () -> Unit,
     onOpenSettings: () -> Unit,
     onEnterPip: () -> Unit,
     onDismissReminder: () -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
-    var showChannelList by remember { mutableStateOf(false) }
+    var overlayStage by remember { mutableStateOf(OverlayStage.NONE) }
     var showInfoBar by remember { mutableStateOf(true) }
     var showQuickMenu by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
@@ -172,7 +191,6 @@ fun LivePlayerScreen(
         showInfoBar = true
     }
 
-    // Update playback position & seekable state periodically for VOD info bar
     LaunchedEffect(exoPlayer, showInfoBar, isPlaying) {
         while (true) {
             isVodSeekable = exoPlayer.isCurrentMediaItemSeekable && !exoPlayer.isCurrentMediaItemLive
@@ -182,7 +200,6 @@ fun LivePlayerScreen(
         }
     }
 
-    // Auto-hide info bar when playing (stay visible when paused)
     LaunchedEffect(showInfoBar, streamUrl, isPlaying) {
         if (showInfoBar && isPlaying) {
             delay(4_500L)
@@ -190,7 +207,6 @@ fun LivePlayerScreen(
         }
     }
 
-    // Auto-hide short status banner (e.g., favorite toggled / channel not found)
     LaunchedEffect(statusBanner) {
         if (statusBanner != null) {
             delay(2_200L)
@@ -198,7 +214,6 @@ fun LivePlayerScreen(
         }
     }
 
-    // Numeric remote direct-channel-number commit after 1.4s pause
     LaunchedEffect(digitBuffer) {
         if (digitBuffer.isNotEmpty()) {
             delay(1_400L)
@@ -210,9 +225,10 @@ fun LivePlayerScreen(
         }
     }
 
-    // Focus management: focus active overlay, or restore focus to root player
+    val showChannelList = overlayStage != OverlayStage.NONE
     val hasInteractiveOverlay = showChannelList || showQuickMenu || activeReminder != null
-    LaunchedEffect(showChannelList, showQuickMenu, activeReminder) {
+
+    LaunchedEffect(overlayStage, showQuickMenu, activeReminder) {
         delay(60)
         when {
             showQuickMenu -> runCatching { quickMenuFocus.requestFocus() }
@@ -224,12 +240,12 @@ fun LivePlayerScreen(
     fun executeAction(action: RemoteAction) {
         when (action) {
             RemoteAction.OPEN_CHANNEL_LIST -> {
-                showChannelList = !showChannelList
+                overlayStage = if (overlayStage == OverlayStage.NONE) OverlayStage.CHANNELS_EPG else OverlayStage.NONE
                 showQuickMenu = false
             }
             RemoteAction.OPEN_QUICK_MENU -> {
                 showQuickMenu = !showQuickMenu
-                showChannelList = false
+                overlayStage = OverlayStage.NONE
             }
             RemoteAction.ZAP_CHANNEL -> onZapChannel(1)
             RemoteAction.PREVIOUS_CHANNEL -> onPreviousChannel()
@@ -255,7 +271,8 @@ fun LivePlayerScreen(
 
     fun handleBackPress() {
         when {
-            showChannelList -> showChannelList = false
+            overlayStage == OverlayStage.GROUPS_CHANNELS -> overlayStage = OverlayStage.CHANNELS_EPG
+            overlayStage == OverlayStage.CHANNELS_EPG -> overlayStage = OverlayStage.NONE
             showQuickMenu -> showQuickMenu = false
             activeReminder != null -> onDismissReminder()
             else -> executeAction(effectiveMap[RemoteButton.BACK] ?: RemoteAction.OPEN_TV_GUIDE)
@@ -288,7 +305,7 @@ fun LivePlayerScreen(
                 val native = keyEvent.nativeKeyEvent
                 val code = native.keyCode
 
-                // When an interactive overlay is open, let D-Pad/OK pass through to its buttons/lists
+                // When an interactive overlay is open, let its inner D-Pad handlers run; only intercept Back / Menu
                 if (hasInteractiveOverlay) {
                     if (native.action == KeyEvent.ACTION_DOWN) {
                         when (code) {
@@ -307,7 +324,7 @@ fun LivePlayerScreen(
                     return@onPreviewKeyEvent false
                 }
 
-                // Short vs Long press detection on OK / DPAD_CENTER (Fire TV & Android TV)
+                // Short vs Long press detection on OK / DPAD_CENTER
                 if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
                     when (native.action) {
                         KeyEvent.ACTION_DOWN -> {
@@ -340,7 +357,6 @@ fun LivePlayerScreen(
 
                 if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
 
-                // Direct numeric channel entry (0-9) on TV remotes with keypad
                 digitFromKeyCode(code)?.let { d ->
                     if (digitBuffer.length < 4) digitBuffer += d
                     return@onPreviewKeyEvent true
@@ -368,7 +384,14 @@ fun LivePlayerScreen(
                             exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
                             showInfoBar = true
                         } else {
-                            executeAction(effectiveMap[RemoteButton.LEFT] ?: RemoteAction.PREVIOUS_CHANNEL)
+                            // 1x D-Pad LEFT opens IMG_5037 (Channels + EPG overlay); 2nd LEFT inside overlay opens IMG_5038 (Groups)
+                            val leftAction = effectiveMap[RemoteButton.LEFT] ?: RemoteAction.OPEN_CHANNEL_LIST
+                            if (leftAction == RemoteAction.OPEN_CHANNEL_LIST || leftAction == RemoteAction.PREVIOUS_CHANNEL) {
+                                overlayStage = OverlayStage.CHANNELS_EPG
+                                showQuickMenu = false
+                            } else {
+                                executeAction(leftAction)
+                            }
                         }
                         true
                     }
@@ -381,7 +404,6 @@ fun LivePlayerScreen(
                         }
                         true
                     }
-                    // Dedicated Fire TV & Android TV media buttons
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> {
                         when (code) {
                             KeyEvent.KEYCODE_MEDIA_PLAY -> exoPlayer.play()
@@ -422,7 +444,7 @@ fun LivePlayerScreen(
                         true
                     }
                     KeyEvent.KEYCODE_PROG_GREEN -> {
-                        showChannelList = true
+                        overlayStage = OverlayStage.CHANNELS_EPG
                         true
                     }
                     KeyEvent.KEYCODE_PROG_YELLOW -> {
@@ -454,30 +476,62 @@ fun LivePlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Detached floating Apple TV frosted-glass channel list overlay (left side, overscan-safe)
-        AnimatedVisibility(
-            visible = showChannelList,
-            enter = fadeIn(tween(180)) + slideInHorizontally { -it / 3 },
-            exit = fadeOut(tween(160)) + slideOutHorizontally { -it / 3 },
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 42.dp, top = 27.dp, bottom = 27.dp)
-        ) {
-            PlayerChannelListGlassOverlay(
-                groups = groups,
-                selectedGroup = selectedGroup,
-                channels = channels,
-                activeChannel = selectedChannel,
-                currentProgramFor = currentProgramFor,
-                onSelectGroup = onSelectGroup,
-                onSelectChannel = { ch ->
-                    onPlayChannel(ch)
-                    showChannelList = false
-                }
-            )
+        // Overlay Designs: TiviMate Split (IMG_5037 on 1x LEFT & IMG_5038 on 2x LEFT) or Apple TV Compact
+        if (overlayDesign == PlayerOverlayDesign.TIVIMATE_SPLIT) {
+            AnimatedVisibility(
+                visible = overlayStage != OverlayStage.NONE,
+                enter = fadeIn(tween(170)) + slideInHorizontally { -it / 5 },
+                exit = fadeOut(tween(150)) + slideOutHorizontally { -it / 5 },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                TiviMatePlayerOverlay(
+                    stage = overlayStage,
+                    groups = groups,
+                    selectedGroup = selectedGroup,
+                    channels = channels,
+                    activeChannel = selectedChannel,
+                    currentProgramFor = currentProgramFor,
+                    programsForChannel = programsForChannel,
+                    onStageChange = { overlayStage = it },
+                    onSelectGroup = onSelectGroup,
+                    onSelectChannel = { ch ->
+                        if (ch.id == selectedChannel?.id) {
+                            overlayStage = OverlayStage.NONE
+                        } else {
+                            onPlayChannel(ch)
+                        }
+                    },
+                    onToggleFavorite = { ch ->
+                        onToggleFavorite(ch)
+                        statusBanner = if (ch.isFavorite) "Aus Favoriten entfernt" else "Zu Favoriten hinzugefügt"
+                    }
+                )
+            }
+        } else {
+            AnimatedVisibility(
+                visible = overlayStage != OverlayStage.NONE,
+                enter = fadeIn(tween(180)) + slideInHorizontally { -it / 3 },
+                exit = fadeOut(tween(160)) + slideOutHorizontally { -it / 3 },
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 42.dp, top = 27.dp, bottom = 27.dp)
+            ) {
+                PlayerChannelListGlassOverlay(
+                    groups = groups,
+                    selectedGroup = selectedGroup,
+                    channels = channels,
+                    activeChannel = selectedChannel,
+                    currentProgramFor = currentProgramFor,
+                    onSelectGroup = onSelectGroup,
+                    onSelectChannel = { ch ->
+                        onPlayChannel(ch)
+                        overlayStage = OverlayStage.NONE
+                    }
+                )
+            }
         }
 
-        // Bottom minimal floating Apple TV info bar (overscan-safe, pure remote hints)
+        // Bottom minimal floating info bar (overscan-safe, pure remote hints)
         AnimatedVisibility(
             visible = (showInfoBar || !isPlaying) && !showChannelList && !showQuickMenu,
             enter = fadeIn(tween(180)),
@@ -487,7 +541,7 @@ fun LivePlayerScreen(
                 .padding(horizontal = 48.dp, vertical = 27.dp)
         ) {
             GlassPanel(
-                modifier = Modifier.fillMaxWidth(0.76f),
+                modifier = Modifier.fillMaxWidth(0.80f),
                 cornerRadius = 22.dp,
                 backgroundColor = TiViColors.GlassOverlay
             ) {
@@ -569,10 +623,10 @@ fun LivePlayerScreen(
                             RemoteHintChip("OK lang", "Menü")
                             RemoteHintChip("↩", "Beenden")
                         } else {
-                            RemoteHintChip("OK", "Senderliste")
-                            RemoteHintChip("OK lang", "Schnellmenü")
+                            RemoteHintChip("1× ◀", "Sender & EPG")
+                            RemoteHintChip("2× ◀", "Gruppen")
                             RemoteHintChip("▲ ▼", "Sender")
-                            RemoteHintChip("◀", "Vorheriger")
+                            RemoteHintChip("OK lang", "Menü")
                             RemoteHintChip("● Rot", "Favorit")
                             RemoteHintChip("↩", "TV-Guide")
                         }
@@ -591,7 +645,7 @@ fun LivePlayerScreen(
                 .padding(horizontal = 48.dp, vertical = 27.dp)
         ) {
             GlassPanel(
-                modifier = Modifier.width(275.dp),
+                modifier = Modifier.width(290.dp),
                 cornerRadius = 22.dp,
                 backgroundColor = TiViColors.GlassOverlay,
                 borderColor = TiViColors.GlassBorderStrong
@@ -608,14 +662,23 @@ fun LivePlayerScreen(
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                     TvActionButton(
-                        text = "Senderliste",
+                        text = "Senderliste & EPG (1× ◀)",
                         icon = Icons.AutoMirrored.Rounded.List,
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(quickMenuFocus),
                         onClick = {
                             showQuickMenu = false
-                            showChannelList = true
+                            overlayStage = OverlayStage.CHANNELS_EPG
+                        }
+                    )
+                    TvActionButton(
+                        text = "Gruppen (2× ◀)",
+                        icon = Icons.Rounded.Apps,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            showQuickMenu = false
+                            overlayStage = OverlayStage.GROUPS_CHANNELS
                         }
                     )
                     TvActionButton(
@@ -638,6 +701,16 @@ fun LivePlayerScreen(
                             }
                         )
                     }
+                    TvActionButton(
+                        text = "Playlist synchronisieren",
+                        icon = Icons.Rounded.Refresh,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            showQuickMenu = false
+                            statusBanner = "Synchronisiere komplette Playlist…"
+                            onSyncPlaylist()
+                        }
+                    )
                     TvActionButton(
                         text = "Bild-in-Bild",
                         icon = Icons.Rounded.PictureInPictureAlt,
@@ -669,7 +742,7 @@ fun LivePlayerScreen(
             }
         }
 
-        // Numeric channel-entry OSD (top right, overscan-safe)
+        // Numeric channel-entry OSD
         if (digitBuffer.isNotEmpty()) {
             GlassPanel(
                 modifier = Modifier
@@ -690,7 +763,7 @@ fun LivePlayerScreen(
             }
         }
 
-        // Short status toast banner (top center, overscan-safe)
+        // Status toast banner
         AnimatedVisibility(
             visible = statusBanner != null,
             enter = fadeIn(tween(150)),
@@ -714,7 +787,7 @@ fun LivePlayerScreen(
             }
         }
 
-        // Floating Apple TV Reminder popup card (top right, overscan-safe, auto-focused)
+        // Reminder popup card
         if (activeReminder != null) {
             GlassPanel(
                 modifier = Modifier
@@ -773,12 +846,583 @@ fun LivePlayerScreen(
             }
         }
 
-        // Minimal translucent clock in bottom-right corner (overscan-safe)
-        LiveClockText(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(horizontal = 48.dp, vertical = 27.dp)
+        // Minimal translucent clock in bottom-right corner when no full-screen overlay covers it
+        if (!showChannelList) {
+            LiveClockText(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(horizontal = 48.dp, vertical = 27.dp)
+            )
+        }
+    }
+}
+
+/**
+ * TiviMate-inspired translucent player overlay directly matching:
+ * - IMG_5037 (stage = CHANNELS_EPG, opened via 1x D-Pad LEFT):
+ *   Left column = Channels with logo, number, current program & progress;
+ *   Middle column = Vertical EPG schedule for the focused channel;
+ *   Top-right floating glass card = Focused program title, time range, progress, remaining minutes & description.
+ * - IMG_5038 (stage = GROUPS_CHANNELS, opened via 2x D-Pad LEFT):
+ *   Far-left column = Groups list (Favoriten, Alle Kanäle, ...);
+ *   Middle-left column = Channel list for the selected group;
+ *   Right half = Unobstructed Live TV video.
+ */
+@Composable
+private fun TiviMatePlayerOverlay(
+    stage: OverlayStage,
+    groups: List<String>,
+    selectedGroup: String,
+    channels: List<Channel>,
+    activeChannel: Channel?,
+    currentProgramFor: (Channel?) -> EpgProgram?,
+    programsForChannel: (Channel) -> List<EpgProgram>,
+    onStageChange: (OverlayStage) -> Unit,
+    onSelectGroup: (String) -> Unit,
+    onSelectChannel: (Channel) -> Unit,
+    onToggleFavorite: (Channel) -> Unit
+) {
+    val now = remember { System.currentTimeMillis() }
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.GERMANY) }
+
+    var previewChannel by remember(activeChannel?.id, selectedGroup) {
+        mutableStateOf(
+            channels.firstOrNull { it.id == activeChannel?.id } ?: channels.firstOrNull()
         )
+    }
+    val previewPrograms = remember(previewChannel?.id) {
+        previewChannel?.let(programsForChannel).orEmpty()
+    }
+    var focusedProgram by remember(previewChannel?.id) {
+        mutableStateOf(currentProgramFor(previewChannel) ?: previewPrograms.firstOrNull())
+    }
+
+    val channelListState = rememberLazyListState()
+    val groupListState = rememberLazyListState()
+    val epgListState = rememberLazyListState()
+
+    val channelFocusRequester = remember { FocusRequester() }
+    val groupFocusRequester = remember { FocusRequester() }
+    val epgFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(stage, selectedGroup) {
+        if (stage == OverlayStage.CHANNELS_EPG) {
+            val idx = channels.indexOfFirst { it.id == (previewChannel?.id ?: activeChannel?.id) }.coerceAtLeast(0)
+            if (channels.isNotEmpty()) {
+                channelListState.scrollToItem(idx)
+                delay(70)
+                runCatching { channelFocusRequester.requestFocus() }
+            }
+        } else if (stage == OverlayStage.GROUPS_CHANNELS) {
+            val gIdx = groups.indexOfFirst { it == selectedGroup }.coerceAtLeast(0)
+            if (groups.isNotEmpty()) {
+                groupListState.scrollToItem(gIdx)
+                delay(70)
+                runCatching { groupFocusRequester.requestFocus() }
+            }
+        }
+    }
+
+    // Subtle dark left-to-right scrim keeping live TV visible on the right
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.horizontalGradient(
+                    colorStops = if (stage == OverlayStage.GROUPS_CHANNELS) {
+                        arrayOf(
+                            0.0f to TiViColors.ObsidianBg.copy(alpha = 0.94f),
+                            0.55f to TiViColors.ObsidianBg.copy(alpha = 0.80f),
+                            0.62f to Color.Transparent
+                        )
+                    } else {
+                        arrayOf(
+                            0.0f to TiViColors.ObsidianBg.copy(alpha = 0.90f),
+                            0.36f to TiViColors.ObsidianBg.copy(alpha = 0.80f),
+                            0.68f to TiViColors.ObsidianBg.copy(alpha = 0.42f),
+                            1.0f to Color.Transparent
+                        )
+                    }
+                )
+            )
+            .padding(horizontal = 28.dp, vertical = 20.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(0.dp)
+        ) {
+            // === IMG_5038: Far-left Groups Column (shown on 2x LEFT) ===
+            if (stage == OverlayStage.GROUPS_CHANNELS) {
+                Column(
+                    modifier = Modifier
+                        .width(245.dp)
+                        .fillMaxHeight()
+                        .padding(end = 10.dp)
+                ) {
+                    LazyColumn(
+                        state = groupListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        itemsIndexed(groups, key = { i, g -> "${i}_$g" }) { idx, grp ->
+                            val isSelected = grp == selectedGroup
+                            val interaction = remember { MutableInteractionSource() }
+                            val focused by interaction.collectIsFocusedAsState()
+                            LaunchedEffect(focused) {
+                                if (focused && grp != selectedGroup) {
+                                    onSelectGroup(grp)
+                                }
+                            }
+                            val bg by animateColorAsState(
+                                when {
+                                    focused -> TiViColors.FocusWhite
+                                    isSelected -> Color(0x36FFFFFF)
+                                    else -> Color.Transparent
+                                },
+                                tween(110),
+                                label = "tmGrpBg"
+                            )
+                            val fg = if (focused) TiViColors.FocusDarkText else TiViColors.TextPrimary
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(bg)
+                                    .then(
+                                        if (isSelected || (selectedGroup !in groups && idx == 0)) {
+                                            Modifier.focusRequester(groupFocusRequester)
+                                        } else Modifier
+                                    )
+                                    .onPreviewKeyEvent { ev ->
+                                        val n = ev.nativeKeyEvent
+                                        if (n.action == KeyEvent.ACTION_DOWN) {
+                                            when (n.keyCode) {
+                                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                    onSelectGroup(grp)
+                                                    onStageChange(OverlayStage.CHANNELS_EPG)
+                                                    true
+                                                }
+                                                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                    onStageChange(OverlayStage.NONE)
+                                                    true
+                                                }
+                                                else -> false
+                                            }
+                                        } else false
+                                    }
+                                    .clickable(
+                                        interactionSource = interaction,
+                                        indication = null
+                                    ) {
+                                        onSelectGroup(grp)
+                                        onStageChange(OverlayStage.CHANNELS_EPG)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = grp,
+                                    color = fg,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (focused || isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // === Channel List Column (shown in BOTH IMG_5037 and IMG_5038) ===
+            Column(
+                modifier = Modifier
+                    .width(310.dp)
+                    .fillMaxHeight()
+                    .background(Color(0x38000000), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = selectedGroup,
+                        color = TiViColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "${channels.size}",
+                        color = TiViColors.TextMuted,
+                        fontSize = 12.sp
+                    )
+                }
+
+                Spacer(Modifier.height(4.dp))
+
+                if (channels.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("Keine Kanäle", color = TiViColors.TextMuted, fontSize = 14.sp)
+                    }
+                } else {
+                    val focusTargetIdx = channels.indexOfFirst { it.id == (previewChannel?.id ?: activeChannel?.id) }
+                        .coerceAtLeast(0)
+
+                    LazyColumn(
+                        state = channelListState,
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        contentPadding = PaddingValues(bottom = 12.dp)
+                    ) {
+                        itemsIndexed(channels, key = { _, it -> it.id }) { idx, ch ->
+                            val isPlayingCh = ch.id == activeChannel?.id
+                            val prog = currentProgramFor(ch)
+                            val rowInteraction = remember { MutableInteractionSource() }
+                            val focused by rowInteraction.collectIsFocusedAsState()
+
+                            LaunchedEffect(focused) {
+                                if (focused) {
+                                    previewChannel = ch
+                                    focusedProgram = currentProgramFor(ch) ?: programsForChannel(ch).firstOrNull()
+                                }
+                            }
+
+                            val bg by animateColorAsState(
+                                when {
+                                    focused -> TiViColors.FocusWhite
+                                    isPlayingCh -> Color(0x28FFFFFF)
+                                    else -> Color.Transparent
+                                },
+                                tween(110),
+                                label = "tmChBg"
+                            )
+                            val fg = if (focused) TiViColors.FocusDarkText else TiViColors.TextPrimary
+                            val sub = if (focused) Color(0xFF3A4452) else TiViColors.TextSecondary
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(bg)
+                                    .then(
+                                        if (stage == OverlayStage.CHANNELS_EPG && idx == focusTargetIdx) {
+                                            Modifier.focusRequester(channelFocusRequester)
+                                        } else Modifier
+                                    )
+                                    .onPreviewKeyEvent { ev ->
+                                        val n = ev.nativeKeyEvent
+                                        if (n.action == KeyEvent.ACTION_DOWN) {
+                                            when (n.keyCode) {
+                                                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                    // 2nd LEFT press opens Groups + Channels (IMG_5038)
+                                                    onStageChange(OverlayStage.GROUPS_CHANNELS)
+                                                    true
+                                                }
+                                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                    if (stage == OverlayStage.CHANNELS_EPG && previewPrograms.isNotEmpty()) {
+                                                        runCatching { epgFocusRequester.requestFocus() }
+                                                        true
+                                                    } else false
+                                                }
+                                                KeyEvent.KEYCODE_PROG_RED, KeyEvent.KEYCODE_BOOKMARK -> {
+                                                    onToggleFavorite(ch)
+                                                    true
+                                                }
+                                                else -> false
+                                            }
+                                        } else false
+                                    }
+                                    .clickable(
+                                        interactionSource = rowInteraction,
+                                        indication = null
+                                    ) {
+                                        if (stage == OverlayStage.GROUPS_CHANNELS) {
+                                            previewChannel = ch
+                                            onStageChange(OverlayStage.CHANNELS_EPG)
+                                        } else {
+                                            onSelectChannel(ch)
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    ChannelLogoBox(
+                                        logoUrl = ch.logoUrl,
+                                        name = ch.name,
+                                        size = 38.dp,
+                                        onLightSurface = focused
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Text(
+                                                text = "${ch.number} ${ch.name}",
+                                                color = fg,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (ch.isFavorite) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Star,
+                                                    contentDescription = null,
+                                                    tint = if (focused) Color(0xFFB8860B) else TiViColors.StarGold,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = prog?.title ?: "Keine Information",
+                                            color = sub,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        GlassProgressBar(
+                                            progress = prog?.progressAt(now) ?: 0f,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onLightSurface = focused
+                                        )
+                                    }
+                                    if (isPlayingCh) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = "Läuft",
+                                            tint = if (focused) TiViColors.FocusDarkText else TiViColors.Accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // === IMG_5037: Middle EPG Schedule Column + Top-Right Program Detail Card ===
+            if (stage == OverlayStage.CHANNELS_EPG) {
+                val shownChannel = previewChannel ?: activeChannel
+
+                // Middle column: vertical EPG schedule for focused channel
+                Column(
+                    modifier = Modifier
+                        .width(305.dp)
+                        .fillMaxHeight()
+                        .padding(start = 14.dp, top = 8.dp, bottom = 8.dp)
+                ) {
+                    if (shownChannel != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(bottom = 12.dp)
+                        ) {
+                            ChannelLogoBox(
+                                logoUrl = shownChannel.logoUrl,
+                                name = shownChannel.name,
+                                size = 38.dp
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${shownChannel.number} ${shownChannel.name}",
+                                    color = TiViColors.TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = shownChannel.group,
+                                    color = TiViColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    if (previewPrograms.isEmpty()) {
+                        Text(
+                            text = "Keine EPG-Informationen für diesen Kanal",
+                            color = TiViColors.TextMuted,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                    } else {
+                        val liveIdx = previewPrograms.indexOfFirst { it.isLiveAt(now) }.coerceAtLeast(0)
+                        LaunchedEffect(previewChannel?.id, liveIdx) {
+                            epgListState.scrollToItem((liveIdx - 2).coerceAtLeast(0))
+                        }
+                        LazyColumn(
+                            state = epgListState,
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            itemsIndexed(previewPrograms, key = { _, p -> p.id }) { idx, prog ->
+                                val isLive = prog.isLiveAt(now)
+                                val epInteraction = remember { MutableInteractionSource() }
+                                val epFocused by epInteraction.collectIsFocusedAsState()
+                                LaunchedEffect(epFocused) {
+                                    if (epFocused) focusedProgram = prog
+                                }
+                                val epBg by animateColorAsState(
+                                    if (epFocused) TiViColors.FocusWhite else Color.Transparent,
+                                    tween(100),
+                                    label = "epRowBg"
+                                )
+                                val timeColor = when {
+                                    epFocused -> TiViColors.FocusDarkText
+                                    isLive -> TiViColors.Accent
+                                    else -> TiViColors.TextSecondary
+                                }
+                                val titleColor = when {
+                                    epFocused -> TiViColors.FocusDarkText
+                                    isLive -> TiViColors.Accent
+                                    else -> TiViColors.TextPrimary
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(epBg)
+                                        .then(if (idx == liveIdx) Modifier.focusRequester(epgFocusRequester) else Modifier)
+                                        .onPreviewKeyEvent { ev ->
+                                            val n = ev.nativeKeyEvent
+                                            if (n.action == KeyEvent.ACTION_DOWN && n.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                                                runCatching { channelFocusRequester.requestFocus() }
+                                                true
+                                            } else false
+                                        }
+                                        .clickable(
+                                            interactionSource = epInteraction,
+                                            indication = null
+                                        ) {
+                                            shownChannel?.let(onSelectChannel)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = timeFmt.format(Date(prog.startTimeMillis)),
+                                        color = timeColor,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isLive || epFocused) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = prog.title,
+                                        color = titleColor,
+                                        fontSize = 14.sp,
+                                        fontWeight = if (isLive || epFocused) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Right floating Program Detail Card (matches top-right glass card in IMG_5037)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(start = 12.dp, top = 8.dp)
+                ) {
+                    val cardProg = focusedProgram ?: currentProgramFor(shownChannel)
+                    if (cardProg != null) {
+                        GlassPanel(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .fillMaxWidth(0.95f),
+                            cornerRadius = 16.dp,
+                            backgroundColor = TiViColors.GlassOverlay,
+                            borderColor = TiViColors.GlassBorder
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = cardProg.title,
+                                    color = TiViColors.TextPrimary,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "${timeFmt.format(Date(cardProg.startTimeMillis))} – ${timeFmt.format(Date(cardProg.endTimeMillis))}",
+                                        color = TiViColors.TextSecondary,
+                                        fontSize = 13.sp
+                                    )
+                                    if (cardProg.isLiveAt(now)) {
+                                        GlassProgressBar(
+                                            progress = cardProg.progressAt(now),
+                                            modifier = Modifier.width(64.dp)
+                                        )
+                                        Text(
+                                            text = "${cardProg.remainingMinutesAt(now)} Min",
+                                            color = TiViColors.TextSecondary,
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                }
+                                if (cardProg.description.isNotBlank()) {
+                                    Text(
+                                        text = cardProg.description,
+                                        color = TiViColors.TextSecondary,
+                                        fontSize = 13.sp,
+                                        lineHeight = 19.sp,
+                                        maxLines = 6,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom-right remote hint pill
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .clip(RoundedCornerShape(50.dp))
+                            .background(Color(0x990B1118))
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        RemoteHintChip("◀", "Gruppen")
+                        RemoteHintChip("▶", "EPG")
+                        RemoteHintChip("OK", "Abspielen")
+                        RemoteHintChip("↩", "Schließen")
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -822,7 +1466,6 @@ private fun PlayerChannelListGlassOverlay(
         borderColor = TiViColors.GlassBorderStrong
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
-            // Far-left narrow frosted group icon rail
             LazyColumn(
                 modifier = Modifier
                     .width(74.dp)
@@ -848,7 +1491,7 @@ private fun PlayerChannelListGlassOverlay(
                     val fg = if (focused) TiViColors.FocusDarkText else if (selected) TiViColors.TextPrimary else TiViColors.TextSecondary
                     val icon = when {
                         grp.equals("Favoriten", true) -> Icons.Rounded.Star
-                        grp.equals("Alle Sender", true) -> Icons.Rounded.Apps
+                        grp.equals("Alle Kanäle", true) || grp.equals("Alle Sender", true) -> Icons.Rounded.Apps
                         grp.contains("Sport", true) -> Icons.Rounded.SportsSoccer
                         grp.contains("Kino", true) || grp.contains("Film", true) -> Icons.Rounded.Movie
                         grp.contains("Doku", true) -> Icons.Rounded.Public
@@ -879,7 +1522,6 @@ private fun PlayerChannelListGlassOverlay(
                 }
             }
 
-            // Channel list column
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -930,9 +1572,7 @@ private fun PlayerChannelListGlassOverlay(
                                 .then(
                                     if (isPlayingCh || (activeChannel == null && ch == channels.firstOrNull())) {
                                         Modifier.focusRequester(activeFocus)
-                                    } else {
-                                        Modifier
-                                    }
+                                    } else Modifier
                                 )
                                 .clickable(
                                     interactionSource = rowInteraction,
@@ -949,22 +1589,14 @@ private fun PlayerChannelListGlassOverlay(
                                     color = sub,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.width(24.dp)
+                                    modifier = Modifier.width(26.dp)
                                 )
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (focused) Color(0x14000000) else Color(0x26FFFFFF)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.LiveTv,
-                                        contentDescription = null,
-                                        tint = fg,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
+                                ChannelLogoBox(
+                                    logoUrl = ch.logoUrl,
+                                    name = ch.name,
+                                    size = 34.dp,
+                                    onLightSurface = focused
+                                )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = ch.name,

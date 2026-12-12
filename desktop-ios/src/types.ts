@@ -2,6 +2,31 @@ export type AppTab = 'live' | 'movies' | 'series' | 'search' | 'settings';
 export type PlaylistType = 'demo' | 'm3u' | 'xtream';
 export type RemoteContext = 'Player' | 'TV-Guide' | 'Allgemein';
 
+export type EpgDesignMode = 'playlist_epg' | 'epg_groups' | 'epg_groups_settings' | 'apple_glass';
+export type PlayerOverlayDesign = 'tivimate_split' | 'apple_compact';
+export type ColorThemeId = 'tivimate_midnight' | 'apple_obsidian' | 'oled_pure' | 'nordic_slate' | 'cinema_gold';
+
+export interface DesignConfig {
+  epgDesign: EpgDesignMode;
+  playerOverlay: PlayerOverlayDesign;
+  colorTheme: ColorThemeId;
+}
+
+export const DEFAULT_DESIGN: DesignConfig = {
+  epgDesign: 'epg_groups',
+  playerOverlay: 'tivimate_split',
+  colorTheme: 'tivimate_midnight'
+};
+
+export interface EpgProgram {
+  id: string;
+  channelKey: string;
+  title: string;
+  description?: string;
+  startMs: number;
+  endMs: number;
+}
+
 export interface Channel {
   id: string;
   number: number;
@@ -46,11 +71,16 @@ export interface VodItem {
 
 export interface PlaylistConfig {
   type: PlaylistType;
+  name?: string;
   m3uUrl: string;
   epgUrl: string;
   xtreamHost: string;
   xtreamUser: string;
   xtreamPass: string;
+  xtreamFormat?: 'm3u8' | 'ts';
+  autoSyncOnStart?: boolean;
+  loadEpg?: boolean;
+  lastSyncedAt?: number;
 }
 
 export interface RemoteBinding {
@@ -76,7 +106,7 @@ export const DEFAULT_REMOTE_BINDINGS: Record<RemoteContext, RemoteBinding[]> = {
     { badge: 'Enter', button: 'OK / Enter', action: 'Senderliste öffnen' },
     { badge: 'Space', button: 'OK (lang) / Leertaste', action: 'Schnellmenü öffnen' },
     { badge: '▲▼', button: 'Hoch / Runter', action: 'Sender wechseln' },
-    { badge: '◀', button: 'Links', action: 'Vorheriger Sender' },
+    { badge: '◀', button: 'Links (1× Sender+EPG, 2× Gruppen)', action: 'Senderliste öffnen' },
     { badge: '▶', button: 'Rechts', action: 'Info-Leiste anzeigen' },
     { badge: 'Esc', button: 'Zurück / Esc', action: 'TV-Guide öffnen' },
     { badge: 'M', button: 'Menü / M', action: 'Einstellungen öffnen' },

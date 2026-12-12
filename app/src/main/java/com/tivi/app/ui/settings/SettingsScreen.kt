@@ -1,7 +1,9 @@
 package com.tivi.app.ui.settings
 
 import android.view.KeyEvent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,17 +12,22 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SettingsRemote
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -30,7 +37,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalFocusManager
@@ -40,6 +49,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tivi.app.data.model.AppColorTheme
+import com.tivi.app.data.model.DesignConfig
+import com.tivi.app.data.model.EpgDesignMode
+import com.tivi.app.data.model.PlayerOverlayDesign
 import com.tivi.app.data.model.PlaylistConfig
 import com.tivi.app.data.model.PlaylistType
 import com.tivi.app.data.model.RemoteAction
@@ -50,9 +63,14 @@ import com.tivi.app.ui.components.GlassPanel
 import com.tivi.app.ui.components.TvActionButton
 import com.tivi.app.ui.components.TvGlassPillItem
 import com.tivi.app.ui.theme.TiViColors
+import com.tivi.app.ui.theme.paletteFor
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private enum class SettingsSection(val label: String) {
     PLAYLISTS("Wiedergabelisten"),
+    DESIGN("Design & Layout"),
     REMOTE("Fernbedienung"),
     STORAGE("Speicher & SMB"),
     ABOUT("Über TiVi")
@@ -61,10 +79,18 @@ private enum class SettingsSection(val label: String) {
 @Composable
 fun SettingsScreen(
     playlistConfig: PlaylistConfig,
+    designConfig: DesignConfig,
+    channelCount: Int,
+    groupCount: Int,
+    vodCount: Int,
+    epgCount: Int,
     isLoading: Boolean,
+    loadingProgress: String?,
     statusMessage: String?,
     remoteMappings: Map<RemoteContext, Map<RemoteButton, RemoteAction>>,
     onLoadPlaylist: (PlaylistConfig) -> Unit,
+    onSyncPlaylist: () -> Unit,
+    onUpdateDesign: ((DesignConfig) -> DesignConfig) -> Unit,
     onUpdateRemoteBinding: (RemoteContext, RemoteButton, RemoteAction) -> Unit,
     onResetRemoteContext: (RemoteContext) -> Unit,
     onPreviewReminder: () -> Unit,
@@ -79,7 +105,7 @@ fun SettingsScreen(
         // Left frosted glass settings navigation
         GlassPanel(
             modifier = Modifier
-                .width(240.dp)
+                .width(245.dp)
                 .fillMaxHeight(),
             cornerRadius = 24.dp,
             backgroundColor = TiViColors.GlassSurfaceSubtle
@@ -98,6 +124,7 @@ fun SettingsScreen(
                 SettingsSection.entries.forEach { sec ->
                     val icon = when (sec) {
                         SettingsSection.PLAYLISTS -> Icons.AutoMirrored.Rounded.PlaylistPlay
+                        SettingsSection.DESIGN -> Icons.Rounded.Palette
                         SettingsSection.REMOTE -> Icons.Rounded.SettingsRemote
                         SettingsSection.STORAGE -> Icons.Rounded.Folder
                         SettingsSection.ABOUT -> Icons.Rounded.Info
@@ -124,9 +151,19 @@ fun SettingsScreen(
             when (activeSection) {
                 SettingsSection.PLAYLISTS -> PlaylistWizardPanel(
                     current = playlistConfig,
+                    channelCount = channelCount,
+                    groupCount = groupCount,
+                    vodCount = vodCount,
+                    epgCount = epgCount,
                     isLoading = isLoading,
+                    loadingProgress = loadingProgress,
                     statusMessage = statusMessage,
-                    onSubmit = onLoadPlaylist
+                    onSubmit = onLoadPlaylist,
+                    onSyncNow = onSyncPlaylist
+                )
+                SettingsSection.DESIGN -> DesignSettingsPanel(
+                    design = designConfig,
+                    onUpdateDesign = onUpdateDesign
                 )
                 SettingsSection.REMOTE -> RemoteSettingsPanel(
                     remoteMappings = remoteMappings,
@@ -143,21 +180,32 @@ fun SettingsScreen(
 @Composable
 private fun PlaylistWizardPanel(
     current: PlaylistConfig,
+    channelCount: Int,
+    groupCount: Int,
+    vodCount: Int,
+    epgCount: Int,
     isLoading: Boolean,
+    loadingProgress: String?,
     statusMessage: String?,
-    onSubmit: (PlaylistConfig) -> Unit
+    onSubmit: (PlaylistConfig) -> Unit,
+    onSyncNow: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
 
     var selectedType by remember(current.type) { mutableStateOf(current.type) }
+    var playlistName by remember(current.name) { mutableStateOf(current.name) }
     var m3uUrl by remember(current.m3uUrl) { mutableStateOf(current.m3uUrl) }
     var epgUrl by remember(current.epgUrl) { mutableStateOf(current.epgUrl) }
     var host by remember(current.xtreamHost) { mutableStateOf(current.xtreamHost) }
     var user by remember(current.xtreamUsername) { mutableStateOf(current.xtreamUsername) }
     var pass by remember(current.xtreamPassword) { mutableStateOf(current.xtreamPassword) }
+    var xtreamFormat by remember(current.xtreamFormat) { mutableStateOf(current.xtreamFormat) }
+    var autoSyncOnStart by remember(current.autoSyncOnStart) { mutableStateOf(current.autoSyncOnStart) }
+    var loadEpg by remember(current.loadEpg) { mutableStateOf(current.loadEpg) }
 
-    // D-Pad up/down escape so Fire TV & Android TV remotes never get trapped inside text fields
+    val syncFmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.GERMANY) }
+
     fun Modifier.tvFieldEscape(): Modifier = onPreviewKeyEvent { ev ->
         val n = ev.nativeKeyEvent
         if (n.action == KeyEvent.ACTION_DOWN) {
@@ -177,15 +225,74 @@ private fun PlaylistWizardPanel(
         } else false
     }
 
+    fun buildConfig(): PlaylistConfig = PlaylistConfig(
+        type = selectedType,
+        name = playlistName.trim().ifBlank { selectedType.label },
+        m3uUrl = m3uUrl.trim(),
+        epgUrl = epgUrl.trim(),
+        xtreamHost = host.trim(),
+        xtreamUsername = user.trim(),
+        xtreamPassword = pass.trim(),
+        xtreamFormat = xtreamFormat,
+        autoSyncOnStart = autoSyncOnStart,
+        loadEpg = loadEpg,
+        lastSyncedMillis = current.lastSyncedMillis
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Playlist hinzufügen", color = TiViColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
-        Text("Wähle den Typ deiner Quelle per Fernbedienung aus", color = TiViColors.TextSecondary, fontSize = 14.sp)
+        Text(
+            "Playlist anlegen, bearbeiten & synchronisieren",
+            color = TiViColors.TextPrimary,
+            fontSize = 23.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+
+        // Current playlist overview card
+        GlassPanel(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = 16.dp,
+            backgroundColor = TiViColors.GlassSurfaceSubtle
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = "Aktiv: ${current.name} (${current.type.label})",
+                        color = TiViColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "$channelCount Live-Sender  •  $groupCount Gruppen  •  $vodCount Filme/Serien  •  $epgCount EPG",
+                        color = TiViColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    if (current.lastSyncedMillis > 0L) {
+                        Text(
+                            text = "Zuletzt vollständig synchronisiert: ${syncFmt.format(Date(current.lastSyncedMillis))}",
+                            color = TiViColors.TextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                TvActionButton(
+                    text = if (isLoading) "Synchronisiert…" else "Aktualisieren",
+                    icon = Icons.Rounded.Refresh,
+                    onClick = { if (!isLoading) onSyncNow() }
+                )
+            }
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PlaylistType.entries.forEach { type ->
@@ -207,12 +314,24 @@ private fun PlaylistWizardPanel(
             cursorColor = TiViColors.FocusWhite
         )
 
+        OutlinedTextField(
+            value = playlistName,
+            onValueChange = { playlistName = it },
+            label = { Text("Playlist-Name") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+            shape = RoundedCornerShape(14.dp),
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth().tvFieldEscape()
+        )
+
         when (selectedType) {
             PlaylistType.M3U -> {
                 OutlinedTextField(
                     value = m3uUrl,
                     onValueChange = { m3uUrl = it },
-                    label = { Text("M3U-URL") },
+                    label = { Text("M3U / M3U8 / M3U.GZ URL") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
@@ -223,7 +342,7 @@ private fun PlaylistWizardPanel(
                 OutlinedTextField(
                     value = epgUrl,
                     onValueChange = { epgUrl = it },
-                    label = { Text("XMLTV EPG-URL (optional)") },
+                    label = { Text("XMLTV EPG-URL (optional – sonst automatisch aus M3U)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = {
@@ -265,52 +384,179 @@ private fun PlaylistWizardPanel(
                         label = { Text("Passwort") },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = {
-                            keyboard?.hide()
-                            focusManager.moveFocus(FocusDirection.Down)
-                        }),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                         shape = RoundedCornerShape(14.dp),
                         colors = fieldColors,
                         modifier = Modifier.weight(1f).tvFieldEscape()
                     )
                 }
+                OutlinedTextField(
+                    value = epgUrl,
+                    onValueChange = { epgUrl = it },
+                    label = { Text("Eigene XMLTV EPG-URL (leer lassen für Server-EPG)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        keyboard?.hide()
+                        focusManager.moveFocus(FocusDirection.Down)
+                    }),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth().tvFieldEscape()
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Stream-Format:", color = TiViColors.TextSecondary, fontSize = 13.sp)
+                    TvGlassPillItem(
+                        text = "HLS (.m3u8)",
+                        selected = xtreamFormat == "m3u8",
+                        onClick = { xtreamFormat = "m3u8" }
+                    )
+                    TvGlassPillItem(
+                        text = "MPEG-TS (.ts)",
+                        selected = xtreamFormat == "ts",
+                        onClick = { xtreamFormat = "ts" }
+                    )
+                }
             }
             PlaylistType.DEMO -> {
                 Text(
-                    "Lädt sofort die vorinstallierten deutschen Demo-Sender, den EPG-Zeitplan sowie Demo-Filme & Serien im Apple TV Design.",
+                    "Lädt sofort die vorinstallierten Demo-Sender, den EPG-Zeitplan sowie Demo-Filme & Serien.",
                     color = TiViColors.TextSecondary,
                     fontSize = 14.sp
                 )
             }
         }
 
-        Spacer(Modifier.height(4.dp))
+        // Playlist sync options
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TvGlassPillItem(
+                text = if (autoSyncOnStart) "✓ Auto-Sync beim Start" else "Auto-Sync beim Start: Aus",
+                selected = autoSyncOnStart,
+                onClick = { autoSyncOnStart = !autoSyncOnStart }
+            )
+            TvGlassPillItem(
+                text = if (loadEpg) "✓ EPG komplett laden" else "EPG laden: Aus",
+                selected = loadEpg,
+                onClick = { loadEpg = !loadEpg }
+            )
+        }
+
+        Spacer(Modifier.height(2.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TvActionButton(
-                text = if (isLoading) "Lädt…" else "Speichern & Laden",
+                text = if (isLoading) "Lädt komplette Playlist…" else "Speichern & Komplett laden",
                 primary = true,
                 onClick = {
-                    if (!isLoading) {
-                        onSubmit(
-                            PlaylistConfig(
-                                type = selectedType,
-                                name = selectedType.label,
-                                m3uUrl = m3uUrl,
-                                epgUrl = epgUrl,
-                                xtreamHost = host,
-                                xtreamUsername = user,
-                                xtreamPassword = pass
-                            )
-                        )
-                    }
+                    if (!isLoading) onSubmit(buildConfig())
+                }
+            )
+            TvActionButton(
+                text = "Jetzt synchronisieren",
+                icon = Icons.Rounded.Refresh,
+                onClick = {
+                    if (!isLoading) onSubmit(buildConfig())
                 }
             )
         }
 
+        if (!loadingProgress.isNullOrBlank()) {
+            Text(loadingProgress, color = TiViColors.Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        }
         if (!statusMessage.isNullOrBlank()) {
             Text(statusMessage, color = TiViColors.TextPrimary, fontSize = 13.sp)
         }
+    }
+}
+
+@Composable
+private fun DesignSettingsPanel(
+    design: DesignConfig,
+    onUpdateDesign: ((DesignConfig) -> DesignConfig) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("Design & Layout auswählen", color = TiViColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Wähle dein bevorzugtes TV-Guide-Layout, Player-Overlay und Farbschema",
+            color = TiViColors.TextSecondary,
+            fontSize = 13.sp
+        )
+
+        // 1. EPG / Playlist Layout Design (IMG_5039, IMG_5040, IMG_5041, Apple Glass)
+        Text("PLAYLIST- & TV-GUIDE-DESIGN", color = TiViColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            EpgDesignMode.entries.forEach { mode ->
+                val selected = design.epgDesign == mode
+                TvGlassPillItem(
+                    text = "${mode.label}  —  ${mode.subtitle}",
+                    selected = selected,
+                    icon = if (selected) Icons.Rounded.Check else null,
+                    onClick = { onUpdateDesign { it.copy(epgDesign = mode) } },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        // 2. Player Overlay Design (IMG_5037 & IMG_5038 vs Apple Compact)
+        Text("PLAYER-OVERLAY (BEI 1× / 2× ◀ LINKS)", color = TiViColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            PlayerOverlayDesign.entries.forEach { overlay ->
+                val selected = design.playerOverlay == overlay
+                TvGlassPillItem(
+                    text = "${overlay.label}  —  ${overlay.subtitle}",
+                    selected = selected,
+                    icon = if (selected) Icons.Rounded.Check else null,
+                    onClick = { onUpdateDesign { it.copy(playerOverlay = overlay) } },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        // 3. Color Theme selector
+        Text("FARBSCHEMA", color = TiViColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AppColorTheme.entries.forEach { theme ->
+                val selected = design.colorTheme == theme
+                val pal = paletteFor(theme)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(pal.accent)
+                    )
+                    TvGlassPillItem(
+                        text = "${theme.label}  —  ${theme.subtitle}",
+                        selected = selected,
+                        icon = if (selected) Icons.Rounded.Check else null,
+                        onClick = { onUpdateDesign { it.copy(colorTheme = theme) } },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // 4. Live Video Preview toggle inside EPG
+        Text("EPG-OPTIONEN", color = TiViColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        TvGlassPillItem(
+            text = if (design.livePreviewInEpg) "✓ Live-Video im EPG-Vorschaufenster abspielen: Ein" else "Live-Video im EPG-Vorschaufenster abspielen: Aus",
+            selected = design.livePreviewInEpg,
+            onClick = { onUpdateDesign { it.copy(livePreviewInEpg = !it.livePreviewInEpg) } },
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 
@@ -324,8 +570,8 @@ private fun StorageSmbPanel(onPreviewReminder: () -> Unit) {
     ) {
         Text("Speicher, Backup & Overlays", color = TiViColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
         SettingsInfoRow("Aufnahmeordner", "Vorbereitet für lokal / SMB-Netzlaufwerk")
-        SettingsInfoRow("Senderlogos-Ordner", "Automatisch über M3U / Xtream geladen")
-        SettingsInfoRow("Backup & Wiederherstellen", "Einstellungen werden automatisch in DataStore gesichert")
+        SettingsInfoRow("Senderlogos-Ordner", "Automatisch über M3U / Xtream geladen & zwischengespeichert")
+        SettingsInfoRow("Backup & Wiederherstellen", "Playlist-Optionen, Design & Favoriten werden automatisch in DataStore gesichert")
         Spacer(Modifier.height(6.dp))
         TvActionButton(
             text = "Erinnerungs-Overlay testen",
@@ -346,19 +592,20 @@ private fun AboutPanel() {
     ) {
         Text("TiVi für Android TV & Fire TV", color = TiViColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlassBadge("Version 1.0.0")
+            GlassBadge("Version 1.1.0")
             GlassBadge("100% Fernbedienung")
-            GlassBadge("Media3 ExoPlayer")
-            GlassBadge("tvOS Glass UI")
+            GlassBadge("Komplett-Playlist")
+            GlassBadge("Multi-Design UI")
         }
         Text(
-            "Optimiert für Android TV, Google TV und Amazon Fire TV (ohne Touch). Unterstützt M3U-Playlists, XMLTV-EPG, Xtream Codes (Live TV, Filme & Serien), Bild-in-Bild und frei belegbare Fernbedienungstasten.",
+            "Optimiert für Android TV, Google TV und Amazon Fire TV (ohne Touch). Lädt komplette M3U- & Xtream-Playlists ohne Kanal-Limit inkl. XMLTV-EPG, bietet 4 TV-Guide-Designs, 2 Player-Overlays und 5 Farbschemata.",
             color = TiViColors.TextSecondary,
             fontSize = 14.sp,
             lineHeight = 21.sp
         )
         Spacer(Modifier.height(4.dp))
-        SettingsInfoRow("Live-Player (Standard)", "OK = Senderliste  •  OK (lang) = Schnellmenü  •  ▲/▼ / CH± = Zappen  •  ◀ = Vorheriger Sender  •  ▶ = Info-Leiste  •  0–9 = Kanalnummer")
+        SettingsInfoRow("Live-Player (Standard)", "1× ◀ = Sender & EPG-Overlay  •  2× ◀ = Gruppen-Overlay  •  OK = Senderliste  •  OK (lang) = Schnellmenü  •  ▲/▼ / CH± = Zappen  •  0–9 = Kanalnummer")
+        SettingsInfoRow("TV-Guide (EPG)", "◀ = Gruppen / Menü öffnen  •  ▶ = EPG-Sendungen  •  OK = Vollbild starten  •  ● Rot = Favorit")
         SettingsInfoRow("Filme & Serien (VOD)", "Play/Pause = Pause  •  ◀/▶ = ±10 Sek.  •  RW/FF = ±30 Sek.  •  Zurück = Beenden")
         SettingsInfoRow("Fire TV & TV-Tasten", "Menü (≡) = Einstellungen/Schnellmenü  •  Rot = Favorit  •  Grün = Senderliste  •  Gelb = Vorheriger Sender  •  Blau = Bild-in-Bild")
     }

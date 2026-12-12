@@ -22,17 +22,22 @@ Mit jedem Push auf `main` (und automatisch als Release bei jedem `v*`-Tag) baut 
 Die fertigen Dateien findest du im Repository unter dem Tab **Actions → letzter Workflow-Lauf → Artifacts**.
 
 ## Enthalten auf allen Plattformen
-- **Live TV & EPG (TV-Guide)** mit Sendergruppen-Sidebar & Live-Vorschau
-- **Live-Player** (Media3 auf Android TV & Fire TV, `hls.js` / Safari HLS auf Windows, macOS & iOS) inkl. **Bild-in-Bild (PiP)**
-- **Schwebendes Milchglas-Senderlisten-Overlay im Player** + Erinnerungs-Popup
+- **Komplette Playlists ohne Limit**: M3U / M3U8 / M3U.GZ + XMLTV-EPG (inkl. `.xml.gz` & automatischer `url-tvg`-Erkennung) sowie Xtream Codes (alle Live-Sender, alle Filme, alle Serien & Server-EPG) mit **Bearbeiten & Synchronisieren / Aktualisieren**
+- **Wählbare TV-Guide- & Playlist-Designs**:
+  - *Playlist mit EPG* (Live-Vorschau + voller horizontaler EPG-Zeitplan)
+  - *Playlist mit EPG & Gruppen* (Icon-Leiste, Gruppenliste + EPG-Zeitplan)
+  - *EPG, Gruppen & Einstellungen* (Volles Seitenmenü, Gruppen + EPG)
+  - *Apple TV Milchglas (Klassisch)*
+- **5 Farbschemata**: TiviMate Midnight Blue, Apple TV Obsidian Glass, OLED Tiefschwarz, Nordic Slate & Cinema Gold
+- **Live-Player** (Media3 auf Android TV & Fire TV, `hls.js` / Safari HLS auf Windows, macOS & iOS) inkl. **Bild-in-Bild (PiP)** & Erinnerungs-Popup
+- **TiviMate-Overlay im Player**: `1× ◀` zeigt Senderliste + EPG-Plan & Detail-Karte über Live-TV, `2× ◀` öffnet Gruppen + Senderliste
 - **VOD / Filme & Serien** (Genre-Filter, Poster-Raster, Detailansicht mit Staffeln/Folgen)
 - **Einheitliche Suche** über Sender, Filme & Serien
-- **Playlist-Wizard** (M3U + XMLTV-EPG, Xtream Codes & Demo-Inhalte)
 - **Fernbedienung / Tastenbelegung** (lokal gespeichert)
 
 ## Android TV & Fire TV (100 % Fernbedienung)
-- Vollständige D-Pad-Steuerung ohne Touch-Bedienung (einzelne Fokus-Ziele, klares weißes Highlight, 5 % Overscan-Safe-Area, automatischer Fokus in Overlays & Detailseiten, Doppel-Zurück zum Beenden)
-- **Player-Tasten**: `OK` = Senderliste, `OK (lang)` = Schnellmenü, `▲/▼` oder `CH±` = Sender wechseln, `0–9` = direkte Kanalnummer, `◀` = Vorheriger Sender / −10s (VOD), `▶` = Info-Leiste / +10s (VOD), `Play/Pause`, `RW/FF` (±30s), `Menü (≡)`, Farbtasten (Rot = Favorit, Grün = Senderliste, Gelb = Vorheriger, Blau = PiP)
+- Vollständige D-Pad-Steuerung ohne Touch-Bedienung (einzelne Fokus-Ziele, klares Fokus-Highlight, automatischer Fokus in Overlays & Detailseiten, Doppel-Zurück zum Beenden)
+- **Player-Tasten**: `1× ◀` = Senderliste & EPG-Overlay, `2× ◀` = Gruppen-Overlay, `OK` = Senderliste, `OK (lang)` = Schnellmenü (inkl. Playlist synchronisieren), `▲/▼` oder `CH±` = Sender wechseln, `0–9` = direkte Kanalnummer, `▶` = Info-Leiste / +10s (VOD), `Play/Pause`, `RW/FF` (±30s), `Menü (≡)`, Farbtasten (Rot = Favorit, Grün = Senderliste, Gelb = Vorheriger, Blau = PiP)
 - `FLAG_KEEP_SCREEN_ON` verhindert Standby während der Wiedergabe
 
 ## iPhone-Optimierung

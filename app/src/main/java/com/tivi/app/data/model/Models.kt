@@ -21,7 +21,71 @@ data class PlaylistConfig(
     val epgUrl: String = "",
     val xtreamHost: String = "",
     val xtreamUsername: String = "",
-    val xtreamPassword: String = ""
+    val xtreamPassword: String = "",
+    val xtreamFormat: String = "m3u8",
+    val autoSyncOnStart: Boolean = true,
+    val loadEpg: Boolean = true,
+    val lastSyncedMillis: Long = 0L
+)
+
+enum class EpgDesignMode(val label: String, val subtitle: String) {
+    PLAYLIST_EPG(
+        "Playlist mit EPG",
+        "Live-Vorschau + voller horizontaler EPG-Zeitplan"
+    ),
+    EPG_GROUPS(
+        "Playlist mit EPG & Gruppen",
+        "Kompakte Icon-Leiste, Gruppenliste + EPG-Zeitplan"
+    ),
+    EPG_GROUPS_SETTINGS(
+        "EPG, Gruppen & Einstellungen",
+        "Volles Seitenmenü (TV, Filme, Serien, Einstellungen), Gruppen + EPG"
+    ),
+    APPLE_GLASS(
+        "Apple TV Milchglas (Klassisch)",
+        "Schwebende Top-Navigationsleiste im tvOS-Design"
+    )
+}
+
+enum class PlayerOverlayDesign(val label: String, val subtitle: String) {
+    TIVIMATE_SPLIT(
+        "TiviMate Overlay (1× ◀ Sender+EPG, 2× ◀ Gruppen)",
+        "1× Links: Sender + EPG-Plan & Info • 2× Links: Gruppen + Sender"
+    ),
+    APPLE_GLASS_COMPACT(
+        "Apple TV Glass (Kompakt)",
+        "Abgerundetes Milchglas-Panel mit kompakter Gruppenleiste"
+    )
+}
+
+enum class AppColorTheme(val label: String, val subtitle: String) {
+    TIVIMATE_MIDNIGHT(
+        "TiviMate Midnight Blue",
+        "Dunkles Schieferblau mit Eisblau-Fokus & blauen Akzenten"
+    ),
+    APPLE_OBSIDIAN(
+        "Apple TV Obsidian Glass",
+        "Tiefdunkles Milchglas mit klarem weißem Fokus"
+    ),
+    OLED_PURE(
+        "OLED Tiefschwarz",
+        "Reines Schwarz für maximalen Kontrast auf OLED-TVs"
+    ),
+    NORDIC_SLATE(
+        "Nordic Slate",
+        "Kühles Graphit mit hellblauem Cyan-Fokus"
+    ),
+    CINEMA_GOLD(
+        "Cinema Gold",
+        "Warmes Anthrazit mit warmem Gold-Akzent"
+    )
+}
+
+data class DesignConfig(
+    val epgDesign: EpgDesignMode = EpgDesignMode.EPG_GROUPS,
+    val playerOverlay: PlayerOverlayDesign = PlayerOverlayDesign.TIVIMATE_SPLIT,
+    val colorTheme: AppColorTheme = AppColorTheme.TIVIMATE_MIDNIGHT,
+    val livePreviewInEpg: Boolean = true
 )
 
 data class Channel(
@@ -51,6 +115,9 @@ data class EpgProgram(
     }
 
     fun isLiveAt(nowMillis: Long): Boolean = nowMillis in startTimeMillis..endTimeMillis
+
+    fun remainingMinutesAt(nowMillis: Long): Int =
+        ((endTimeMillis - nowMillis) / 60_000L).coerceAtLeast(0L).toInt()
 }
 
 enum class VodType { MOVIE, SERIES }
@@ -125,7 +192,7 @@ object DefaultRemoteMappings {
             RemoteButton.OK to RemoteAction.OPEN_CHANNEL_LIST,
             RemoteButton.OK_LONG to RemoteAction.OPEN_QUICK_MENU,
             RemoteButton.UP_DOWN to RemoteAction.ZAP_CHANNEL,
-            RemoteButton.LEFT to RemoteAction.PREVIOUS_CHANNEL,
+            RemoteButton.LEFT to RemoteAction.OPEN_CHANNEL_LIST,
             RemoteButton.RIGHT to RemoteAction.SHOW_INFO_BAR,
             RemoteButton.BACK to RemoteAction.OPEN_TV_GUIDE,
             RemoteButton.MENU to RemoteAction.OPEN_SETTINGS,
@@ -145,7 +212,7 @@ object DefaultRemoteMappings {
             RemoteButton.OK to RemoteAction.OPEN_CHANNEL_LIST,
             RemoteButton.OK_LONG to RemoteAction.OPEN_QUICK_MENU,
             RemoteButton.UP_DOWN to RemoteAction.ZAP_CHANNEL,
-            RemoteButton.LEFT to RemoteAction.PREVIOUS_CHANNEL,
+            RemoteButton.LEFT to RemoteAction.OPEN_CHANNEL_LIST,
             RemoteButton.RIGHT to RemoteAction.SHOW_INFO_BAR,
             RemoteButton.BACK to RemoteAction.OPEN_TV_GUIDE,
             RemoteButton.MENU to RemoteAction.OPEN_SETTINGS,

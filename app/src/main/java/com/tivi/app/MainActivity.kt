@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.unit.dp
 import com.tivi.app.data.model.AppTab
+import com.tivi.app.data.model.EpgDesignMode
 import com.tivi.app.data.model.RemoteContext
 import com.tivi.app.data.model.VodType
 import com.tivi.app.ui.components.GlassAmbientBackground
@@ -44,10 +45,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            TiViTheme {
-                val state by viewModel.uiState.collectAsState()
-                var lastBackPressMs by remember { mutableLongStateOf(0L) }
+            val state by viewModel.uiState.collectAsState()
+            var lastBackPressMs by remember { mutableLongStateOf(0L) }
 
+            TiViTheme(colorTheme = state.designConfig.colorTheme) {
                 if (state.isPlayerFullscreen && !state.playerStreamUrl.isNullOrBlank()) {
                     LivePlayerScreen(
                         streamUrl = state.playerStreamUrl!!,
@@ -57,7 +58,9 @@ class MainActivity : ComponentActivity() {
                         selectedGroup = state.selectedGroup,
                         channels = state.filteredChannels,
                         selectedChannel = state.selectedChannel,
-                        currentProgramFor = { viewModel.currentProgramFor(it, state.epgPrograms) },
+                        overlayDesign = state.designConfig.playerOverlay,
+                        currentProgramFor = { viewModel.currentProgramFor(it, state.epgByChannel) },
+                        programsForChannel = { viewModel.programsFor(it, state.epgByChannel) },
                         playerKeyMap = state.remoteMappings[RemoteContext.PLAYER].orEmpty(),
                         activeReminder = state.activeReminder,
                         onSelectGroup = viewModel::selectGroup,
@@ -66,6 +69,7 @@ class MainActivity : ComponentActivity() {
                         onZapChannel = viewModel::zapChannel,
                         onPreviousChannel = viewModel::switchToPreviousChannel,
                         onToggleFavorite = viewModel::toggleFavorite,
+                        onSyncPlaylist = viewModel::syncPlaylist,
                         onOpenSettings = { viewModel.selectTab(AppTab.SETTINGS) },
                         onEnterPip = ::enterPipMode,
                         onDismissReminder = viewModel::dismissReminder,
@@ -93,8 +97,12 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    val isImmersiveTiviMateGuide =
+                        state.activeTab == AppTab.LIVE_TV &&
+                            state.selectedVodItem == null &&
+                            state.designConfig.epgDesign != EpgDesignMode.APPLE_GLASS
+
                     GlassAmbientBackground {
-                        // 5% TV overscan-safe padding (48dp horizontal, 27dp vertical) for Android TV & Fire TV
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -129,13 +137,18 @@ class MainActivity : ComponentActivity() {
                                         else -> false
                                     }
                                 }
-                                .padding(horizontal = 48.dp, vertical = 27.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                                .padding(
+                                    horizontal = if (isImmersiveTiviMateGuide) 16.dp else 48.dp,
+                                    vertical = if (isImmersiveTiviMateGuide) 10.dp else 27.dp
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(if (isImmersiveTiviMateGuide) 0.dp else 16.dp)
                         ) {
-                            TopPillNavBar(
-                                activeTab = state.activeTab,
-                                onSelectTab = viewModel::selectTab
-                            )
+                            if (!isImmersiveTiviMateGuide) {
+                                TopPillNavBar(
+                                    activeTab = state.activeTab,
+                                    onSelectTab = viewModel::selectTab
+                                )
+                            }
 
                             Box(modifier = Modifier.weight(1f)) {
                                 if (state.selectedVodItem != null) {
@@ -148,16 +161,19 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     when (state.activeTab) {
                                         AppTab.LIVE_TV -> MainEpgScreen(
+                                            designMode = state.designConfig.epgDesign,
+                                            livePreviewEnabled = state.designConfig.livePreviewInEpg,
                                             groups = state.groups,
                                             selectedGroup = state.selectedGroup,
                                             channels = state.filteredChannels,
                                             selectedChannel = state.selectedChannel,
-                                            programsForChannel = { viewModel.programsFor(it, state.epgPrograms) },
-                                            currentProgramFor = { viewModel.currentProgramFor(it, state.epgPrograms) },
+                                            programsForChannel = { viewModel.programsFor(it, state.epgByChannel) },
+                                            currentProgramFor = { viewModel.currentProgramFor(it, state.epgByChannel) },
                                             onSelectGroup = viewModel::selectGroup,
                                             onFocusChannel = viewModel::selectChannel,
                                             onPlayChannel = { viewModel.playChannel(it, fullscreen = true) },
-                                            onToggleFavorite = viewModel::toggleFavorite
+                                            onToggleFavorite = viewModel::toggleFavorite,
+                                            onSelectTab = viewModel::selectTab
                                         )
                                         AppTab.MOVIES -> VodCatalogScreen(
                                             vodType = VodType.MOVIE,
@@ -183,10 +199,18 @@ class MainActivity : ComponentActivity() {
                                         )
                                         AppTab.SETTINGS -> SettingsScreen(
                                             playlistConfig = state.playlistConfig,
+                                            designConfig = state.designConfig,
+                                            channelCount = state.channels.size,
+                                            groupCount = (state.groups.size - 2).coerceAtLeast(0),
+                                            vodCount = state.vodItems.size,
+                                            epgCount = state.epgPrograms.size,
                                             isLoading = state.isLoading,
+                                            loadingProgress = state.loadingProgress,
                                             statusMessage = state.statusMessage,
                                             remoteMappings = state.remoteMappings,
                                             onLoadPlaylist = viewModel::loadPlaylist,
+                                            onSyncPlaylist = viewModel::syncPlaylist,
+                                            onUpdateDesign = viewModel::updateDesignConfig,
                                             onUpdateRemoteBinding = viewModel::updateRemoteBinding,
                                             onResetRemoteContext = viewModel::resetRemoteContext,
                                             onPreviewReminder = {

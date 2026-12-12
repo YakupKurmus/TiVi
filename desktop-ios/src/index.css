@@ -4,6 +4,58 @@
 
 :root {
   color-scheme: dark;
+  --tivi-bg: #0d141d;
+  --tivi-glow: #182534;
+  --tivi-glass: rgba(26, 39, 54, 0.72);
+  --tivi-glass-strong: rgba(16, 26, 37, 0.88);
+  --tivi-border: rgba(158, 197, 254, 0.18);
+  --tivi-focus-bg: #d6e4f7;
+  --tivi-focus-fg: #0d1520;
+  --tivi-accent: #4fa8ff;
+}
+
+[data-theme="apple_obsidian"] {
+  --tivi-bg: #0a0a0d;
+  --tivi-glow: #1e1e2b;
+  --tivi-glass: rgba(34, 34, 43, 0.56);
+  --tivi-glass-strong: rgba(22, 22, 29, 0.80);
+  --tivi-border: rgba(255, 255, 255, 0.16);
+  --tivi-focus-bg: #ffffff;
+  --tivi-focus-fg: #0e0e12;
+  --tivi-accent: #64b5f6;
+}
+
+[data-theme="oled_pure"] {
+  --tivi-bg: #000000;
+  --tivi-glow: #0b0b10;
+  --tivi-glass: rgba(17, 17, 22, 0.80);
+  --tivi-glass-strong: rgba(7, 7, 10, 0.90);
+  --tivi-border: rgba(255, 255, 255, 0.15);
+  --tivi-focus-bg: #ffffff;
+  --tivi-focus-fg: #000000;
+  --tivi-accent: #ffffff;
+}
+
+[data-theme="nordic_slate"] {
+  --tivi-bg: #10161b;
+  --tivi-glow: #1b2a33;
+  --tivi-glass: rgba(30, 44, 54, 0.72);
+  --tivi-glass-strong: rgba(18, 28, 36, 0.88);
+  --tivi-border: rgba(120, 224, 240, 0.20);
+  --tivi-focus-bg: #ccf5fa;
+  --tivi-focus-fg: #0a181f;
+  --tivi-accent: #38d9f5;
+}
+
+[data-theme="cinema_gold"] {
+  --tivi-bg: #110e0b;
+  --tivi-glow: #261e14;
+  --tivi-glass: rgba(36, 30, 23, 0.74);
+  --tivi-glass-strong: rgba(24, 19, 14, 0.88);
+  --tivi-border: rgba(255, 215, 130, 0.20);
+  --tivi-focus-bg: #ffe7b3;
+  --tivi-focus-fg: #18120a;
+  --tivi-accent: #ffc145;
 }
 
 html, body, #root {
@@ -14,47 +66,55 @@ html, body, #root {
   overscroll-behavior: none;
   -webkit-text-size-adjust: 100%;
   margin: 0;
-  background: radial-gradient(circle at 22% 12%, #1e1e2b 0%, #0a0a0d 62%);
+  background: radial-gradient(circle at 22% 12%, var(--tivi-glow) 0%, var(--tivi-bg) 62%);
   color: #f5f5f7;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
   overflow: hidden;
 }
 
 .glass {
-  background: rgba(34, 34, 43, 0.56);
+  background: var(--tivi-glass);
   backdrop-filter: blur(22px);
   -webkit-backdrop-filter: blur(22px);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid var(--tivi-border);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
 }
 
 .glass-strong {
-  background: rgba(22, 22, 29, 0.78);
+  background: var(--tivi-glass-strong);
   backdrop-filter: blur(28px);
   -webkit-backdrop-filter: blur(28px);
   border: 1px solid rgba(255, 255, 255, 0.24);
   box-shadow: 0 22px 54px rgba(0, 0, 0, 0.58);
 }
 
+.accent-text {
+  color: var(--tivi-accent);
+}
+
+.accent-bg {
+  background: var(--tivi-accent);
+}
+
 .pill-active {
-  background: #ffffff !important;
-  color: #0e0e12 !important;
+  background: var(--tivi-focus-bg) !important;
+  color: var(--tivi-focus-fg) !important;
   border-color: transparent !important;
-  box-shadow: 0 10px 26px rgba(255, 255, 255, 0.16), 0 6px 18px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 10px 26px rgba(255, 255, 255, 0.14), 0 6px 18px rgba(0, 0, 0, 0.45);
 }
 
 @media (hover:hover) {
 .tv-tile:hover {
-  background: #ffffff !important;
-  color: #0e0e12 !important;
-  transform: scale(1.02);
+  background: var(--tivi-focus-bg) !important;
+  color: var(--tivi-focus-fg) !important;
+  transform: scale(1.015);
 }
 .poster-card:hover { transform: scale(1.055); }
 }
 .tv-tile:focus-visible {
-  background: #ffffff !important;
-  color: #0e0e12 !important;
-  transform: scale(1.02);
+  background: var(--tivi-focus-bg) !important;
+  color: var(--tivi-focus-fg) !important;
+  transform: scale(1.015);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
   outline: none;
 }
@@ -65,7 +125,7 @@ html, body, #root {
 
 .poster-card:focus-visible {
   transform: scale(1.055);
-  box-shadow: 0 22px 44px rgba(0, 0, 0, 0.62), 0 0 0 2.5px #ffffff;
+  box-shadow: 0 22px 44px rgba(0, 0, 0, 0.62), 0 0 0 2.5px var(--tivi-focus-bg);
   outline: none;
 }
 
@@ -88,10 +148,10 @@ html, body, #root {
   border-radius: 999px;
 }
 
-.btn-round { width:44px; height:44px; border-radius:9999px; display:flex; align-items:center; justify-content:center; background:rgba(34,34,43,.6); backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px); border:1px solid rgba(255,255,255,.18); }
+.btn-round { width:44px; height:44px; border-radius:9999px; display:flex; align-items:center; justify-content:center; background:var(--tivi-glass); backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px); border:1px solid rgba(255,255,255,.18); }
 .btn-round:active, .btn-pill:active { transform: scale(.94); }
 .btn-pill { min-height:48px; border-radius:9999px; padding:0 22px; display:inline-flex; align-items:center; justify-content:center; gap:8px; background:rgba(255,255,255,.14); border:1px solid rgba(255,255,255,.2); }
-.chip { flex-shrink:0; display:inline-flex; align-items:center; min-height:38px; padding:0 16px; border-radius:9999px; font-size:14px; background:rgba(34,34,43,.6); border:1px solid rgba(255,255,255,.16); white-space:nowrap; }
+.chip { flex-shrink:0; display:inline-flex; align-items:center; min-height:38px; padding:0 16px; border-radius:9999px; font-size:14px; background:var(--tivi-glass); border:1px solid var(--tivi-border); white-space:nowrap; }
 .field { width:100%; font-size:16px; padding:12px 14px; border-radius:14px; background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.16); outline:none; color:#fff; }
 input { font-size:16px; }
 .no-scrollbar { scrollbar-width:none; }

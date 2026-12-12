@@ -193,25 +193,32 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          cat > release-notes.md <<'EOF'
-          ## TiVi v1.0.0 — Erstes Release für alle Plattformen
+          VER="${TAG#v}"
+          cat > release-notes.md <<EOF
+          ## TiVi ${TAG} — Komplette Playlists, Synchronisieren & neue Designs
 
-          Eine saubere IPTV-App im **Apple TV (tvOS) Milchglas-Design** (Live TV & EPG, Vollbild-Player mit Senderlisten-Overlay, Filme & Serien / VOD, Suche, M3U / XMLTV / Xtream Codes, Favoriten & frei belegbare Fernbedienung).
+          ### Neu in ${TAG}
+          - **Komplettes Laden von Playlists (Bugfix)**: Alle künstlichen Kanal-, Film-, Serien- und EPG-Limits wurden entfernt. Beim Anlegen, Bearbeiten sowie beim **Synchronisieren / Aktualisieren** werden die gesamte M3U-/Xtream-Wiedergabeliste (inkl. Streaming-Parser, \`.gz\`-Unterstützung, \`#EXTGRP\`, \`url-tvg\` & Server-XMLTV-EPG) vollständig geladen.
+          - **Playlist-Optionen bearbeiten & synchronisieren**: Playlist-Name, M3U/EPG-URL, Xtream-Stream-Format (\`.m3u8\` / \`.ts\`), Auto-Sync beim Start, EPG-Option und **„Jetzt aktualisieren / synchronisieren“** direkt in den Einstellungen & im Player-Schnellmenü.
+          - **1× / 2× ◀ (Links) Player-Overlay**:
+            - **1× ◀**: Transparentes Senderlisten-Overlay mit vertikalem EPG-Zeitplan & Detail-Karte über Live-TV
+            - **2× ◀**: Erweitertes Gruppen- & Senderlisten-Overlay über Live-TV
+          - **4 wählbare TV-Guide- & Playlist-Designs + 5 Farbschemata**:
+            - *Playlist mit EPG* (Live-Vorschau + voller horizontaler EPG-Zeitplan)
+            - *Playlist mit EPG & Gruppen* (Icon-Leiste, Gruppenliste + EPG)
+            - *EPG, Gruppen & Einstellungen* (Volles Seitenmenü, Gruppen + EPG)
+            - *Apple TV Milchglas (Klassisch)*
+            - Farbschemata: *TiviMate Midnight Blue*, *Apple TV Obsidian Glass*, *OLED Tiefschwarz*, *Nordic Slate* & *Cinema Gold*
 
           ### Downloads & Installation
 
           | Plattform | Datei / Link | Installation |
           |---|---|---|
-          | **Android TV & Fire TV** | `TiVi-v1.0.0-Android-TV-FireTV.apk` | Sideload per *Downloader*-App, USB-Stick oder `adb install` (100 % Fernbedienung, ohne Touch) |
-          | **iPhone & iPad (native `.ipa`)** | `TiVi-v1.0.0-iOS-unsigned.ipa` | Installation per **Sideloadly**, **AltStore**, **SideStore** (mit kostenloser Apple-ID) oder **TrollStore** — inkl. HTTP-IPTV-Support ohne CORS-Sperre & nativem PiP |
-          | **iPhone & iPad (Web-App)** | **https://yakupkurmus.github.io/TiVi/** (oder `TiVi-v1.0.0-iOS-PWA.zip`) | Ohne PC direkt in Safari öffnen → *Teilen* → *Zum Home-Bildschirm* |
-          | **Windows** | `TiVi.Setup.1.0.0.exe` (Installer) / `TiVi.1.0.0.exe` (Portable) | Ausführen (bei SmartScreen: *Weitere Informationen → Trotzdem ausführen*) |
-          | **macOS** | `TiVi-1.0.0-arm64.dmg` (Apple Silicon M1–M4) / `TiVi-1.0.0.dmg` (Intel) | `.dmg` öffnen & in *Programme* ziehen (bei Gatekeeper: Rechtsklick → *Öffnen*) |
-
-          ### Highlights in v1.0.0
-          - **Android TV & Fire TV**: 100 % D-Pad/Fernbedienungs-Navigation, Kurz-/Lang-OK, Kanalnummern `0–9`, Media- & Farbtasten, 5 % Overscan-Safe-Area, Standby-Schutz (`FLAG_KEEP_SCREEN_ON`)
-          - **iPhone & iPad (iOS `.ipa` & PWA)**: Eigene Touch-Oberfläche (untere Milchglas-Tab-Leiste, Safe-Areas, Vollbild-Player mit Wisch-Zapping, Senderlisten-Bottom-Sheet, Bild-im-Bild); die native `.ipa` umgeht zusätzlich Browser-CORS-Sperren für M3U/Xtream-Server und unterstützt unverschlüsselte HTTP-Streams
-          - **Windows & macOS**: Electron-Desktop-App mit konfigurierbarer Tastenbelegung, globalen Tastenkürzeln (`Strg/⌘+1–5`, `Strg/⌘+K`), persistenten Playlists & kompaktem Modus
+          | **Android TV & Fire TV** | \`TiVi-${TAG}-Android-TV-FireTV.apk\` | Sideload per *Downloader*-App, USB-Stick oder \`adb install\` (100 % Fernbedienung) |
+          | **iPhone & iPad (native \`.ipa\`)** | \`TiVi-${TAG}-iOS-unsigned.ipa\` | Installation per **Sideloadly**, **AltStore**, **SideStore** oder **Xcode** (\`./ios/open-in-xcode.sh\`) |
+          | **iPhone & iPad (Web-App)** | **https://yakupkurmus.github.io/TiVi/** (oder \`TiVi-${TAG}-iOS-PWA.zip\`) | Direkt in Safari öffnen → *Teilen* → *Zum Home-Bildschirm* |
+          | **Windows** | \`TiVi.Setup.${VER}.exe\` / \`TiVi.${VER}.exe\` | Ausführen (bei SmartScreen: *Weitere Informationen → Trotzdem ausführen*) |
+          | **macOS** | \`TiVi-${VER}-arm64.dmg\` (Apple Silicon) / \`TiVi-${VER}.dmg\` (Intel) | \`.dmg\` öffnen & in *Programme* ziehen |
           EOF
 
           if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
