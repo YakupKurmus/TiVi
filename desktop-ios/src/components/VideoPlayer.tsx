@@ -371,6 +371,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               >
                 Erneut versuchen
               </button>
+              <a
+                href={`vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}`}
+                className="px-4 py-1.5 rounded-full bg-orange-500/25 border border-orange-400/40 text-orange-100 text-xs font-semibold cursor-pointer"
+              >
+                In VLC öffnen
+              </a>
               {activeChannel && (
                 <button
                   onClick={() => onZap(1)}

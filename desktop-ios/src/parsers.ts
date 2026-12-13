@@ -307,7 +307,7 @@ export async function loadXtream(
     durationOrSeasons: 'Film',
     synopsis: decodeHtmlEntities(String(m.plot || '')),
     posterUrl: m.stream_icon || '',
-    streamUrl: `${host}/movie/${encUser}/${encPass}/${m.stream_id}.${m.container_extension || 'mp4'}`,
+    streamUrl: `${host}/movie/${encUser}/${encPass}/${m.stream_id}.${String(m.container_extension || 'mp4').trim().replace(/^\./, '') || 'mp4'}`,
     gradient: 'from-slate-700/60 to-zinc-950'
   }));
 
@@ -352,7 +352,7 @@ export async function loadXtreamSeriesEpisodes(config: PlaylistConfig, seriesId:
     if (!Array.isArray(arr)) continue;
     arr.forEach((ep: any, idx: number) => {
       const epId = String(ep.id ?? `${season}_${idx + 1}`);
-      const ext = ep.container_extension || 'mp4';
+      const ext = String(ep.container_extension || 'mp4').trim().replace(/^\./, '') || 'mp4';
       list.push({
         id: epId,
         season,

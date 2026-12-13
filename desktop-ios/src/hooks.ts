@@ -41,10 +41,38 @@ export function useHlsVideo(
     let hls: Hls | null = null;
     let recoveredNetwork = false;
     let recoveredMedia = false;
+    let triedMp4Fallback = false;
     const isHls = /\.m3u8($|\?)/i.test(url);
+    const nonNativeExtMatch = url.match(/\.(mkv|avi|flv|wmv|ts)(\?.*)?$/i);
 
     const handleNativeError = () => {
-      onErrorRef.current?.('Stream konnte nicht wiedergegeben werden');
+      const code = video.error?.code;
+      // On iOS/Safari, .mkv/.avi/.flv often fail natively; automatically try .mp4 once
+      if (!triedMp4Fallback && !isHls && nonNativeExtMatch) {
+        triedMp4Fallback = true;
+        const mp4Url = url.replace(/\.(mkv|avi|flv|wmv|ts)(\?.*)?$/i, '.mp4$2');
+        video.src = mp4Url;
+        video.play().catch(() => {});
+        return;
+      }
+      const extLabel = nonNativeExtMatch ? nonNativeExtMatch[1].toUpperCase() : '';
+      if (code === 4) {
+        onErrorRef.current?.(
+          extLabel
+            ? `Format .${extLabel} wird im integrierten Player nicht unterstützt – bitte in VLC öffnen.`
+            : 'Stream-Format wird vom Player nicht unterstützt – bitte in VLC öffnen.'
+        );
+      } else if (code === 2) {
+        onErrorRef.current?.('Netzwerkfehler beim Laden des Streams. Verbindung oder Server prüfen.');
+      } else if (code === 3) {
+        onErrorRef.current?.(
+          extLabel
+            ? `Video/Audio-Codec (.${extLabel}) nicht kompatibel – bitte in VLC öffnen.`
+            : 'Video/Audio-Codec wird nicht unterstützt – bitte in VLC öffnen.'
+        );
+      } else {
+        onErrorRef.current?.('Stream konnte nicht wiedergegeben werden');
+      }
     };
     const handleCanPlay = () => {
       onErrorRef.current?.(null);

@@ -162,6 +162,12 @@ export const MobilePlayer: React.FC<Props> = (p) => {
               >
                 Erneut versuchen
               </button>
+              <a
+                href={`vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(p.url)}`}
+                className="btn-pill w-full text-xs font-semibold text-center bg-orange-500/25 border border-orange-400/40 text-orange-100"
+              >
+                In VLC öffnen
+              </a>
               <div className="flex gap-2">
                 {p.live && (
                   <button
