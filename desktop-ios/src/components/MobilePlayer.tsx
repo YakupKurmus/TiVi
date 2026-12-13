@@ -162,6 +162,19 @@ export const MobilePlayer: React.FC<Props> = (p) => {
               >
                 Erneut versuchen
               </button>
+              {Boolean((window as any).webkit?.messageHandlers?.nativePlay) && (
+                <button
+                  onClick={() => {
+                    (window as any).webkit.messageHandlers.nativePlay.postMessage({
+                      url: p.url,
+                      title: p.title
+                    });
+                  }}
+                  className="btn-pill w-full text-xs font-semibold text-center bg-sky-500/25 border border-sky-400/40 text-sky-100"
+                >
+                  Im iOS-Player öffnen (AVPlayer)
+                </button>
+              )}
               <a
                 href={`vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(p.url)}`}
                 className="btn-pill w-full text-xs font-semibold text-center bg-orange-500/25 border border-orange-400/40 text-orange-100"

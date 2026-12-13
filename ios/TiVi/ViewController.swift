@@ -1,8 +1,10 @@
+import AVFoundation
+import AVKit
 import Compression
 import UIKit
 import WebKit
 
-final class ViewController: UIViewController, WKNavigationDelegate {
+final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMessageHandler {
     private var webView: WKWebView!
     private let schemeHandler = BundleSchemeHandler()
     private let fetchHandler = NativeFetchHandler()
@@ -25,6 +27,7 @@ final class ViewController: UIViewController, WKNavigationDelegate {
 
         let ucc = WKUserContentController()
         ucc.addScriptMessageHandler(fetchHandler, contentWorld: .page, name: "nativeFetch")
+        ucc.add(self, name: "nativePlay")
         ucc.addUserScript(WKUserScript(
             source: Self.nativeFetchShim,
             injectionTime: .atDocumentStart,
@@ -53,6 +56,45 @@ final class ViewController: UIViewController, WKNavigationDelegate {
         if let url = URL(string: "tivi://app/index.html") {
             webView.load(URLRequest(url: url))
         }
+    }
+
+    /// Opens native AVPlayerViewController for streams that fail or perform better outside WKWebView.
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "nativePlay",
+              let body = message.body as? [String: Any],
+              let rawUrl = body["url"] as? String,
+              let url = URL(string: rawUrl) else { return }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
+            try? AVAudioSession.sharedInstance().setActive(true)
+            let headers = ["User-Agent": "TiVi/1.5 (iOS; AVPlayer)"]
+            let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+            let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+            let vc = AVPlayerViewController()
+            vc.player = player
+            vc.allowsPictureInPicturePlayback = true
+            self.present(vc, animated: true) {
+                player.play()
+            }
+        }
+    }
+
+    /// Forward external player URL schemes (VLC, Infuse, Outplayer) from WKWebView to iOS.
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if let url = navigationAction.request.url,
+           let scheme = url.scheme?.lowercased(),
+           ["vlc-x-callback", "vlc", "infuse", "outplayer"].contains(scheme) {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
     }
 
     /// Automatically recover if iOS terminates the WKWebView content process under memory pressure.
