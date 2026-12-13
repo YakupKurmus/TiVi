@@ -6,12 +6,16 @@ export interface WatchHistoryState {
   recent: WatchHistoryEntry[];
   playCounts: Record<string, number>;
   genreCounts: Record<string, number>;
+  watchedEpisodes?: Record<string, boolean>;
+  itemProgress?: Record<string, number>;
 }
 
 const EMPTY_HISTORY: WatchHistoryState = {
   recent: [],
   playCounts: {},
-  genreCounts: {}
+  genreCounts: {},
+  watchedEpisodes: {},
+  itemProgress: {}
 };
 
 export function loadWatchHistory(): WatchHistoryState {
@@ -23,7 +27,9 @@ export function loadWatchHistory(): WatchHistoryState {
     return {
       recent: Array.isArray(parsed.recent) ? parsed.recent : [],
       playCounts: parsed.playCounts && typeof parsed.playCounts === 'object' ? parsed.playCounts : {},
-      genreCounts: parsed.genreCounts && typeof parsed.genreCounts === 'object' ? parsed.genreCounts : {}
+      genreCounts: parsed.genreCounts && typeof parsed.genreCounts === 'object' ? parsed.genreCounts : {},
+      watchedEpisodes: parsed.watchedEpisodes && typeof parsed.watchedEpisodes === 'object' ? parsed.watchedEpisodes : {},
+      itemProgress: parsed.itemProgress && typeof parsed.itemProgress === 'object' ? parsed.itemProgress : {}
     };
   } catch {
     return EMPTY_HISTORY;
@@ -35,6 +41,79 @@ export function saveWatchHistory(state: WatchHistoryState): void {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch {
     // Ignore storage quota errors
+  }
+}
+
+export function toggleWatchedEpisode(
+  prev: WatchHistoryState,
+  episodeId: string
+): WatchHistoryState {
+  const watchedEpisodes = { ...(prev.watchedEpisodes || {}) };
+  if (watchedEpisodes[episodeId]) {
+    delete watchedEpisodes[episodeId];
+  } else {
+    watchedEpisodes[episodeId] = true;
+  }
+  const next: WatchHistoryState = { ...prev, watchedEpisodes };
+  saveWatchHistory(next);
+  return next;
+}
+
+export function clearWatchHistory(): WatchHistoryState {
+  saveWatchHistory(EMPTY_HISTORY);
+  return EMPTY_HISTORY;
+}
+
+const BACKUP_KEYS = [
+  'tivi_playlist_v1',
+  'tivi_favorites_v1',
+  'tivi_watchlist_v1',
+  'tivi_design_v1',
+  'tivi_settings_v1',
+  'tivi_bindings_v1',
+  'tivi_last_channel_v1',
+  'tivi_history_v1'
+];
+
+export function buildBackupPayload(): string {
+  const data: Record<string, string | null> = {};
+  for (const key of BACKUP_KEYS) {
+    try {
+      const val = localStorage.getItem(key);
+      if (val !== null) data[key] = val;
+    } catch {
+      // ignore
+    }
+  }
+  return JSON.stringify(
+    {
+      app: 'TiVi',
+      version: '1.5.0',
+      exportedAt: new Date().toISOString(),
+      data
+    },
+    null,
+    2
+  );
+}
+
+export function restoreBackupPayload(rawJson: string): { ok: boolean; count: number; error?: string } {
+  try {
+    const parsed = JSON.parse(rawJson);
+    const data = parsed && typeof parsed === 'object' ? (parsed.data || parsed) : null;
+    if (!data || typeof data !== 'object') {
+      return { ok: false, count: 0, error: 'Ungültiges Backup-Format.' };
+    }
+    let count = 0;
+    for (const key of BACKUP_KEYS) {
+      if (typeof data[key] === 'string') {
+        localStorage.setItem(key, data[key]);
+        count += 1;
+      }
+    }
+    return { ok: count > 0, count, error: count === 0 ? 'Keine TiVi-Einstellungen in der Datei gefunden.' : undefined };
+  } catch {
+    return { ok: false, count: 0, error: 'JSON-Datei konnte nicht gelesen werden.' };
   }
 }
 
@@ -61,7 +140,18 @@ export function recordWatchEntry(
       }
     : prev.genreCounts;
 
-  const next: WatchHistoryState = { recent: nextRecent, playCounts, genreCounts };
+  const itemProgress = { ...(prev.itemProgress || {}) };
+  if (entry.progress > 0 && entry.progress <= 1) {
+    itemProgress[entry.id] = entry.progress;
+  }
+
+  const next: WatchHistoryState = {
+    ...prev,
+    recent: nextRecent,
+    playCounts,
+    genreCounts,
+    itemProgress
+  };
   saveWatchHistory(next);
   return next;
 }

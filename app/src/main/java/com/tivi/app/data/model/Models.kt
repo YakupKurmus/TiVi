@@ -50,8 +50,8 @@ enum class EpgDesignMode(val label: String, val subtitle: String) {
 
 enum class PlayerOverlayDesign(val label: String, val subtitle: String) {
     TIVIMATE_SPLIT(
-        "TiviMate Overlay (1× ◀ Sender+EPG, 2× ◀ Gruppen)",
-        "1× Links: Sender + EPG-Plan & Info • 2× Links: Gruppen + Sender"
+        "TiviMate Overlay (1× ◀ Ohne EPG, 2× ◀ Gruppen)",
+        "OK: Senderliste • 1× Links: Ohne EPG • 2× Links: Gruppen • Rechts: Info"
     ),
     APPLE_GLASS_COMPACT(
         "Apple TV Glass (Kompakt)",

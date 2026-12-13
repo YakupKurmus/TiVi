@@ -16,7 +16,7 @@ const BADGE_KEYS: Record<string, string[]> = {
   P: ['p']
 };
 
-type OverlayStage = 'none' | 'channels_epg' | 'groups_channels';
+type OverlayStage = 'none' | 'channels_only' | 'channels_epg' | 'groups_channels';
 
 interface VideoPlayerProps {
   streamUrl: string;
@@ -26,6 +26,7 @@ interface VideoPlayerProps {
   selectedGroup: string;
   channels: Channel[];
   activeChannel: Channel | null;
+  recentChannels?: Channel[];
   epgByChannel?: Record<string, EpgProgram[]>;
   overlayDesign?: PlayerOverlayDesign;
   favorites: Set<string>;
@@ -33,6 +34,8 @@ interface VideoPlayerProps {
   onSelectGroup: (group: string) => void;
   onSelectChannel: (channel: Channel) => void;
   onZap: (delta: number) => void;
+  onJumpToNumber?: (num: number) => void;
+  onJumpPreviousChannel?: () => void;
   onToggleFavorite: (id: string) => void;
   onSyncPlaylist?: () => void;
   onDismissReminder: () => void;
@@ -52,6 +55,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   selectedGroup,
   channels,
   activeChannel,
+  recentChannels = [],
   epgByChannel = {},
   overlayDesign = 'tivimate_split',
   favorites,
@@ -59,6 +63,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onSelectGroup,
   onSelectChannel,
   onZap,
+  onJumpToNumber,
+  onJumpPreviousChannel,
   onToggleFavorite,
   onSyncPlaylist,
   onDismissReminder,
@@ -68,7 +74,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const osdTimerRef = useRef<number>();
+  const digitTimerRef = useRef<number>();
   const [stage, setStage] = useState<OverlayStage>('none');
+  const [digitBuffer, setDigitBuffer] = useState('');
   const [previewChannel, setPreviewChannel] = useState<Channel | null>(activeChannel);
   const [selectedProg, setSelectedProg] = useState<EpgProgram | null>(null);
   const [showInfo, setShowInfo] = useState(true);
@@ -223,24 +231,69 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         return;
       }
 
+      // Direct channel number input (0-9)
+      if (/^[0-9]$/.test(e.key)) {
+        e.preventDefault();
+        setDigitBuffer((prev) => {
+          const next = (prev + e.key).slice(0, 5);
+          window.clearTimeout(digitTimerRef.current);
+          digitTimerRef.current = window.setTimeout(() => {
+            const num = parseInt(next, 10);
+            if (!Number.isNaN(num) && onJumpToNumber) onJumpToNumber(num);
+            setDigitBuffer('');
+            showOsdTemporarily();
+          }, 1100);
+          return next;
+        });
+        return;
+      }
+
+      if (e.key === 'Enter' && digitBuffer) {
+        e.preventDefault();
+        window.clearTimeout(digitTimerRef.current);
+        const num = parseInt(digitBuffer, 10);
+        if (!Number.isNaN(num) && onJumpToNumber) onJumpToNumber(num);
+        setDigitBuffer('');
+        showOsdTemporarily();
+        return;
+      }
+
+      if (e.key === 'Backspace' && !digitBuffer && onJumpPreviousChannel) {
+        e.preventDefault();
+        onJumpPreviousChannel();
+        showOsdTemporarily();
+        return;
+      }
+
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         document.body.classList.add('dpad-mode');
         if (overlayDesign === 'apple_compact') {
-          setStage((s) => (s === 'none' ? 'channels_epg' : 'none'));
+          setStage((s) => (s === 'none' ? 'channels_only' : 'none'));
         } else {
-          setStage((s) => (s === 'none' ? 'channels_epg' : s === 'channels_epg' ? 'groups_channels' : 'none'));
+          setStage((s) =>
+            s === 'none'
+              ? 'channels_only'
+              : s === 'channels_only' || s === 'channels_epg'
+              ? 'groups_channels'
+              : 'none'
+          );
         }
         return;
       }
       if (e.key === 'ArrowRight' && stage === 'groups_channels') {
+        e.preventDefault();
+        setStage('channels_only');
+        return;
+      }
+      if (e.key === 'ArrowRight' && stage === 'channels_only') {
         e.preventDefault();
         setStage('channels_epg');
         return;
       }
       if (e.key === 'Escape' && stage !== 'none') {
         e.preventDefault();
-        setStage((s) => (s === 'groups_channels' ? 'channels_epg' : 'none'));
+        setStage((s) => (s === 'groups_channels' ? 'channels_only' : 'none'));
         return;
       }
       // When overlay is open, let spatial navigation handle ArrowUp/ArrowDown/ArrowRight inside the list
@@ -264,8 +317,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
     };
     window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [stage, overlayDesign, activeChannel, bindings, onClose, onZap, onToggleFavorite, onOpenSettings]);
+    return () => {
+      window.removeEventListener('keydown', handler);
+      window.clearTimeout(digitTimerRef.current);
+    };
+  }, [stage, digitBuffer, overlayDesign, activeChannel, bindings, onClose, onZap, onJumpToNumber, onJumpPreviousChannel, onToggleFavorite, onOpenSettings]);
 
   const togglePipRef = useRef<() => void>(() => {});
   const togglePip = async () => {
@@ -687,6 +743,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
+      {/* Direct Channel Number Input OSD (0-9) */}
+      {digitBuffer && (
+        <div className="fixed top-8 right-8 z-30 glass-strong rounded-2xl px-6 py-3 border border-white/25 shadow-2xl pointer-events-none">
+          <div className="text-[10px] uppercase tracking-widest text-white/60 font-semibold">
+            Sender wählen
+          </div>
+          <div className="text-4xl font-black tabular-nums tracking-wider accent-text leading-tight">
+            {digitBuffer}<span className="animate-pulse text-white/50">_</span>
+          </div>
+        </div>
+      )}
+
       {/* TiviMate Mini-OSD Banner (auto-shows for 5s on Zap / Channel+/Channel- / Arrow Up/Down) */}
       {showInfo && !showList && (
         <div className="relative z-10 mt-auto p-5 safe-pad flex items-end justify-between gap-4 pointer-events-none osd-animate">
@@ -715,8 +783,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       {activeChannel.badge}
                     </span>
                   )}
-                  {activeChannel && favorites.has(activeChannel.id) && (
-                    <Star className="w-3.5 h-3.5 fill-yellow-400 text-yellow-400 shrink-0" />
+                  {activeChannel && (
+                    <button
+                      onClick={() => {
+                        onToggleFavorite(activeChannel.id);
+                        showOsdTemporarily();
+                      }}
+                      className="p-1 rounded-full hover:bg-white/15 transition cursor-pointer"
+                      title={favorites.has(activeChannel.id) ? 'Aus Favoriten entfernen' : 'Als Favorit markieren'}
+                      aria-label="Favorit umschalten"
+                    >
+                      <Star
+                        className={`w-4 h-4 ${
+                          favorites.has(activeChannel.id) ? 'fill-yellow-400 text-yellow-400' : 'text-white/55'
+                        }`}
+                      />
+                    </button>
                   )}
                 </div>
 
@@ -755,13 +837,44 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </div>
             </div>
 
+            {/* Quick-access Recent Channels row */}
+            {recentChannels.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1">
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-white/45 shrink-0 mr-1">
+                  Zuletzt:
+                </span>
+                {recentChannels.slice(0, 6).map((rc) => (
+                  <button
+                    key={rc.id}
+                    onClick={() => {
+                      onSelectChannel(rc);
+                      showOsdTemporarily();
+                    }}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-medium shrink-0 transition cursor-pointer ${
+                      rc.id === activeChannel?.id
+                        ? 'bg-white text-black'
+                        : 'bg-white/10 text-white/80 hover:bg-white/20'
+                    }`}
+                  >
+                    #{rc.number} {rc.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/10">
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   onClick={() => setStage('channels_epg')}
                   className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-[11px] font-semibold transition cursor-pointer"
                 >
-                  ◀ Senderliste
+                  OK Senderliste
+                </button>
+                <button
+                  onClick={() => setStage('channels_only')}
+                  className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-[11px] font-semibold transition cursor-pointer"
+                >
+                  1× ◀ Ohne EPG
                 </button>
                 <button
                   onClick={() => setStage('groups_channels')}
@@ -769,6 +882,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 >
                   2× ◀ Gruppen
                 </button>
+                {onJumpPreviousChannel && (
+                  <button
+                    onClick={() => {
+                      onJumpPreviousChannel();
+                      showOsdTemporarily();
+                    }}
+                    className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-[11px] font-semibold transition cursor-pointer"
+                    title="Zurück zum vorherigen Sender (Rücktaste)"
+                  >
+                    ↩ Letzter
+                  </button>
+                )}
                 {onSyncPlaylist && (
                   <button
                     onClick={onSyncPlaylist}
@@ -787,11 +912,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   onClick={onClose}
                   className="px-3.5 py-1.5 rounded-full bg-white text-black hover:opacity-90 text-[11px] font-semibold transition cursor-pointer"
                 >
-                  TV-Guide
+                  Zurück
                 </button>
               </div>
               <span className="text-[11px] text-white/50 hidden sm:inline">
-                ▲▼ / Ch± Zappen
+                0–9 Direkteingabe • ▲▼ Zappen
               </span>
             </div>
           </div>

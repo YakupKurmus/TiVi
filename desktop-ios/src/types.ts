@@ -118,8 +118,8 @@ export const DEFAULT_REMOTE_BINDINGS: Record<RemoteContext, RemoteBinding[]> = {
     { badge: 'Enter', button: 'OK / Enter', action: 'Senderliste öffnen' },
     { badge: 'Space', button: 'OK (lang) / Leertaste', action: 'Schnellmenü öffnen' },
     { badge: '▲▼', button: 'Hoch / Runter', action: 'Sender wechseln' },
-    { badge: '◀', button: 'Links (1× Sender+EPG, 2× Gruppen)', action: 'Senderliste öffnen' },
-    { badge: '▶', button: 'Rechts', action: 'Info-Leiste anzeigen' },
+    { badge: '◀', button: 'Links (1× Ohne EPG, 2× Gruppen)', action: 'Senderliste öffnen' },
+    { badge: '▶', button: 'Rechts (Senderinfo)', action: 'Info-Leiste anzeigen' },
     { badge: 'Esc', button: 'Zurück / Esc', action: 'TV-Guide öffnen' },
     { badge: 'M', button: 'Menü / M', action: 'Einstellungen öffnen' },
     { badge: 'F', button: 'Favoriten / F', action: 'Zu Favoriten' }

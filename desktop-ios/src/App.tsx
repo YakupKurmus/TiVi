@@ -3,6 +3,8 @@ import {
   Bell,
   Bookmark,
   Check,
+  CheckCircle2,
+  Download,
   Film,
   Home,
   Palette,
@@ -12,14 +14,25 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Shield,
+  SkipForward,
   Star,
-  Tv
+  Tv,
+  Upload
 } from 'lucide-react';
 import { VideoPlayer } from './components/VideoPlayer';
 import { VirtualList } from './components/VirtualList';
 import { HomeDashboard } from './components/HomeDashboard';
 import { clearPlaylistCache, getStorageEstimate, loadPlaylistCache, savePlaylistCache } from './db';
-import { WatchHistoryState, loadWatchHistory, recordWatchEntry } from './history';
+import {
+  WatchHistoryState,
+  buildBackupPayload,
+  clearWatchHistory,
+  loadWatchHistory,
+  recordWatchEntry,
+  restoreBackupPayload,
+  toggleWatchedEpisode
+} from './history';
 import { useSpatialNavigation } from './spatialNav';
 import {
   attachEpgToChannels,
@@ -56,6 +69,7 @@ interface AppSettings {
   autoLoad: boolean;
   rememberChannel: boolean;
   autoStartLastChannel: boolean;
+  autoPlayNextEpisode: boolean;
   clock24: boolean;
   compact: boolean;
 }
@@ -64,6 +78,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoLoad: true,
   rememberChannel: true,
   autoStartLastChannel: false,
+  autoPlayNextEpisode: true,
   clock24: true,
   compact: false
 };
@@ -178,7 +193,10 @@ export function App() {
   const [watchHistory, setWatchHistory] = useState<WatchHistoryState>(() => loadWatchHistory());
   const [cacheInfo, setCacheInfo] = useState<string>('IndexedDB bereit');
   const didAutoStartRef = useRef(false);
-  const [settingsSection, setSettingsSection] = useState<'playlist' | 'design' | 'general' | 'remote' | 'keys' | 'about'>('playlist');
+  const prevChannelRef = useRef<Channel | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const [backupStatus, setBackupStatus] = useState<string>('');
+  const [settingsSection, setSettingsSection] = useState<'playlist' | 'playback' | 'design' | 'remote' | 'privacy' | 'about'>('playlist');
   const [remoteContext, setRemoteContext] = useState<RemoteContext>('Player');
   const [remoteBindings, setRemoteBindings] = useState<Record<RemoteContext, RemoteBinding[]>>(loadRemoteBindings);
   const [playlist, setPlaylist] = useState<PlaylistConfig>(() =>
@@ -393,6 +411,9 @@ export function App() {
   };
 
   const openChannel = (ch: Channel) => {
+    if (selectedChannel && selectedChannel.id !== ch.id) {
+      prevChannelRef.current = selectedChannel;
+    }
     setSelectedChannel(ch);
     localStorage.setItem('tivi_last_channel', ch.id);
     setWatchHistory((prev) =>
@@ -412,6 +433,32 @@ export function App() {
       subtitle: ch.show ? `${ch.show} • ${ch.timeRange || 'Live'}` : ch.group
     });
   };
+
+  const jumpToChannelNumber = (num: number) => {
+    const match = channels.find((c) => c.number === num) || channels[num - 1];
+    if (match) openChannel(match);
+  };
+
+  const jumpPreviousChannel = () => {
+    if (prevChannelRef.current) {
+      openChannel(prevChannelRef.current);
+      return;
+    }
+    const prevEntry = watchHistory.recent.find((r) => r.kind === 'channel' && r.id !== selectedChannel?.id);
+    if (prevEntry) {
+      const ch = channels.find((c) => c.id === prevEntry.id);
+      if (ch) openChannel(ch);
+    }
+  };
+
+  const recentChannels = useMemo(() => {
+    const byId = new Map(channels.map((c) => [c.id, c]));
+    return watchHistory.recent
+      .filter((r) => r.kind === 'channel')
+      .map((r) => byId.get(r.id))
+      .filter((c): c is Channel => Boolean(c))
+      .slice(0, 8);
+  }, [channels, watchHistory.recent]);
 
   const openVodItem = async (item: VodItem) => {
     setVodDetail(item);
@@ -588,6 +635,7 @@ export function App() {
         selectedGroup={group}
         channels={filteredChannels}
         activeChannel={selectedChannel}
+        recentChannels={recentChannels}
         epgByChannel={epgByChannel}
         overlayDesign={design.playerOverlay}
         favorites={favorites}
@@ -595,6 +643,8 @@ export function App() {
         onSelectGroup={setGroup}
         onSelectChannel={openChannel}
         onZap={zapChannel}
+        onJumpToNumber={jumpToChannelNumber}
+        onJumpPreviousChannel={jumpPreviousChannel}
         onToggleFavorite={toggleFav}
         onSyncPlaylist={() => handleLoadPlaylist()}
         onDismissReminder={() => setShowReminder(false)}
@@ -722,38 +772,86 @@ export function App() {
                   <p className="text-sm text-white/80 leading-relaxed">{vodDetail.synopsis}</p>
                 )}
                 <div className="flex flex-wrap gap-3 pt-2">
-                  <button
-                    onClick={() => {
-                      const ep = detailEpisodes[0] || vodDetail.episodes?.[0];
-                      const url = ep?.streamUrl || vodDetail.streamUrl;
-                      if (url) {
-                        setWatchHistory((prev) =>
-                          recordWatchEntry(prev, {
-                            id: vodDetail.id,
-                            kind: vodDetail.type,
-                            title: vodDetail.title,
-                            subtitle: vodDetail.genre,
-                            genre: vodDetail.genre,
-                            progress: ep?.progress && ep.progress > 0 && ep.progress < 0.95 ? ep.progress : 0.35,
-                            episodeId: ep?.id,
-                            episodeLabel: ep ? `S${ep.season} E${ep.number} · ${ep.title}` : undefined
-                          })
-                        );
-                        setPlayerState({
-                          open: true,
-                          url,
-                          title: vodDetail.title,
-                          subtitle: ep ? `S${ep.season} E${ep.number} • ${ep.title}` : vodDetail.genre
-                        });
-                      }
-                    }}
-                    className="px-5 py-2 rounded-full bg-white text-black text-sm font-semibold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Play className="w-4 h-4 fill-black" /> Abspielen
-                  </button>
+                  {(() => {
+                    const allEps = vodDetail.episodes || [];
+                    const watchedMap = watchHistory.watchedEpisodes || {};
+                    const nextUnwatched = allEps.find((e) => !watchedMap[e.id] && (e.progress || 0) < 0.95);
+                    const epToPlay = nextUnwatched || detailEpisodes[0] || allEps[0];
+                    const savedProg = watchHistory.itemProgress?.[vodDetail.id] ?? epToPlay?.progress ?? 0;
+                    const isResume = savedProg > 0 && savedProg < 0.95;
+                    return (
+                      <>
+                        <button
+                          onClick={() => {
+                            const url = epToPlay?.streamUrl || vodDetail.streamUrl;
+                            if (url) {
+                              setWatchHistory((prev) =>
+                                recordWatchEntry(prev, {
+                                  id: vodDetail.id,
+                                  kind: vodDetail.type,
+                                  title: vodDetail.title,
+                                  subtitle: vodDetail.genre,
+                                  genre: vodDetail.genre,
+                                  progress: isResume ? savedProg : 0.35,
+                                  episodeId: epToPlay?.id,
+                                  episodeLabel: epToPlay ? `S${epToPlay.season} E${epToPlay.number} · ${epToPlay.title}` : undefined
+                                })
+                              );
+                              setPlayerState({
+                                open: true,
+                                url,
+                                title: vodDetail.title,
+                                subtitle: epToPlay ? `S${epToPlay.season} E${epToPlay.number} • ${epToPlay.title}` : vodDetail.genre
+                              });
+                            }
+                          }}
+                          className="px-5 py-2.5 rounded-full bg-white text-black text-sm font-semibold flex items-center gap-1.5 cursor-pointer hover:scale-[1.02] transition"
+                        >
+                          <Play className="w-4 h-4 fill-black" />
+                          {vodDetail.type === 'series' && epToPlay
+                            ? isResume
+                              ? `Fortsetzen · S${epToPlay.season} E${epToPlay.number}`
+                              : `Abspielen · S${epToPlay.season} E${epToPlay.number}`
+                            : isResume
+                            ? 'Fortsetzen'
+                            : 'Abspielen'}
+                        </button>
+                        {vodDetail.type === 'series' && nextUnwatched && (
+                          <button
+                            onClick={() => {
+                              setDetailSeason(nextUnwatched.season);
+                              if (nextUnwatched.streamUrl) {
+                                setWatchHistory((prev) =>
+                                  recordWatchEntry(prev, {
+                                    id: vodDetail.id,
+                                    kind: 'series',
+                                    title: vodDetail.title,
+                                    subtitle: vodDetail.genre,
+                                    genre: vodDetail.genre,
+                                    progress: 0.15,
+                                    episodeId: nextUnwatched.id,
+                                    episodeLabel: `S${nextUnwatched.season} E${nextUnwatched.number} · ${nextUnwatched.title}`
+                                  })
+                                );
+                                setPlayerState({
+                                  open: true,
+                                  url: nextUnwatched.streamUrl,
+                                  title: vodDetail.title,
+                                  subtitle: `S${nextUnwatched.season} E${nextUnwatched.number} • ${nextUnwatched.title}`
+                                });
+                              }
+                            }}
+                            className="px-4 py-2.5 rounded-full bg-white/15 hover:bg-white/25 text-sm font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                          >
+                            <SkipForward className="w-4 h-4" /> Nächste Folge
+                          </button>
+                        )}
+                      </>
+                    );
+                  })()}
                   <button
                     onClick={() => toggleWatchlist(vodDetail.id)}
-                    className={`px-5 py-2 rounded-full text-sm font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                    className={`px-5 py-2.5 rounded-full text-sm font-semibold flex items-center gap-1.5 transition cursor-pointer ${
                       watchlist.has(vodDetail.id)
                         ? 'pill-active'
                         : 'bg-white/15 hover:bg-white/25'
@@ -763,13 +861,38 @@ export function App() {
                     {watchlist.has(vodDetail.id) ? 'Auf Merkliste' : 'Merkliste'}
                   </button>
                 </div>
+                {(watchHistory.itemProgress?.[vodDetail.id] || 0) > 0 && (
+                  <div className="max-w-sm space-y-1 pt-1">
+                    <div className="h-1.5 rounded-full bg-white/20 overflow-hidden">
+                      <div
+                        className="h-full rounded-full accent-bg"
+                        style={{ width: `${Math.round((watchHistory.itemProgress?.[vodDetail.id] || 0) * 100)}%` }}
+                      />
+                    </div>
+                    <div className="text-[11px] text-white/60">
+                      Fortschritt: {Math.round((watchHistory.itemProgress?.[vodDetail.id] || 0) * 100)}% angesehen
+                    </div>
+                  </div>
+                )}
               </div>
 
               {vodDetail.type === 'series' && (
                 <div className="relative z-10 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-sm font-semibold">
-                      Episoden ({detailEpisodes.length})
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="text-sm font-semibold">
+                        Episoden ({detailEpisodes.length})
+                      </div>
+                      <button
+                        onClick={() => setSettings((s) => ({ ...s, autoPlayNextEpisode: !s.autoPlayNextEpisode }))}
+                        className={`px-3 py-1 rounded-full text-[11px] font-semibold cursor-pointer transition ${
+                          settings.autoPlayNextEpisode
+                            ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
+                            : 'bg-white/10 text-white/65 border border-white/15'
+                        }`}
+                      >
+                        Auto-Next: {settings.autoPlayNextEpisode ? 'An' : 'Aus'}
+                      </button>
                     </div>
                     {detailSeasons.length > 1 && (
                       <div className="flex flex-wrap gap-1.5">
@@ -790,41 +913,80 @@ export function App() {
                   {loadingEps ? (
                     <div className="text-xs text-white/65 py-4">Lade Episoden …</div>
                   ) : detailEpisodes.length > 0 ? (
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                      {detailEpisodes.map((ep) => (
-                        <button
-                          key={ep.id}
-                          onClick={() => {
-                            setWatchHistory((prev) =>
-                              recordWatchEntry(prev, {
-                                id: vodDetail.id,
-                                kind: 'series',
-                                title: vodDetail.title,
-                                subtitle: vodDetail.genre,
-                                genre: vodDetail.genre,
-                                progress: ep.progress > 0 && ep.progress < 0.95 ? ep.progress : 0.4,
-                                episodeId: ep.id,
-                                episodeLabel: `S${ep.season} E${ep.number} · ${ep.title}`
-                              })
-                            );
-                            setPlayerState({
-                              open: true,
-                              url: ep.streamUrl,
-                              title: vodDetail.title,
-                              subtitle: `S${ep.season} E${ep.number} • ${ep.title}`
-                            });
-                          }}
-                          className="glass rounded-2xl p-3.5 text-left tv-tile transition cursor-pointer"
-                        >
-                          <div className="flex justify-between text-[11px] mb-1.5">
-                            <span className="px-1.5 py-0.5 rounded bg-white/15 font-semibold">
-                              S{ep.season} E{ep.number}
-                            </span>
-                            <span className="opacity-70">{ep.duration}</span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+                      {detailEpisodes.map((ep) => {
+                        const isWatched = Boolean(watchHistory.watchedEpisodes?.[ep.id]);
+                        const epProg = isWatched ? 1 : ep.progress || 0;
+                        return (
+                          <div
+                            key={ep.id}
+                            className="glass rounded-2xl overflow-hidden tv-tile transition flex flex-col"
+                          >
+                            <button
+                              onClick={() => {
+                                setWatchHistory((prev) =>
+                                  recordWatchEntry(prev, {
+                                    id: vodDetail.id,
+                                    kind: 'series',
+                                    title: vodDetail.title,
+                                    subtitle: vodDetail.genre,
+                                    genre: vodDetail.genre,
+                                    progress: ep.progress > 0 && ep.progress < 0.95 ? ep.progress : 0.4,
+                                    episodeId: ep.id,
+                                    episodeLabel: `S${ep.season} E${ep.number} · ${ep.title}`
+                                  })
+                                );
+                                setPlayerState({
+                                  open: true,
+                                  url: ep.streamUrl,
+                                  title: vodDetail.title,
+                                  subtitle: `S${ep.season} E${ep.number} • ${ep.title}`
+                                });
+                              }}
+                              className={`relative aspect-video w-full bg-gradient-to-br ${vodDetail.gradient} flex items-end p-2.5 text-left cursor-pointer`}
+                            >
+                              {vodDetail.posterUrl && (
+                                <img
+                                  src={vodDetail.posterUrl}
+                                  alt=""
+                                  className="absolute inset-0 w-full h-full object-cover opacity-55"
+                                  loading="lazy"
+                                />
+                              )}
+                              <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
+                              <div className="relative z-10 w-full flex items-center justify-between text-[11px]">
+                                <span className="px-2 py-0.5 rounded bg-black/60 font-semibold">
+                                  S{ep.season} E{ep.number}
+                                </span>
+                                <span className="text-white/80 font-medium">{ep.duration}</span>
+                              </div>
+                              {epProg > 0 && (
+                                <div className="absolute bottom-0 left-0 right-0 h-1 bg-white/25">
+                                  <div
+                                    className={`h-full ${isWatched ? 'bg-emerald-400' : 'accent-bg'}`}
+                                    style={{ width: `${Math.round(epProg * 100)}%` }}
+                                  />
+                                </div>
+                              )}
+                            </button>
+                            <div className="p-3 flex items-center justify-between gap-2">
+                              <div className="text-xs font-semibold truncate">{ep.title}</div>
+                              <button
+                                onClick={() => setWatchHistory((prev) => toggleWatchedEpisode(prev, ep.id))}
+                                className={`shrink-0 p-1 rounded-full transition cursor-pointer ${
+                                  isWatched
+                                    ? 'text-emerald-300 bg-emerald-500/20'
+                                    : 'text-white/45 hover:text-white hover:bg-white/15'
+                                }`}
+                                title={isWatched ? 'Als ungesehen markieren' : 'Als gesehen markieren'}
+                                aria-label="Gesehen umschalten"
+                              >
+                                <CheckCircle2 className="w-4 h-4" />
+                              </button>
+                            </div>
                           </div>
-                          <div className="text-sm font-semibold truncate">{ep.title}</div>
-                        </button>
-                      ))}
+                        );
+                      })}
                     </div>
                   ) : (
                     <div className="text-xs text-white/55 py-2">Keine Episoden gefunden.</div>
@@ -1230,6 +1392,7 @@ export function App() {
             items={vodItems}
             genre={vodGenre}
             watchlist={watchlist}
+            progressMap={watchHistory.itemProgress}
             onGenre={setVodGenre}
             onOpen={openVodItem}
             onToggleWatchlist={toggleWatchlist}
@@ -1332,12 +1495,12 @@ export function App() {
             <aside className="glass rounded-3xl p-3 flex md:flex-col gap-1 overflow-auto">
               <div className="hidden md:block text-[11px] font-semibold text-white/45 px-3 py-1">EINSTELLUNGEN</div>
               {([
-                ['playlist', 'Wiedergabelisten'],
-                ['design', 'Design & Layout'],
-                ['general', 'Allgemein'],
-                ['remote', 'Fernbedienung'],
-                ['keys', 'Tastenkürzel'],
-                ['about', 'Über TiVi']
+                ['playlist', '1. Playlist & Verbindungen'],
+                ['playback', '2. Wiedergabe & Player'],
+                ['design', '3. Erscheinungsbild & Designs'],
+                ['remote', '4. Fernbedienung & Tasten'],
+                ['privacy', '5. Datenschutz & Speicher'],
+                ['about', '6. Informationen & Updates']
               ] as const).map(([id, label]) => (
                 <button
                   key={id}
@@ -1582,11 +1745,14 @@ export function App() {
                 </div>
               )}
 
-              {settingsSection === 'general' && (
+              {settingsSection === 'playback' && (
                 <div className="space-y-3 max-w-2xl">
-                  <h2 className="text-2xl font-semibold">Allgemein</h2>
+                  <h2 className="text-2xl font-semibold">Wiedergabe und Player</h2>
+                  <p className="text-xs text-white/60">
+                    Startverhalten, automatisches Fortsetzen und Darstellung während der Wiedergabe.
+                  </p>
                   <div className="glass rounded-2xl p-4 flex items-center justify-between gap-3">
-                    <span className="text-sm font-medium">Start-Bereich</span>
+                    <span className="text-sm font-medium">Start-Bereich beim Öffnen</span>
                     <select
                       value={settings.startTab}
                       onChange={(e) => setSettings((v) => ({ ...v, startTab: e.target.value as AppTab }))}
@@ -1600,10 +1766,11 @@ export function App() {
                     </select>
                   </div>
                   {([
-                    ['autoStartLastChannel', 'TV-Autostart: Zuletzt gesehenen Sender beim Start direkt im Vollbild öffnen'],
+                    ['autoStartLastChannel', 'TV-Autostart: Zuletzt gesehenen Sender direkt im Vollbild öffnen'],
+                    ['autoPlayNextEpisode', 'Serien: Automatisch nächste Episode starten (Auto-Next)'],
                     ['autoLoad', 'Letzte Playlist beim Start automatisch synchronisieren'],
-                    ['rememberChannel', 'Zuletzt gesehenen Sender merken'],
-                    ['clock24', '24-Stunden-Uhr'],
+                    ['rememberChannel', 'Zuletzt gesehenen Sender & Fortschritt speichern'],
+                    ['clock24', '24-Stunden-Uhr anzeigen'],
                     ['compact', 'Kompakte Darstellung (mehr Inhalt, kleinere Abstände)']
                   ] as [keyof AppSettings, string][]).map(([key, label]) => (
                     <button
@@ -1617,68 +1784,18 @@ export function App() {
                       </span>
                     </button>
                   ))}
-                  <div className="flex flex-wrap gap-2 pt-2">
-                    <button
-                      onClick={() => {
-                        setFavorites(new Set());
-                        setStatus('Favoriten gelöscht');
-                      }}
-                      className="px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold cursor-pointer"
-                    >
-                      Favoriten löschen
-                    </button>
-                    <button
-                      onClick={async () => {
-                        await clearPlaylistCache();
-                        refreshCacheInfo('IndexedDB: geleert');
-                        setStatus('IndexedDB-Cache geleert');
-                      }}
-                      className="px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold cursor-pointer"
-                    >
-                      Cache leeren
-                    </button>
-                    <button
-                      onClick={async () => {
-                        if (!confirm('Alle Einstellungen & IndexedDB-Cache zurücksetzen?')) return;
-                        [
-                          'tivi_settings',
-                          'tivi_design',
-                          'tivi_playlist',
-                          'tivi_remote',
-                          'tivi_favs',
-                          'tivi_watchlist',
-                          'tivi_last_channel'
-                        ].forEach((k) => localStorage.removeItem(k));
-                        await clearPlaylistCache();
-                        location.reload();
-                      }}
-                      className="px-4 py-2 rounded-full bg-red-500/30 hover:bg-red-500/50 text-xs font-semibold cursor-pointer"
-                    >
-                      Alles zurücksetzen
-                    </button>
-                  </div>
                   {status && <div className="text-xs text-white/70">{status}</div>}
                 </div>
               )}
 
-              {settingsSection === 'keys' && (
-                <div className="space-y-3 max-w-2xl">
-                  <h2 className="text-2xl font-semibold">Tastenkürzel</h2>
-                  {SHORTCUTS.map(([k, d]) => (
-                    <div key={k} className="glass rounded-2xl px-4 py-3 flex items-center justify-between gap-4">
-                      <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-white/15 whitespace-nowrap">{k}</span>
-                      <span className="text-sm text-white/80 text-right">{d}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-
               {settingsSection === 'remote' && (
-                <div className="space-y-4">
+                <div className="space-y-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h2 className="text-2xl font-semibold">Fernbedienung / Tastenbelegung</h2>
-                      <p className="text-xs text-white/60">Klicke auf eine Taste, um die Aktion zu wechseln (wird lokal gespeichert)</p>
+                      <h2 className="text-2xl font-semibold">Fernbedienung und Tastenbelegung</h2>
+                      <p className="text-xs text-white/60">
+                        Empfohlenes Live-TV-Schema: OK = Senderliste · 1× ◀ = Ohne EPG · 2× ◀ = Gruppen · ▶ = Info · ▲▼ = Zappen · 0–9 = Direkteingabe
+                      </p>
                     </div>
                     <div className="flex gap-1.5">
                       {(['Player', 'TV-Guide', 'Allgemein'] as RemoteContext[]).map((ctx) => (
@@ -1715,15 +1832,153 @@ export function App() {
                       </button>
                     ))}
                   </div>
+                  <div className="pt-3 border-t border-white/10 space-y-2 max-w-2xl">
+                    <h3 className="text-sm font-semibold text-white/85">Tastenkürzel (Desktop)</h3>
+                    {SHORTCUTS.map(([k, d]) => (
+                      <div key={k} className="glass rounded-2xl px-4 py-2.5 flex items-center justify-between gap-4">
+                        <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-white/15 whitespace-nowrap">{k}</span>
+                        <span className="text-xs text-white/80 text-right">{d}</span>
+                      </div>
+                    ))}
+                    <div className="glass rounded-2xl px-4 py-2.5 flex items-center justify-between gap-4">
+                      <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-white/15 whitespace-nowrap">0–9</span>
+                      <span className="text-xs text-white/80 text-right">Sendernummer direkt eingeben</span>
+                    </div>
+                    <div className="glass rounded-2xl px-4 py-2.5 flex items-center justify-between gap-4">
+                      <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-white/15 whitespace-nowrap">Rücktaste</span>
+                      <span className="text-xs text-white/80 text-right">Schnell zum vorherigen Sender wechseln</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {settingsSection === 'privacy' && (
+                <div className="space-y-4 max-w-2xl">
+                  <div className="flex items-center gap-2.5">
+                    <Shield className="w-6 h-6 text-sky-300" />
+                    <h2 className="text-2xl font-semibold">Datenschutz und Speicher</h2>
+                  </div>
+                  <div className="glass rounded-2xl p-4 space-y-3">
+                    <div>
+                      <div className="text-sm font-semibold">Einstellungen sichern &amp; wiederherstellen</div>
+                      <p className="text-xs text-white/65 mt-0.5">
+                        Exportiere Playlists, Favoriten, Merkliste, Wiedergabefortschritt, Designs und Tastenbelegung als JSON-Backup – oder importiere eine Sicherung auf einem anderen Gerät.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        onClick={() => {
+                          const json = buildBackupPayload();
+                          const blob = new Blob([json], { type: 'application/json' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `tivi-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                          setBackupStatus('Backup als JSON-Datei heruntergeladen.');
+                        }}
+                        className="px-4 py-2 rounded-full bg-white text-black text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" /> Einstellungen exportieren
+                      </button>
+                      <button
+                        onClick={() => backupInputRef.current?.click()}
+                        className="px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5" /> Einstellungen importieren
+                      </button>
+                      <input
+                        ref={backupInputRef}
+                        type="file"
+                        accept=".json,application/json"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const text = await file.text();
+                          const res = restoreBackupPayload(text);
+                          if (res.ok) {
+                            setBackupStatus(`${res.count} Bereiche wiederhergestellt – lade neu …`);
+                            setTimeout(() => location.reload(), 600);
+                          } else {
+                            setBackupStatus(res.error || 'Import fehlgeschlagen.');
+                          }
+                          e.target.value = '';
+                        }}
+                      />
+                    </div>
+                    {backupStatus && <div className="text-xs text-sky-300">{backupStatus}</div>}
+                  </div>
+
+                  <div className="glass rounded-2xl p-4 space-y-2">
+                    <div className="text-sm font-semibold">Lokaler Speicher &amp; Cache</div>
+                    <div className="text-xs text-white/65">{cacheInfo}</div>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        onClick={() => {
+                          setWatchHistory(clearWatchHistory());
+                          setStatus('Wiedergabeverlauf gelöscht');
+                        }}
+                        className="px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold cursor-pointer"
+                      >
+                        Verlauf löschen
+                      </button>
+                      <button
+                        onClick={() => {
+                          setFavorites(new Set());
+                          setStatus('Favoriten gelöscht');
+                        }}
+                        className="px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold cursor-pointer"
+                      >
+                        Favoriten löschen
+                      </button>
+                      <button
+                        onClick={async () => {
+                          await clearPlaylistCache();
+                          refreshCacheInfo('IndexedDB: geleert');
+                          setStatus('IndexedDB-Cache geleert');
+                        }}
+                        className="px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold cursor-pointer"
+                      >
+                        Cache leeren
+                      </button>
+                      <button
+                        onClick={async () => {
+                          if (!confirm('Alle Einstellungen & IndexedDB-Cache zurücksetzen?')) return;
+                          [
+                            'tivi_settings',
+                            'tivi_design',
+                            'tivi_playlist',
+                            'tivi_remote',
+                            'tivi_favs',
+                            'tivi_watchlist',
+                            'tivi_last_channel',
+                            'tivi_history_v1'
+                          ].forEach((k) => localStorage.removeItem(k));
+                          await clearPlaylistCache();
+                          location.reload();
+                        }}
+                        className="px-4 py-2 rounded-full bg-red-500/30 hover:bg-red-500/50 text-xs font-semibold cursor-pointer"
+                      >
+                        Alles zurücksetzen
+                      </button>
+                    </div>
+                  </div>
+                  {status && <div className="text-xs text-white/70">{status}</div>}
                 </div>
               )}
 
               {settingsSection === 'about' && (
                 <div className="space-y-3 max-w-2xl">
-                  <h2 className="text-2xl font-semibold">TiVi Multi-Plattform (v1.4.0)</h2>
+                  <h2 className="text-2xl font-semibold">Informationen und Updates (v1.5.0)</h2>
                   <p className="text-sm text-white/75 leading-relaxed">
-                    Läuft nativ auf <strong>Android TV &amp; Fire TV</strong>, <strong>Windows</strong>, <strong>macOS</strong> und <strong>iPhone / iPad (iOS)</strong>. Mit intelligentem <strong>Start-Dashboard</strong> (Hero, Weiterschauen, Zuletzt angesehen, Favoriten, Merkliste, Top 10 &amp; Empfehlungen), <strong>IndexedDB</strong> (50.000+ Kanäle), <strong>TanStack Virtual</strong>, <strong>2D D-Pad-Fokus-Engine</strong>, <strong>Mini-OSD</strong> &amp; <strong>TV-Autostart</strong>.
+                    TiVi läuft auf <strong>Android TV &amp; Fire TV</strong>, <strong>Windows</strong>, <strong>macOS</strong> und <strong>iPhone / iPad (iOS)</strong>. Neu in <strong>v1.5.0</strong>: vereinfachte Live-TV-Steuerung (OK, 1× ◀ ohne EPG, 2× ◀ Gruppen, 0–9 Direkteingabe, Letzte Sender), erweiterte Filme &amp; Serien (Sortierung, Gesehen-Status, Auto-Next, Fortschritt) sowie 6 übersichtliche Einstellungsbereiche inkl. <strong>JSON-Backup Export &amp; Import</strong>.
                   </p>
+                  <div className="glass rounded-2xl p-4 text-xs text-white/70 space-y-1">
+                    <div>Installierte Version: <strong className="text-white">v1.5.0 (Build 150)</strong></div>
+                    <div>Releases: <span className="underline">github.com/YakupKurmus/TiVi/releases</span></div>
+                  </div>
                 </div>
               )}
             </section>
@@ -1789,20 +2044,39 @@ const VodView: React.FC<{
   items: VodItem[];
   genre: string;
   watchlist: Set<string>;
+  progressMap?: Record<string, number>;
   onGenre: (g: string) => void;
   onOpen: (v: VodItem) => void;
   onToggleWatchlist: (id: string) => void;
-}> = ({ type, items, genre, watchlist, onGenre, onOpen, onToggleWatchlist }) => {
+}> = ({ type, items, genre, watchlist, progressMap = {}, onGenre, onOpen, onToggleWatchlist }) => {
+  const [sortBy, setSortBy] = useState<'default' | 'title' | 'year' | 'recent' | 'rating'>('default');
   const byType = useMemo(() => items.filter((v) => v.type === type), [items, type]);
-  const genres = useMemo(
-    () => ['Alle', 'Merkliste', ...Array.from(new Set(byType.map((v) => v.genre)))],
-    [byType]
-  );
+  const genres = useMemo(() => {
+    const core = ['Action', 'Komödie', 'Drama', 'Thriller', 'Dokumentation'];
+    const present = Array.from(new Set(byType.map((v) => v.genre).filter(Boolean)));
+    const extras = core.filter((g) => !present.some((p) => p.toLowerCase() === g.toLowerCase()));
+    return ['Alle', 'Merkliste', ...present, ...extras];
+  }, [byType]);
   const shown = useMemo(() => {
-    if (genre === 'Alle') return byType;
-    if (genre === 'Merkliste') return byType.filter((v) => watchlist.has(v.id));
-    return byType.filter((v) => v.genre === genre);
-  }, [byType, genre, watchlist]);
+    const base =
+      genre === 'Alle'
+        ? byType
+        : genre === 'Merkliste'
+        ? byType.filter((v) => watchlist.has(v.id))
+        : byType.filter((v) => v.genre.toLowerCase().includes(genre.toLowerCase()));
+    const copy = [...base];
+    switch (sortBy) {
+      case 'title':
+        return copy.sort((a, b) => a.title.localeCompare(b.title, 'de'));
+      case 'year':
+      case 'recent':
+        return copy.sort((a, b) => (parseInt(b.year, 10) || 0) - (parseInt(a.year, 10) || 0));
+      case 'rating':
+        return copy.sort((a, b) => (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0));
+      default:
+        return copy;
+    }
+  }, [byType, genre, watchlist, sortBy]);
   const heroItems = useMemo(() => byType.slice(0, 6), [byType]);
   const [heroIdx, setHeroIdx] = useState(0);
 
@@ -1900,22 +2174,36 @@ const VodView: React.FC<{
         </div>
       )}
 
-      {/* Genre Chips */}
-      <div className="flex gap-2 overflow-x-auto no-scrollbar shrink-0 pb-1">
-        {genres.map((g) => (
-          <button
-            key={g}
-            onClick={() => onGenre(g)}
-            className={`px-4 py-1.5 rounded-full text-xs font-medium shrink-0 cursor-pointer ${
-              genre === g ? 'pill-active' : 'glass text-white/75 hover:text-white'
-            }`}
-          >
-            {g}
-          </button>
-        ))}
+      {/* Genre Chips + Sortierung */}
+      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 pb-1">
+        <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1 flex-1 min-w-0">
+          {genres.map((g) => (
+            <button
+              key={g}
+              onClick={() => onGenre(g)}
+              className={`px-4 py-1.5 rounded-full text-xs font-medium shrink-0 cursor-pointer ${
+                genre === g ? 'pill-active' : 'glass text-white/75 hover:text-white'
+              }`}
+            >
+              {g}
+            </button>
+          ))}
+        </div>
+        <select
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value as 'default' | 'title' | 'year' | 'recent' | 'rating')}
+          className="glass rounded-full px-3.5 py-1.5 text-xs font-medium outline-none cursor-pointer shrink-0"
+          aria-label="Sortierung"
+        >
+          <option value="default" className="text-black">Sortierung: Standard</option>
+          <option value="title" className="text-black">Titel (A–Z)</option>
+          <option value="year" className="text-black">Erscheinungsjahr</option>
+          <option value="recent" className="text-black">Zuletzt hinzugefügt</option>
+          <option value="rating" className="text-black">Bewertung</option>
+        </select>
       </div>
 
-      {genre === 'Alle' ? (
+      {genre === 'Alle' && sortBy === 'default' ? (
         <div className="space-y-6">
           {/* Shelf 1: Must-See Hits / Highlights */}
           <section>
@@ -1971,23 +2259,31 @@ const VodView: React.FC<{
         </div>
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
-          {shown.slice(0, 300).map((item) => (
-            <button key={item.id} onClick={() => onOpen(item)} className="text-left cursor-pointer">
-              <div className={`poster-card aspect-[2/3] rounded-2xl border border-white/15 bg-gradient-to-b ${item.gradient} p-4 flex flex-col justify-between overflow-hidden relative`}>
-                {item.posterUrl && (
-                  <img src={item.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover opacity-80" loading="lazy" />
-                )}
-                <span className="relative self-start text-[10px] px-2 py-0.5 rounded bg-black/55 font-semibold">{item.quality}</span>
-                {!item.posterUrl && (
-                  <div className="relative text-base font-bold uppercase leading-snug drop-shadow">{item.title}</div>
-                )}
-              </div>
-              <div className="mt-2 text-sm font-semibold truncate">{item.title}</div>
-              <div className="text-xs text-white/55">
-                ★ {item.rating} • {item.year} • {item.genre}
-              </div>
-            </button>
-          ))}
+          {shown.slice(0, 300).map((item) => {
+            const prog = progressMap[item.id] ?? item.episodes?.find((e) => e.progress > 0)?.progress ?? 0;
+            return (
+              <button key={item.id} onClick={() => onOpen(item)} className="text-left cursor-pointer">
+                <div className={`poster-card aspect-[2/3] rounded-2xl border border-white/15 bg-gradient-to-b ${item.gradient} p-4 flex flex-col justify-between overflow-hidden relative`}>
+                  {item.posterUrl && (
+                    <img src={item.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover opacity-80" loading="lazy" />
+                  )}
+                  <span className="relative self-start text-[10px] px-2 py-0.5 rounded bg-black/55 font-semibold">{item.quality}</span>
+                  {!item.posterUrl && (
+                    <div className="relative text-base font-bold uppercase leading-snug drop-shadow">{item.title}</div>
+                  )}
+                  {prog > 0 && (
+                    <div className="absolute bottom-0 left-0 right-0 h-1 bg-black/45">
+                      <div className="h-full accent-bg" style={{ width: `${Math.min(100, Math.round(prog * 100))}%` }} />
+                    </div>
+                  )}
+                </div>
+                <div className="mt-2 text-sm font-semibold truncate">{item.title}</div>
+                <div className="text-xs text-white/55">
+                  ★ {item.rating} • {item.year} • {item.genre}
+                </div>
+              </button>
+            );
+          })}
         </div>
       )}
     </div>

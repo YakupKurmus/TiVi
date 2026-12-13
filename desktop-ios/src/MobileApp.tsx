@@ -850,7 +850,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.4.0 · Intelligentes Start-Dashboard
+              <Tv size={14} /> TiVi v1.5.0 · Live-TV, VOD &amp; Backup
             </p>
           </div>
         )}
