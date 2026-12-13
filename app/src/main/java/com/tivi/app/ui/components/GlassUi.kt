@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Search
@@ -349,6 +350,7 @@ fun TopPillNavBar(
             ) {
                 AppTab.entries.forEach { tab ->
                     val icon = when (tab) {
+                        AppTab.HOME -> Icons.Rounded.Home
                         AppTab.LIVE_TV -> Icons.Rounded.LiveTv
                         AppTab.MOVIES -> Icons.Rounded.Movie
                         AppTab.SERIES -> Icons.Rounded.Tv

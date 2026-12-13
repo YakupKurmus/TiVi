@@ -31,7 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class TiViUiState(
-    val activeTab: AppTab = AppTab.LIVE_TV,
+    val activeTab: AppTab = AppTab.HOME,
     val channels: List<Channel> = emptyList(),
     val filteredChannels: List<Channel> = emptyList(),
     val groups: List<String> = listOf("Favoriten", "Alle Kanäle"),

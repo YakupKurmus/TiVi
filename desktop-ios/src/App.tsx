@@ -4,6 +4,7 @@ import {
   Bookmark,
   Check,
   Film,
+  Home,
   Palette,
   Play,
   Plus,
@@ -16,7 +17,9 @@ import {
 } from 'lucide-react';
 import { VideoPlayer } from './components/VideoPlayer';
 import { VirtualList } from './components/VirtualList';
+import { HomeDashboard } from './components/HomeDashboard';
 import { clearPlaylistCache, getStorageEstimate, loadPlaylistCache, savePlaylistCache } from './db';
+import { WatchHistoryState, loadWatchHistory, recordWatchEntry } from './history';
 import { useSpatialNavigation } from './spatialNav';
 import {
   attachEpgToChannels,
@@ -57,7 +60,7 @@ interface AppSettings {
   compact: boolean;
 }
 const DEFAULT_SETTINGS: AppSettings = {
-  startTab: 'live',
+  startTab: 'home',
   autoLoad: true,
   rememberChannel: true,
   autoStartLastChannel: false,
@@ -172,6 +175,7 @@ export function App() {
   const [detailSeason, setDetailSeason] = useState<number>(1);
   const [loadingEps, setLoadingEps] = useState(false);
   const [search, setSearch] = useState<string>('');
+  const [watchHistory, setWatchHistory] = useState<WatchHistoryState>(() => loadWatchHistory());
   const [cacheInfo, setCacheInfo] = useState<string>('IndexedDB bereit');
   const didAutoStartRef = useRef(false);
   const [settingsSection, setSettingsSection] = useState<'playlist' | 'design' | 'general' | 'remote' | 'keys' | 'about'>('playlist');
@@ -205,7 +209,7 @@ export function App() {
   // Dedicated 2D D-Pad Spatial Navigation when fullscreen player is closed
   useSpatialNavigation(!playerState.open, () => {
     if (vodDetail) setVodDetail(null);
-    else if (tab !== 'live') setTab('live');
+    else if (tab !== 'home') setTab('home');
   });
 
   // Apply selected color theme globally
@@ -311,8 +315,8 @@ export function App() {
       const el = e.target as HTMLElement | null;
       const typing = !!el && ['INPUT', 'TEXTAREA'].includes(el.tagName);
       const mod = e.ctrlKey || e.metaKey;
-      const order: AppTab[] = ['live', 'movies', 'series', 'search', 'settings'];
-      if (mod && /^[1-5]$/.test(e.key)) {
+      const order: AppTab[] = ['home', 'live', 'movies', 'series', 'search', 'settings'];
+      if (mod && /^[1-6]$/.test(e.key)) {
         e.preventDefault();
         setTab(order[Number(e.key) - 1]);
         setVodDetail(null);
@@ -391,6 +395,16 @@ export function App() {
   const openChannel = (ch: Channel) => {
     setSelectedChannel(ch);
     localStorage.setItem('tivi_last_channel', ch.id);
+    setWatchHistory((prev) =>
+      recordWatchEntry(prev, {
+        id: ch.id,
+        kind: 'channel',
+        title: ch.name,
+        subtitle: ch.show || ch.group,
+        genre: ch.group,
+        progress: ch.progress ?? 0.5
+      })
+    );
     setPlayerState({
       open: true,
       url: ch.streamUrl,
@@ -597,6 +611,7 @@ export function App() {
   const activeCh = selectedChannel || filteredChannels[0] || channels[0];
 
   const tabs: { id: AppTab; label: string; icon: React.ReactNode }[] = [
+    { id: 'home', label: 'Start', icon: <Home className="w-3.5 h-3.5" /> },
     { id: 'live', label: 'Live TV', icon: <LiveIcon className="w-3.5 h-3.5" /> },
     { id: 'movies', label: 'Filme', icon: <Film className="w-3.5 h-3.5" /> },
     { id: 'series', label: 'Serien', icon: <Tv className="w-3.5 h-3.5" /> },
@@ -649,6 +664,7 @@ export function App() {
               {tabs.map((t) => (
                 <button
                   key={t.id}
+                  data-nav-zone="header"
                   onClick={() => {
                     setTab(t.id);
                     setVodDetail(null);
@@ -711,6 +727,18 @@ export function App() {
                       const ep = detailEpisodes[0] || vodDetail.episodes?.[0];
                       const url = ep?.streamUrl || vodDetail.streamUrl;
                       if (url) {
+                        setWatchHistory((prev) =>
+                          recordWatchEntry(prev, {
+                            id: vodDetail.id,
+                            kind: vodDetail.type,
+                            title: vodDetail.title,
+                            subtitle: vodDetail.genre,
+                            genre: vodDetail.genre,
+                            progress: ep?.progress && ep.progress > 0 && ep.progress < 0.95 ? ep.progress : 0.35,
+                            episodeId: ep?.id,
+                            episodeLabel: ep ? `S${ep.season} E${ep.number} · ${ep.title}` : undefined
+                          })
+                        );
                         setPlayerState({
                           open: true,
                           url,
@@ -766,14 +794,26 @@ export function App() {
                       {detailEpisodes.map((ep) => (
                         <button
                           key={ep.id}
-                          onClick={() =>
+                          onClick={() => {
+                            setWatchHistory((prev) =>
+                              recordWatchEntry(prev, {
+                                id: vodDetail.id,
+                                kind: 'series',
+                                title: vodDetail.title,
+                                subtitle: vodDetail.genre,
+                                genre: vodDetail.genre,
+                                progress: ep.progress > 0 && ep.progress < 0.95 ? ep.progress : 0.4,
+                                episodeId: ep.id,
+                                episodeLabel: `S${ep.season} E${ep.number} · ${ep.title}`
+                              })
+                            );
                             setPlayerState({
                               open: true,
                               url: ep.streamUrl,
                               title: vodDetail.title,
                               subtitle: `S${ep.season} E${ep.number} • ${ep.title}`
-                            })
-                          }
+                            });
+                          }}
                           className="glass rounded-2xl p-3.5 text-left tv-tile transition cursor-pointer"
                         >
                           <div className="flex justify-between text-[11px] mb-1.5">
@@ -792,6 +832,23 @@ export function App() {
                 </div>
               )}
             </div>
+          ) : tab === 'home' ? (
+            <HomeDashboard
+              channels={channels}
+              vodItems={vodItems}
+              favorites={favorites}
+              watchlist={watchlist}
+              history={watchHistory}
+              onPlayChannel={openChannel}
+              onOpenVod={openVodItem}
+              onToggleWatchlist={toggleWatchlist}
+              onToggleFavorite={toggleFav}
+              onGoToTab={(t) => {
+                setTab(t);
+                setVodDetail(null);
+                setVodGenre('Alle');
+              }}
+            />
           ) : isTiviMateLiveMode ? (
           /* === IMG_5039 (playlist_epg), IMG_5040 (epg_groups), IMG_5041 (epg_groups_settings) === */
           <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -809,6 +866,7 @@ export function App() {
 
                 <div className="flex flex-col gap-1.5 w-full">
                   {([
+                    ['home', 'Start', <Home className="w-4 h-4" />],
                     ['search', 'Suchen', <Search className="w-4 h-4" />],
                     ['live', 'TV', <Tv className="w-4 h-4" />],
                     ['movies', 'Filme', <Film className="w-4 h-4" />],
@@ -1662,9 +1720,9 @@ export function App() {
 
               {settingsSection === 'about' && (
                 <div className="space-y-3 max-w-2xl">
-                  <h2 className="text-2xl font-semibold">TiVi Multi-Plattform (v1.3.0)</h2>
+                  <h2 className="text-2xl font-semibold">TiVi Multi-Plattform (v1.4.0)</h2>
                   <p className="text-sm text-white/75 leading-relaxed">
-                    Läuft nativ auf <strong>Android TV &amp; Fire TV</strong>, <strong>Windows</strong>, <strong>macOS</strong> und <strong>iPhone / iPad (iOS)</strong>. Nutzt <strong>IndexedDB</strong> für riesige Playlists (50.000+ Kanäle) &amp; EPG, <strong>TanStack Virtual</strong> für ruckelfreies Scrollen, eine räumliche <strong>2D D-Pad-Fokus-Engine</strong>, <strong>TiviMate Mini-OSD</strong> &amp; <strong>TV-Autostart</strong>.
+                    Läuft nativ auf <strong>Android TV &amp; Fire TV</strong>, <strong>Windows</strong>, <strong>macOS</strong> und <strong>iPhone / iPad (iOS)</strong>. Mit intelligentem <strong>Start-Dashboard</strong> (Hero, Weiterschauen, Zuletzt angesehen, Favoriten, Merkliste, Top 10 &amp; Empfehlungen), <strong>IndexedDB</strong> (50.000+ Kanäle), <strong>TanStack Virtual</strong>, <strong>2D D-Pad-Fokus-Engine</strong>, <strong>Mini-OSD</strong> &amp; <strong>TV-Autostart</strong>.
                   </p>
                 </div>
               )}

@@ -1,6 +1,18 @@
-export type AppTab = 'live' | 'movies' | 'series' | 'search' | 'settings';
+export type AppTab = 'home' | 'live' | 'movies' | 'series' | 'search' | 'settings';
 export type PlaylistType = 'demo' | 'm3u' | 'xtream';
 export type RemoteContext = 'Player' | 'TV-Guide' | 'Allgemein';
+
+export interface WatchHistoryEntry {
+  id: string;
+  kind: 'movie' | 'series' | 'channel';
+  title: string;
+  subtitle?: string;
+  genre?: string;
+  progress: number; // 0..1
+  watchedAt: number;
+  episodeId?: string;
+  episodeLabel?: string;
+}
 
 export type EpgDesignMode = 'playlist_epg' | 'epg_groups' | 'epg_groups_settings' | 'apple_glass';
 export type PlayerOverlayDesign = 'tivimate_split' | 'apple_compact';

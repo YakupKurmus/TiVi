@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, ChevronLeft, Clapperboard, Film, Play, Plus, Radio, RefreshCw, Search, Settings, Star, Tv } from 'lucide-react';
+import { Check, ChevronLeft, Clapperboard, Film, Home, Play, Plus, Radio, RefreshCw, Search, Settings, Star, Tv } from 'lucide-react';
 import { MobilePlayer } from './components/MobilePlayer';
+import { HomeDashboard } from './components/HomeDashboard';
 import {
   attachEpgToChannels,
   fetchTextMaybeGzip,
@@ -14,15 +15,16 @@ import { DEMO_CHANNELS, DEMO_VOD } from './sampleData';
 import { AppTab, Channel, ColorThemeId, PlaylistConfig, PlaylistType, VodItem } from './types';
 import { useClock } from './hooks';
 import { clearPlaylistCache, loadPlaylistCache, savePlaylistCache } from './db';
+import { WatchHistoryState, loadWatchHistory, recordWatchEntry } from './history';
 
 const CHANNEL_BATCH = 200;
 
 const TABS: { id: AppTab; label: string; icon: React.ReactNode }[] = [
-  { id: 'live', label: 'Live TV', icon: <Radio size={24} /> },
-  { id: 'movies', label: 'Filme', icon: <Film size={24} /> },
-  { id: 'series', label: 'Serien', icon: <Clapperboard size={24} /> },
-  { id: 'search', label: 'Suche', icon: <Search size={24} /> },
-  { id: 'settings', label: 'Mehr', icon: <Settings size={24} /> },
+  { id: 'home', label: 'Start', icon: <Home size={22} /> },
+  { id: 'live', label: 'Live TV', icon: <Radio size={22} /> },
+  { id: 'movies', label: 'Filme', icon: <Film size={22} /> },
+  { id: 'series', label: 'Serien', icon: <Clapperboard size={22} /> },
+  { id: 'settings', label: 'Mehr', icon: <Settings size={22} /> },
 ];
 
 const MOBILE_THEMES: { id: ColorThemeId; label: string }[] = [
@@ -240,9 +242,10 @@ const MobileVodTab: React.FC<{
 
 export default function MobileApp() {
   const clock = useClock();
-  const [tab, setTab] = useState<AppTab>('live');
+  const [tab, setTab] = useState<AppTab>('home');
   const [channels, setChannels] = useState<Channel[]>(DEMO_CHANNELS);
   const [vod, setVod] = useState<VodItem[]>(DEMO_VOD);
+  const [watchHistory, setWatchHistory] = useState<WatchHistoryState>(() => loadWatchHistory());
   const [group, setGroup] = useState('Alle');
   const [genre, setGenre] = useState('Alle');
   const [query, setQuery] = useState('');
@@ -387,6 +390,16 @@ export default function MobileApp() {
   const playChannel = (c: Channel) => {
     setActiveCh(c);
     localStorage.setItem('tivi_last_channel', c.id);
+    setWatchHistory((prev) =>
+      recordWatchEntry(prev, {
+        id: c.id,
+        kind: 'channel',
+        title: c.name,
+        subtitle: c.show || c.group,
+        genre: c.group,
+        progress: c.progress ?? 0.5
+      })
+    );
     setPlay({ url: c.streamUrl, title: c.name, subtitle: c.show ?? c.group, live: true });
   };
 
@@ -518,6 +531,7 @@ export default function MobileApp() {
   );
 
   const titles: Record<AppTab, string> = {
+    home: 'Start',
     live: 'Live TV',
     movies: 'Filme',
     series: 'Serien',
@@ -548,9 +562,18 @@ export default function MobileApp() {
 
   return (
     <div className="h-[100dvh] flex flex-col overflow-hidden">
-      <header className="shrink-0 px-5 pb-2 flex items-end justify-between" style={{ paddingTop: 'max(14px, env(safe-area-inset-top))' }}>
+      <header className="shrink-0 px-5 pb-2 flex items-end justify-between gap-3" style={{ paddingTop: 'max(14px, env(safe-area-inset-top))' }}>
         <h1 className="text-[34px] font-bold tracking-tight leading-none">{titles[tab]}</h1>
-        <span className="text-white/60 text-sm pb-1 tabular-nums">{clock}</span>
+        <div className="flex items-center gap-2.5 pb-0.5">
+          <button
+            onClick={() => setTab('search')}
+            aria-label="Suche"
+            className={`btn-round !w-9 !h-9 ${tab === 'search' ? 'pill-active' : ''}`}
+          >
+            <Search size={18} />
+          </button>
+          <span className="text-white/60 text-sm tabular-nums">{clock}</span>
+        </div>
       </header>
 
       <main
@@ -558,6 +581,24 @@ export default function MobileApp() {
         style={{ paddingBottom: 'calc(84px + env(safe-area-inset-bottom))' }}
         onScroll={handleMainScroll}
       >
+        {tab === 'home' && (
+          <HomeDashboard
+            channels={channels}
+            vodItems={vod}
+            favorites={favs}
+            watchlist={watchlist}
+            history={watchHistory}
+            mobile
+            onPlayChannel={playChannel}
+            onOpenVod={openDetail}
+            onToggleWatchlist={toggleWatchlist}
+            onToggleFavorite={toggleFav}
+            onGoToTab={(t) => {
+              setTab(t);
+              setGenre('Alle');
+            }}
+          />
+        )}
         {tab === 'live' && (
           <>
             <div
@@ -809,7 +850,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.3.0 · IndexedDB &amp; Virtualisierung
+              <Tv size={14} /> TiVi v1.4.0 · Intelligentes Start-Dashboard
             </p>
           </div>
         )}

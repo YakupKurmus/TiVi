@@ -195,16 +195,23 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
           cat > release-notes.md <<EOF
-          ## TiVi ${TAG} — IndexedDB, Virtualisierung, D-Pad-Engine, Mini-OSD & TV-Autostart
+          ## TiVi ${TAG} — Intelligentes Start-Dashboard im Apple-TV-Design
 
-          ### 1. Playlist-Performance & Speicher
-          - **IndexedDB-Speicher (\`desktop-ios/src/db.ts\`)**: Große M3U- & Xtream-Playlists (50.000+ Kanäle), VOD-Kataloge und umfangreiche XMLTV-EPGs werden in **IndexedDB** statt im begrenzten \`localStorage\` (5 MB) gespeichert – inklusive sofortigem Cache-Start & Speicheranzeige in den Einstellungen.
-          - **Virtualisierung mit TanStack Virtual (\`@tanstack/react-virtual\`)**: Lange Senderlisten, das EPG-Raster sowie die Sender- & Gruppenlisten im Player und in der iPhone-Ansicht rendern nur die tatsächlich sichtbaren Zeilen im DOM – völlig ruckelfreies Scrollen selbst bei zehntausenden Kanälen.
+          ### Neu in ${TAG}: Startseite („Start“) auf allen Plattformen
+          - **Hero-Bereich**: Großes Titelbild-Karussell mit ausgewähltem Film oder Serie, Metadaten, Kurzbeschreibung, **Wiedergeben**- & **Merkliste**-Button
+          - **Weiterschauen**: 16:9-Vorschaukarten direkt im/unter dem Hero-Bereich mit Fortschrittsbalken & Episodenangabe
+          - **Zuletzt angesehen**: Chronologische Übersicht der letzten Wiedergaben (Sender, Filme & Serien)
+          - **Meine Favoriten**: Direktzugriff auf bevorzugte Live-Sender & Inhalte
+          - **Meine Merkliste**: Für später gespeicherte Filme & Serien
+          - **Personalisierte Empfehlungen**: Vorschläge anhand des bisherigen Sehverhaltens & bevorzugter Genres
+          - **Neu hinzugefügt, Beliebte Inhalte & Top 10**: Übersichtlich kuratierte horizontale Reihen mit Rangzahlen
 
-          ### 2. TV-Experience & Fernbedienung
-          - **Dedizierte 2D D-Pad-Fokus-Engine (\`spatialNav.ts\`)**: Räumliche Navigation mit Pfeiltasten (\`▲ ▼ ◀ ▶\`, \`Enter\`, \`Esc/Zurück\`) zwischen Seitenmenü, Sendergruppen, Senderliste, EPG-Zeitplan und Player – mit kontrastreichem TV-Fokusrahmen für gute Sichtbarkeit aus mehreren Metern Entfernung.
-          - **Mini-OSD & Schnell-Zapping im Vollbild (TiviMate-Prinzip)**: Beim Umschalten (\`▲/▼\` oder \`Ch+/Ch-\` / \`PageUp/PageDown\`) erscheint für 5 Sekunden ein kompaktes Info-Banner am unteren Rand (Logo, aktuelle & nächste Sendung, Restlaufzeit, Fortschrittsbalken). \`1× ◀\` öffnet die schlanke Schnell-Senderliste über dem laufenden Stream mit Ton im Hintergrund.
-          - **TV-Autostart-Option**: Zuschaltbare Einstellung unter *Einstellungen → Allgemein* (*iPhone: Mehr → TV-Autostart*), mit der TiVi beim Starten direkt den zuletzt gesehenen Sender im Vollbild wiedergibt.
+          ### Plattform-Optimierung
+          | Plattform | Optimierung |
+          |---|---|
+          | **Android TV & Fire TV** | Große Karten, 100 % Fernbedienung, kontrastreiche Fokusrahmen |
+          | **iOS (iPhone & iPad)** | Touch-optimierte 5-Tab-Leiste (\`Start · Live TV · Filme · Serien · Mehr\`), Suche im Header, horizontales Wischen |
+          | **macOS & Windows** | Apple-TV-Milchglas-Top-Leiste, flexible Fenstergröße, Maus, Tastatur (\`Strg/⌘+1..6\`) & 2D-D-Pad |
 
           ### Downloads & Installation
 

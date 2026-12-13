@@ -30,6 +30,7 @@ import com.tivi.app.data.model.VodType
 import com.tivi.app.ui.components.GlassAmbientBackground
 import com.tivi.app.ui.components.TopPillNavBar
 import com.tivi.app.ui.epg.MainEpgScreen
+import com.tivi.app.ui.home.HomeDashboardScreen
 import com.tivi.app.ui.player.LivePlayerScreen
 import com.tivi.app.ui.search.SearchScreen
 import com.tivi.app.ui.settings.SettingsScreen
@@ -77,11 +78,11 @@ class MainActivity : ComponentActivity() {
                         onClose = viewModel::closeFullscreenPlayer
                     )
                 } else {
-                    // Remote Back behavior: Detail -> Live TV -> Double-Back to exit
+                    // Remote Back behavior: Detail -> Start -> Double-Back to exit
                     BackHandler {
                         when {
                             state.selectedVodItem != null -> viewModel.closeVodDetail()
-                            state.activeTab != AppTab.LIVE_TV -> viewModel.selectTab(AppTab.LIVE_TV)
+                            state.activeTab != AppTab.HOME -> viewModel.selectTab(AppTab.HOME)
                             else -> {
                                 val now = System.currentTimeMillis()
                                 if (now - lastBackPressMs < 2_000L) {
@@ -113,7 +114,7 @@ class MainActivity : ComponentActivity() {
                                     when (native.keyCode) {
                                         KeyEvent.KEYCODE_MENU -> {
                                             viewModel.selectTab(
-                                                if (state.activeTab == AppTab.SETTINGS) AppTab.LIVE_TV else AppTab.SETTINGS
+                                                if (state.activeTab == AppTab.SETTINGS) AppTab.HOME else AppTab.SETTINGS
                                             )
                                             true
                                         }
@@ -163,6 +164,14 @@ class MainActivity : ComponentActivity() {
                                     )
                                 } else {
                                     when (state.activeTab) {
+                                        AppTab.HOME -> HomeDashboardScreen(
+                                            channels = state.channels,
+                                            vodItems = state.vodItems,
+                                            currentProgramFor = { viewModel.currentProgramFor(it, state.epgByChannel) },
+                                            onPlayChannel = { viewModel.playChannel(it, fullscreen = true) },
+                                            onOpenVod = viewModel::openVodDetail,
+                                            onToggleWatchlist = viewModel::toggleWatchlist
+                                        )
                                         AppTab.LIVE_TV -> MainEpgScreen(
                                             designMode = state.designConfig.epgDesign,
                                             livePreviewEnabled = state.designConfig.livePreviewInEpg,
