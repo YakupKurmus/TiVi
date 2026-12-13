@@ -13,6 +13,7 @@ import {
 import { DEMO_CHANNELS, DEMO_VOD } from './sampleData';
 import { AppTab, Channel, ColorThemeId, PlaylistConfig, PlaylistType, VodItem } from './types';
 import { useClock } from './hooks';
+import { clearPlaylistCache, loadPlaylistCache, savePlaylistCache } from './db';
 
 const CHANNEL_BATCH = 200;
 
@@ -296,6 +297,13 @@ export default function MobileApp() {
   });
   const [status, setStatus] = useState('');
   const [loading, setLoading] = useState(false);
+  const [autoStart, setAutoStart] = useState<boolean>(() => {
+    try {
+      return !!JSON.parse(localStorage.getItem('tivi_settings') || '{}').autoStartLastChannel;
+    } catch {
+      return false;
+    }
+  });
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -310,9 +318,38 @@ export default function MobileApp() {
   }, [cfg]);
 
   useEffect(() => {
-    if (cfg.type !== 'demo' && cfg.autoSyncOnStart !== false) {
-      loadPlaylist(cfg);
-    }
+    try {
+      const prev = JSON.parse(localStorage.getItem('tivi_settings') || '{}');
+      localStorage.setItem('tivi_settings', JSON.stringify({ ...(prev && typeof prev === 'object' ? prev : {}), autoStartLastChannel: autoStart }));
+    } catch {}
+  }, [autoStart]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const cached = await loadPlaylistCache();
+      let initial = DEMO_CHANNELS;
+      if (!cancelled && cached && cached.channels.length > 0 && cfg.type !== 'demo') {
+        setChannels(cached.channels);
+        if (cached.vod.length) setVod(cached.vod);
+        initial = cached.channels;
+        setStatus(`Aus IndexedDB geladen: ${cached.meta.channelCount} Sender`);
+      }
+      if (!cancelled && autoStart) {
+        const lastId = localStorage.getItem('tivi_last_channel');
+        const target = (lastId && initial.find((c) => c.id === lastId)) || initial[0];
+        if (target) {
+          setActiveCh(target);
+          setPlay({ url: target.streamUrl, title: target.name, subtitle: target.show ?? target.group, live: true });
+        }
+      }
+      if (!cancelled && cfg.type !== 'demo' && cfg.autoSyncOnStart !== false) {
+        loadPlaylist(cfg);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const groups = useMemo(() => ['Alle', 'Favoriten', ...Array.from(new Set(channels.map((c) => c.group)))], [channels]);
@@ -349,6 +386,7 @@ export default function MobileApp() {
 
   const playChannel = (c: Channel) => {
     setActiveCh(c);
+    localStorage.setItem('tivi_last_channel', c.id);
     setPlay({ url: c.streamUrl, title: c.name, subtitle: c.show ?? c.group, live: true });
   };
 
@@ -392,6 +430,7 @@ export default function MobileApp() {
         setChannels(DEMO_CHANNELS);
         setVod(DEMO_VOD);
         setCfg((p) => ({ ...p, lastSyncedAt: syncedAt }));
+        await clearPlaylistCache();
         setStatus(`Demo-Daten geladen (${DEMO_CHANNELS.length} Sender)`);
       } else if (target.type === 'm3u') {
         if (!target.m3uUrl.trim()) throw new Error('Bitte gib eine M3U-URL ein');
@@ -399,6 +438,7 @@ export default function MobileApp() {
         const { channels: parsed, detectedEpgUrl } = parseM3uWithMeta(raw);
         if (!parsed.length) throw new Error('Keine Sender in der M3U gefunden');
         let loaded = parsed;
+        let epgMap = {};
         const epgUrl = target.epgUrl.trim() || detectedEpgUrl || '';
         if (target.loadEpg !== false && epgUrl) {
           setStatus(`${parsed.length} Sender geladen · Lade EPG …`);
@@ -409,12 +449,19 @@ export default function MobileApp() {
               if (c.tvgId) keys.add(c.tvgId.toLowerCase());
               keys.add(c.name.toLowerCase());
             });
-            loaded = attachEpgToChannels(parsed, parseXmltv(xml, keys));
+            epgMap = parseXmltv(xml, keys);
+            loaded = attachEpgToChannels(parsed, epgMap);
           } catch {}
         }
         setChannels(loaded);
         setCfg((p) => ({ ...p, epgUrl, lastSyncedAt: syncedAt }));
-        setStatus(`${loaded.length} Sender komplett geladen`);
+        await savePlaylistCache({
+          playlistKey: target.m3uUrl.trim(),
+          channels: loaded,
+          vod,
+          epgByChannel: epgMap
+        });
+        setStatus(`${loaded.length} Sender komplett geladen & in IndexedDB gespeichert`);
       } else {
         if (!target.xtreamHost.trim() || !target.xtreamUser.trim()) {
           throw new Error('Bitte Server-URL, Benutzername und Passwort eingeben');
@@ -422,6 +469,7 @@ export default function MobileApp() {
         const r = await loadXtream(target, setStatus);
         if (!r.channels.length) throw new Error('Keine Live-Sender vom Xtream-Server erhalten');
         let loaded = r.channels;
+        let epgMap = {};
         const epgUrl = target.epgUrl.trim() || xtreamXmltvUrl(target);
         if (target.loadEpg !== false && epgUrl) {
           setStatus(`${r.channels.length} Sender · Lade EPG …`);
@@ -432,13 +480,21 @@ export default function MobileApp() {
               if (c.tvgId) keys.add(c.tvgId.toLowerCase());
               keys.add(c.name.toLowerCase());
             });
-            loaded = attachEpgToChannels(r.channels, parseXmltv(xml, keys));
+            epgMap = parseXmltv(xml, keys);
+            loaded = attachEpgToChannels(r.channels, epgMap);
           } catch {}
         }
+        const nextVod = r.vod.length ? r.vod : DEMO_VOD;
         setChannels(loaded);
-        setVod(r.vod.length ? r.vod : DEMO_VOD);
+        setVod(nextVod);
         setCfg((p) => ({ ...p, lastSyncedAt: syncedAt }));
-        setStatus(`${loaded.length} Sender, ${r.movieCount} Filme & ${r.seriesCount} Serien komplett geladen`);
+        await savePlaylistCache({
+          playlistKey: `${target.xtreamHost.trim()}:${target.xtreamUser.trim()}`,
+          channels: loaded,
+          vod: nextVod,
+          epgByChannel: epgMap
+        });
+        setStatus(`${loaded.length} Sender, ${r.movieCount} Filme & ${r.seriesCount} Serien in IndexedDB gespeichert`);
       }
       setGroup('Alle');
     } catch (e) {
@@ -718,7 +774,16 @@ export default function MobileApp() {
             </section>
 
             <section className="glass rounded-3xl p-4 space-y-3">
-              <h2 className="font-semibold text-lg">Design &amp; Farbschema</h2>
+              <h2 className="font-semibold text-lg">TV-Autostart &amp; Design</h2>
+              <button
+                onClick={() => setAutoStart((v) => !v)}
+                className="w-full flex items-center justify-between gap-3 py-1.5 text-left"
+              >
+                <span className="text-sm text-white/85">Zuletzt gesehenen Sender direkt starten</span>
+                <span className={`w-11 h-6 rounded-full p-0.5 transition shrink-0 ${autoStart ? 'bg-white' : 'bg-white/20'}`}>
+                  <span className={`block w-5 h-5 rounded-full transition ${autoStart ? 'translate-x-5 bg-black' : 'bg-white'}`} />
+                </span>
+              </button>
               <div className="flex flex-wrap gap-2">
                 {MOBILE_THEMES.map((th) => (
                   <button
@@ -744,7 +809,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.2.0 · Multi-Design für iPhone
+              <Tv size={14} /> TiVi v1.3.0 · IndexedDB &amp; Virtualisierung
             </p>
           </div>
         )}

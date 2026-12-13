@@ -195,20 +195,16 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
           cat > release-notes.md <<EOF
-          ## TiVi ${TAG} — Stabilitäts-, Bugfix- & Layout-Update (Alle Plattformen)
+          ## TiVi ${TAG} — IndexedDB, Virtualisierung, D-Pad-Engine, Mini-OSD & TV-Autostart
 
-          ### Wichtigste Fehlerbehebungen & Verbesserungen in ${TAG}
-          - **macOS & Windows (Desktop)**:
-            - Kritischen **Black-Screen-Absturz** beim Öffnen von Sendern/Streams behoben (React-Hook-Reihenfolge in \`App.tsx\`) + globales \`ErrorBoundary\` mit Wiederherstellungs-Option ergänzt
-            - **macOS-Fensterleiste**: Eigene ziehbare Titelleiste & sauberer Abstand zu den macOS-Ampel-Buttons (\`hiddenInset\`), Crash-/Reload-Recovery & DevTools-Shortcut (\`⌘⌥I\` / \`F12\`)
-            - **Performance & Features**: Progressive Nachladung für riesige Playlists (25.000+ Sender), GZIP-Unterstützung (\`.m3u.gz\` / \`.xml.gz\`), HTML-Entity-Dekodierung, URL-kodierte Xtream-Zugangsdaten, Stream-Fehler-Overlay mit *Erneut versuchen*, Merkliste, Multi-Staffel-Auswahl & Such-Kategorien
-          - **iPhone & iPad (iOS \`.ipa\` & PWA)**:
-            - **Native iOS-App**: Timeout von 20 s auf 120 s / 300 s erhöht, native GZIP-Dekompression (\`Compression\`-Framework) für große \`.m3u.gz\` / \`.xml.gz\`-Playlists & automatische Wiederherstellung bei WebContent-Speicherabbruch
-            - **Senderliste-Overlay**: Alle Gruppen sauber im oberen Pfeil-Dropdown (\`⌄\`), inkl. Senderlogos & progressivem Nachladen
-            - **Filme, Serien & Live-TV**: Apple-TV-Hero-Banner, Highlights, Top 10, korrigierte Fortschrittsbalken & Karten-Verläufe, kein Scroll-Reset mehr alle 15 s, Merkliste & Staffel-Auswahl
-          - **Android TV & Fire TV (100 % Fernbedienung)**:
-            - **ExoPlayer**: Cross-Protocol-Redirects (\`HTTP → HTTPS\`), sauberes Pause/Resume bei App-Wechsel & fokussierbares Fehler-Overlay (*Erneut versuchen* / *Nächster* / *Zurück*)
-            - **D-Pad & Performance**: Gecachte Senderliste (kein Lag bei 30.000+ Kanälen), 450 ms Vorschau-Debounce beim schnellen Scrollen, \`BackHandler\`-Zurück-Navigation im EPG, keine Fokus-Falle bei leeren Gruppen, respektierte Links-Tastenbelegung, Staffel-Auswahl & Merkliste in Filme/Serien
+          ### 1. Playlist-Performance & Speicher
+          - **IndexedDB-Speicher (\`desktop-ios/src/db.ts\`)**: Große M3U- & Xtream-Playlists (50.000+ Kanäle), VOD-Kataloge und umfangreiche XMLTV-EPGs werden in **IndexedDB** statt im begrenzten \`localStorage\` (5 MB) gespeichert – inklusive sofortigem Cache-Start & Speicheranzeige in den Einstellungen.
+          - **Virtualisierung mit TanStack Virtual (\`@tanstack/react-virtual\`)**: Lange Senderlisten, das EPG-Raster sowie die Sender- & Gruppenlisten im Player und in der iPhone-Ansicht rendern nur die tatsächlich sichtbaren Zeilen im DOM – völlig ruckelfreies Scrollen selbst bei zehntausenden Kanälen.
+
+          ### 2. TV-Experience & Fernbedienung
+          - **Dedizierte 2D D-Pad-Fokus-Engine (\`spatialNav.ts\`)**: Räumliche Navigation mit Pfeiltasten (\`▲ ▼ ◀ ▶\`, \`Enter\`, \`Esc/Zurück\`) zwischen Seitenmenü, Sendergruppen, Senderliste, EPG-Zeitplan und Player – mit kontrastreichem TV-Fokusrahmen für gute Sichtbarkeit aus mehreren Metern Entfernung.
+          - **Mini-OSD & Schnell-Zapping im Vollbild (TiviMate-Prinzip)**: Beim Umschalten (\`▲/▼\` oder \`Ch+/Ch-\` / \`PageUp/PageDown\`) erscheint für 5 Sekunden ein kompaktes Info-Banner am unteren Rand (Logo, aktuelle & nächste Sendung, Restlaufzeit, Fortschrittsbalken). \`1× ◀\` öffnet die schlanke Schnell-Senderliste über dem laufenden Stream mit Ton im Hintergrund.
+          - **TV-Autostart-Option**: Zuschaltbare Einstellung unter *Einstellungen → Allgemein* (*iPhone: Mehr → TV-Autostart*), mit der TiVi beim Starten direkt den zuletzt gesehenen Sender im Vollbild wiedergibt.
 
           ### Downloads & Installation
 

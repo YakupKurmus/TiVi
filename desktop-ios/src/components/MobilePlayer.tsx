@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, ChevronDown, ChevronLeft, List, Maximize, Pause, PictureInPicture2, Play, Star, Tv, X } from 'lucide-react';
 import { Channel } from '../types';
 import { useHlsVideo } from '../hooks';
+import { VirtualList } from './VirtualList';
 
 interface Props {
   url: string;
@@ -19,8 +20,6 @@ interface Props {
   onToggleFav: (id: string) => void;
   onClose: () => void;
 }
-
-const CHANNEL_BATCH = 200;
 
 const fmtTime = (s: number) => {
   if (!isFinite(s)) return '0:00';
@@ -40,17 +39,15 @@ export const MobilePlayer: React.FC<Props> = (p) => {
   const [toast, setToast] = useState('');
   const [streamError, setStreamError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
-  const [visibleCount, setVisibleCount] = useState(CHANNEL_BATCH);
   const touch = useRef<{ x: number; y: number; t: number } | null>(null);
   const hideTimer = useRef<number>();
 
   useHlsVideo(videoRef, p.url, reloadKey, setStreamError);
 
-  const visibleChannels = useMemo(() => p.channels.slice(0, visibleCount), [p.channels, visibleCount]);
-
-  useEffect(() => {
-    setVisibleCount(CHANNEL_BATCH);
-  }, [p.group, p.channels]);
+  const activeIndex = useMemo(
+    () => Math.max(0, p.channels.findIndex((c) => c.id === p.active?.id)),
+    [p.channels, p.active?.id]
+  );
 
   const poke = () => {
     setControls(true);
@@ -127,13 +124,6 @@ export const MobilePlayer: React.FC<Props> = (p) => {
     const v = videoRef.current as any;
     if (v?.webkitEnterFullscreen) v.webkitEnterFullscreen();
     else if (v?.requestFullscreen) v.requestFullscreen();
-  };
-
-  const handleSheetScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const el = e.currentTarget;
-    if (visibleCount < p.channels.length && el.scrollHeight - el.scrollTop - el.clientHeight < 300) {
-      setVisibleCount((v) => Math.min(p.channels.length, v + CHANNEL_BATCH));
-    }
   };
 
   return (
@@ -373,58 +363,52 @@ export const MobilePlayer: React.FC<Props> = (p) => {
                 })}
               </div>
             ) : (
-              <div className="overflow-y-auto px-3 py-2.5 space-y-1.5 overscroll-contain" onScroll={handleSheetScroll}>
-                {visibleChannels.length === 0 ? (
+              <VirtualList
+                items={p.channels}
+                estimateSize={58}
+                gap={6}
+                className="px-3 py-2.5 overscroll-contain flex-1 min-h-[200px]"
+                scrollToIndex={activeIndex}
+                getItemKey={(c) => c.id}
+                empty={
                   <div className="text-center text-white/55 py-10 text-sm space-y-3">
                     <p>Keine Sender in „{p.group}“.</p>
                     <button onClick={() => setShowGroups(true)} className="chip text-xs font-semibold">
                       Andere Gruppe wählen
                     </button>
                   </div>
-                ) : (
-                  <>
-                    {visibleChannels.map((c) => {
-                      const on = c.id === p.active?.id;
-                      return (
-                        <button
-                          key={c.id}
-                          onClick={() => {
-                            p.onSelectChannel(c);
-                            setSheet(false);
-                          }}
-                          className={`w-full text-left px-3 py-3 rounded-2xl min-h-[56px] active:scale-[0.98] transition ${
-                            on ? 'pill-active' : 'bg-white/5'
-                          }`}
-                        >
-                          <div className="flex items-center gap-3">
-                            <span className="text-xs opacity-60 w-7 shrink-0 text-right tabular-nums">{c.number}</span>
-                            <div className="w-9 h-9 rounded-lg bg-white/10 shrink-0 flex items-center justify-center overflow-hidden">
-                              {c.logoUrl ? (
-                                <img src={c.logoUrl} alt="" className="w-8 h-8 object-contain" loading="lazy" />
-                              ) : (
-                                <Tv className="w-4 h-4 opacity-60" />
-                              )}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-sm font-semibold truncate">{c.name}</div>
-                              <div className="text-xs opacity-70 truncate">{c.show || c.group}</div>
-                            </div>
-                            {p.favorites.has(c.id) && <Star className="w-4 h-4 fill-yellow-400 text-yellow-400 shrink-0" />}
-                          </div>
-                        </button>
-                      );
-                    })}
-                    {visibleCount < p.channels.length && (
-                      <button
-                        onClick={() => setVisibleCount((v) => Math.min(p.channels.length, v + CHANNEL_BATCH))}
-                        className="w-full py-3 rounded-2xl bg-white/10 text-xs font-semibold text-white/80"
-                      >
-                        Mehr laden ({visibleCount} / {p.channels.length})
-                      </button>
-                    )}
-                  </>
-                )}
-              </div>
+                }
+                renderItem={(c) => {
+                  const on = c.id === p.active?.id;
+                  return (
+                    <button
+                      onClick={() => {
+                        p.onSelectChannel(c);
+                        setSheet(false);
+                      }}
+                      className={`w-full h-full text-left px-3 py-2 rounded-2xl active:scale-[0.98] transition ${
+                        on ? 'pill-active' : 'bg-white/5'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 h-full">
+                        <span className="text-xs opacity-60 w-7 shrink-0 text-right tabular-nums">{c.number}</span>
+                        <div className="w-9 h-9 rounded-lg bg-white/10 shrink-0 flex items-center justify-center overflow-hidden">
+                          {c.logoUrl ? (
+                            <img src={c.logoUrl} alt="" className="w-8 h-8 object-contain" loading="lazy" />
+                          ) : (
+                            <Tv className="w-4 h-4 opacity-60" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-semibold truncate">{c.name}</div>
+                          <div className="text-xs opacity-70 truncate">{c.show || c.group}</div>
+                        </div>
+                        {p.favorites.has(c.id) && <Star className="w-4 h-4 fill-yellow-400 text-yellow-400 shrink-0" />}
+                      </div>
+                    </button>
+                  );
+                }}
+              />
             )}
           </div>
         </div>
