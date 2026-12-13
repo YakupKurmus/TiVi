@@ -387,6 +387,27 @@ export default function MobileApp() {
     });
   };
 
+  const getNativePlay = () => (window as any).webkit?.messageHandlers?.nativePlay;
+
+  useEffect(() => {
+    (window as any).__tiviOnNativeProgress = (itemId: string, progress: number) => {
+      if (!itemId || !Number.isFinite(progress) || progress <= 0) return;
+      setWatchHistory((prev) => {
+        const clamped = Math.max(0, Math.min(1, progress));
+        const itemProgress = { ...(prev.itemProgress || {}), [itemId]: clamped };
+        const recent = prev.recent.map((r) => (r.id === itemId ? { ...r, progress: clamped } : r));
+        const next = { ...prev, itemProgress, recent };
+        try {
+          localStorage.setItem('tivi_history_v1', JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+    };
+    return () => {
+      delete (window as any).__tiviOnNativeProgress;
+    };
+  }, []);
+
   const playChannel = (c: Channel) => {
     setActiveCh(c);
     localStorage.setItem('tivi_last_channel', c.id);
@@ -400,6 +421,19 @@ export default function MobileApp() {
         progress: c.progress ?? 0.5
       })
     );
+    const nativePlay = getNativePlay();
+    // On native iOS app, raw .ts live streams cannot play in WKWebView -> play directly in MobileVLCKit
+    if (nativePlay && !/\.m3u8($|\?)/i.test(c.streamUrl)) {
+      nativePlay.postMessage({
+        url: c.streamUrl,
+        title: c.name,
+        subtitle: c.show ?? c.group,
+        live: true,
+        itemId: c.id,
+        startPosition: 0
+      });
+      return;
+    }
     setPlay({ url: c.streamUrl, title: c.name, subtitle: c.show ?? c.group, live: true });
   };
 
@@ -410,8 +444,43 @@ export default function MobileApp() {
     playChannel(l[(i + d + l.length) % l.length]);
   };
 
-  const playVod = (title: string, subtitle: string, url: string) => {
+  const playVod = (
+    title: string,
+    subtitle: string,
+    url: string,
+    item?: VodItem,
+    episodeId?: string,
+    episodeLabel?: string
+  ) => {
     if (!url) return;
+    const savedProgress = item ? watchHistory.itemProgress?.[item.id] ?? 0 : 0;
+    if (item) {
+      setWatchHistory((prev) =>
+        recordWatchEntry(prev, {
+          id: item.id,
+          kind: item.type,
+          title: item.title,
+          subtitle: item.genre,
+          genre: item.genre,
+          progress: savedProgress > 0 && savedProgress < 0.95 ? savedProgress : 0.05,
+          episodeId,
+          episodeLabel
+        })
+      );
+    }
+    const nativePlay = getNativePlay();
+    // On native iOS app, ALWAYS play Movies & Series in built-in MobileVLCKit (supports MKV, AVI, MP4, H.265, AC3, DTS & subtitles)
+    if (nativePlay) {
+      nativePlay.postMessage({
+        url,
+        title,
+        subtitle,
+        live: false,
+        itemId: item?.id ?? '',
+        startPosition: savedProgress > 0.02 && savedProgress < 0.94 ? savedProgress : 0
+      });
+      return;
+    }
     setActiveCh(null);
     setPlay({ url, title, subtitle, live: false });
   };
@@ -850,7 +919,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.5.0 · Live-TV, VOD &amp; Backup
+              <Tv size={14} /> TiVi v1.6.0 · Nativer VLCKit-Player für iOS
             </p>
           </div>
         )}
@@ -902,7 +971,7 @@ export default function MobileApp() {
             <div className="flex gap-2.5 mt-5">
               {detail.type === 'movie' ? (
                 <button
-                  onClick={() => playVod(detail.title, detail.genre, detail.streamUrl ?? '')}
+                  onClick={() => playVod(detail.title, detail.genre, detail.streamUrl ?? '', detail)}
                   className="btn-pill pill-active flex-1 font-semibold"
                 >
                   <Play size={18} fill="currentColor" /> Film abspielen
@@ -912,7 +981,14 @@ export default function MobileApp() {
                   onClick={() => {
                     const first = detailEpisodes[0] || detail.episodes?.[0];
                     if (first) {
-                      playVod(`${detail.title} S${first.season}E${first.number}`, first.title, first.streamUrl || detail.streamUrl || '');
+                      playVod(
+                        `${detail.title} S${first.season}E${first.number}`,
+                        first.title,
+                        first.streamUrl || detail.streamUrl || '',
+                        detail,
+                        first.id,
+                        `S${first.season} E${first.number} · ${first.title}`
+                      );
                     }
                   }}
                   disabled={!detail.episodes?.length}
@@ -951,7 +1027,16 @@ export default function MobileApp() {
                     {detailEpisodes.map((e) => (
                       <li key={e.id}>
                         <button
-                          onClick={() => playVod(`${detail.title} S${e.season}E${e.number}`, e.title, e.streamUrl || detail.streamUrl || '')}
+                          onClick={() =>
+                            playVod(
+                              `${detail.title} S${e.season}E${e.number}`,
+                              e.title,
+                              e.streamUrl || detail.streamUrl || '',
+                              detail,
+                              e.id,
+                              `S${e.season} E${e.number} · ${e.title}`
+                            )
+                          }
                           className="glass rounded-2xl w-full min-h-[60px] px-4 flex items-center gap-3 text-left active:bg-white/10"
                         >
                           <Play size={18} />

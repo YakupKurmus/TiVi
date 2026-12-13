@@ -195,22 +195,20 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
           cat > release-notes.md <<EOF
-          ## TiVi ${TAG} — Intelligentes Start-Dashboard im Apple-TV-Design
+          ## TiVi ${TAG} — Nativer MobileVLCKit-Player für iOS (alle Filme & Serien)
 
-          ### Neu in ${TAG}: Startseite („Start“) auf allen Plattformen
-          - **Hero-Bereich**: Großes Titelbild-Karussell mit ausgewähltem Film oder Serie, Metadaten, Kurzbeschreibung, **Wiedergeben**- & **Merkliste**-Button
-          - **Weiterschauen**: 16:9-Vorschaukarten direkt im/unter dem Hero-Bereich mit Fortschrittsbalken & Episodenangabe
-          - **Zuletzt angesehen**: Chronologische Übersicht der letzten Wiedergaben (Sender, Filme & Serien)
-          - **Meine Favoriten**: Direktzugriff auf bevorzugte Live-Sender & Inhalte
-          - **Meine Merkliste**: Für später gespeicherte Filme & Serien
-          - **Personalisierte Empfehlungen**: Vorschläge anhand des bisherigen Sehverhaltens & bevorzugter Genres
-          - **Neu hinzugefügt, Beliebte Inhalte & Top 10**: Übersichtlich kuratierte horizontale Reihen mit Rangzahlen
+          ### Neu in ${TAG}
+          - **iOS nativer MobileVLCKit-Vollbildplayer**: Filme & Serien (\`.mkv\`, \`.avi\`, \`.mp4\`, \`.ts\`, H.265/HEVC, AC3, EAC3, DTS) sowie MPEG-TS Live-Streams laufen jetzt direkt nativ in der TiVi iOS-App – inklusive Fortschritts-Speicherung, ±10s-Sprung, Zeitleiste, Tonspur- & Untertitelwahl
+          - **Intelligentes Apple-TV-Start-Dashboard**: Hero-Bereich, Weiterschauen, Zuletzt angesehen, Favoriten, Merkliste, Empfehlungen & Top 10
+          - **Vereinfachte Live-TV-Steuerung**: \`OK\` Senderliste, \`1× ◀\` ohne EPG, \`2× ◀\` Gruppen, \`▶\` Senderinfo, \`0–9\` Direkteingabe, Letzte Sender & Schnellwechsel
+          - **Filme & Serien erweitert**: Genre-Kategorien, Sortierung (Titel, Jahr, Neu, Bewertung), Gesehen-Status & Auto-Next
+          - **6 klare Einstellungsbereiche** inkl. **JSON-Backup Export & Import**
 
           ### Plattform-Optimierung
           | Plattform | Optimierung |
           |---|---|
-          | **Android TV & Fire TV** | Große Karten, 100 % Fernbedienung, kontrastreiche Fokusrahmen |
-          | **iOS (iPhone & iPad)** | Touch-optimierte 5-Tab-Leiste (\`Start · Live TV · Filme · Serien · Mehr\`), Suche im Header, horizontales Wischen |
+          | **Android TV & Fire TV** | Große Karten, 100 % Fernbedienung, kontrastreiche Fokusrahmen, ExoPlayer |
+          | **iOS (iPhone & iPad)** | Nativer **MobileVLCKit-Player** für alle VOD/MKV/TS-Formate, Touch-Navigation & 5-Tab-Leiste |
           | **macOS & Windows** | Apple-TV-Milchglas-Top-Leiste, flexible Fenstergröße, Maus, Tastatur (\`Strg/⌘+1..6\`) & 2D-D-Pad |
 
           ### Downloads & Installation

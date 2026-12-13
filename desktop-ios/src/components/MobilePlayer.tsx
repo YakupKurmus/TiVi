@@ -167,12 +167,14 @@ export const MobilePlayer: React.FC<Props> = (p) => {
                   onClick={() => {
                     (window as any).webkit.messageHandlers.nativePlay.postMessage({
                       url: p.url,
-                      title: p.title
+                      title: p.title,
+                      subtitle: p.subtitle,
+                      live: p.live
                     });
                   }}
                   className="btn-pill w-full text-xs font-semibold text-center bg-sky-500/25 border border-sky-400/40 text-sky-100"
                 >
-                  Im iOS-Player öffnen (AVPlayer)
+                  Im nativen VLCKit-Player öffnen
                 </button>
               )}
               <a

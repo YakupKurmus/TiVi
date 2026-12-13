@@ -1971,12 +1971,12 @@ export function App() {
 
               {settingsSection === 'about' && (
                 <div className="space-y-3 max-w-2xl">
-                  <h2 className="text-2xl font-semibold">Informationen und Updates (v1.5.0)</h2>
+                  <h2 className="text-2xl font-semibold">Informationen und Updates (v1.6.0)</h2>
                   <p className="text-sm text-white/75 leading-relaxed">
-                    TiVi läuft auf <strong>Android TV &amp; Fire TV</strong>, <strong>Windows</strong>, <strong>macOS</strong> und <strong>iPhone / iPad (iOS)</strong>. Neu in <strong>v1.5.0</strong>: vereinfachte Live-TV-Steuerung (OK, 1× ◀ ohne EPG, 2× ◀ Gruppen, 0–9 Direkteingabe, Letzte Sender), erweiterte Filme &amp; Serien (Sortierung, Gesehen-Status, Auto-Next, Fortschritt) sowie 6 übersichtliche Einstellungsbereiche inkl. <strong>JSON-Backup Export &amp; Import</strong>.
+                    TiVi läuft auf <strong>Android TV &amp; Fire TV</strong>, <strong>Windows</strong>, <strong>macOS</strong> und <strong>iPhone / iPad (iOS)</strong>. Neu in <strong>v1.6.0</strong>: nativer <strong>MobileVLCKit-Vollbildplayer</strong> direkt in der iOS-App für alle Filme &amp; Serien (MKV, AVI, MP4, H.265, AC3, DTS, Tonspur- &amp; Untertitelwahl) sowie automatische Fortschrittsspeicherung.
                   </p>
                   <div className="glass rounded-2xl p-4 text-xs text-white/70 space-y-1">
-                    <div>Installierte Version: <strong className="text-white">v1.5.0 (Build 150)</strong></div>
+                    <div>Installierte Version: <strong className="text-white">v1.6.0 (Build 160)</strong></div>
                     <div>Releases: <span className="underline">github.com/YakupKurmus/TiVi/releases</span></div>
                   </div>
                 </div>

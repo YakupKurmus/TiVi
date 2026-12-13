@@ -58,26 +58,38 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
         }
     }
 
-    /// Opens native AVPlayerViewController for streams that fail or perform better outside WKWebView.
+    /// Opens native full-screen MobileVLCKit player (MKV, AVI, MP4, TS, HLS, H.265, AC3, DTS, subtitles).
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "nativePlay",
               let body = message.body as? [String: Any],
               let rawUrl = body["url"] as? String,
               let url = URL(string: rawUrl) else { return }
 
+        let title = (body["title"] as? String) ?? "TiVi"
+        let subtitle = (body["subtitle"] as? String) ?? ""
+        let isLive = (body["live"] as? Bool) ?? false
+        let itemId = (body["itemId"] as? String) ?? ""
+        let startPosition = Float((body["startPosition"] as? Double) ?? 0.0)
+
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
-            try? AVAudioSession.sharedInstance().setActive(true)
-            let headers = ["User-Agent": "TiVi/1.5 (iOS; AVPlayer)"]
-            let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-            let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
-            let vc = AVPlayerViewController()
-            vc.player = player
-            vc.allowsPictureInPicturePlayback = true
-            self.present(vc, animated: true) {
-                player.play()
+            let playerVC = NativePlayerViewController(
+                url: url,
+                title: title,
+                subtitle: subtitle,
+                isLive: isLive,
+                startPosition: startPosition
+            ) { [weak self] progress in
+                guard let self = self, !itemId.isEmpty, progress > 0 else { return }
+                if let escapedData = try? JSONSerialization.data(withJSONObject: [itemId, Double(progress)]),
+                   let json = String(data: escapedData, encoding: .utf8) {
+                    self.webView.evaluateJavaScript(
+                        "window.__tiviOnNativeProgress && window.__tiviOnNativeProgress.apply(null, \(json));",
+                        completionHandler: nil
+                    )
+                }
             }
+            self.present(playerVC, animated: true)
         }
     }
 
