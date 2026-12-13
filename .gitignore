@@ -15,4 +15,9 @@ app/build/
 desktop-ios/node_modules/
 desktop-ios/dist/
 desktop-ios/release/
+ios/web/*
+!ios/web/.gitkeep
+ios/build/
+ios/out/
+
 

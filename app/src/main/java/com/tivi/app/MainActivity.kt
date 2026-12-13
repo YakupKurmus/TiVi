@@ -49,9 +49,10 @@ class MainActivity : ComponentActivity() {
             var lastBackPressMs by remember { mutableLongStateOf(0L) }
 
             TiViTheme(colorTheme = state.designConfig.colorTheme) {
-                if (state.isPlayerFullscreen && !state.playerStreamUrl.isNullOrBlank()) {
+                val activeStreamUrl = state.playerStreamUrl
+                if (state.isPlayerFullscreen && !activeStreamUrl.isNullOrBlank()) {
                     LivePlayerScreen(
-                        streamUrl = state.playerStreamUrl!!,
+                        streamUrl = activeStreamUrl,
                         title = state.playerTitle,
                         subtitle = state.playerSubtitle,
                         groups = state.groups,
@@ -151,12 +152,14 @@ class MainActivity : ComponentActivity() {
                             }
 
                             Box(modifier = Modifier.weight(1f)) {
-                                if (state.selectedVodItem != null) {
+                                val currentVod = state.selectedVodItem
+                                if (currentVod != null) {
                                     VodDetailScreen(
-                                        item = state.selectedVodItem!!,
+                                        item = currentVod,
+                                        isLoadingEpisodes = state.isLoadingEpisodes,
                                         onBack = viewModel::closeVodDetail,
-                                        onPlay = { ep -> viewModel.playVod(state.selectedVodItem!!, ep) },
-                                        onToggleWatchlist = { viewModel.toggleWatchlist(state.selectedVodItem!!) }
+                                        onPlay = { ep -> viewModel.playVod(currentVod, ep) },
+                                        onToggleWatchlist = { viewModel.toggleWatchlist(currentVod) }
                                     )
                                 } else {
                                     when (state.activeTab) {
@@ -180,14 +183,16 @@ class MainActivity : ComponentActivity() {
                                             allItems = state.vodItems,
                                             selectedGenre = state.selectedVodGenre,
                                             onSelectGenre = viewModel::selectVodGenre,
-                                            onOpenDetail = viewModel::openVodDetail
+                                            onOpenDetail = viewModel::openVodDetail,
+                                            onToggleWatchlist = viewModel::toggleWatchlist
                                         )
                                         AppTab.SERIES -> VodCatalogScreen(
                                             vodType = VodType.SERIES,
                                             allItems = state.vodItems,
                                             selectedGenre = state.selectedVodGenre,
                                             onSelectGenre = viewModel::selectVodGenre,
-                                            onOpenDetail = viewModel::openVodDetail
+                                            onOpenDetail = viewModel::openVodDetail,
+                                            onToggleWatchlist = viewModel::toggleWatchlist
                                         )
                                         AppTab.SEARCH -> SearchScreen(
                                             query = state.searchQuery,

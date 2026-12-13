@@ -1,7 +1,8 @@
+import Compression
 import UIKit
 import WebKit
 
-final class ViewController: UIViewController {
+final class ViewController: UIViewController, WKNavigationDelegate {
     private var webView: WKWebView!
     private let schemeHandler = BundleSchemeHandler()
     private let fetchHandler = NativeFetchHandler()
@@ -32,6 +33,7 @@ final class ViewController: UIViewController {
         config.userContentController = ucc
 
         webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = self
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.isOpaque = false
         webView.backgroundColor = bg
@@ -53,6 +55,15 @@ final class ViewController: UIViewController {
         }
     }
 
+    /// Automatically recover if iOS terminates the WKWebView content process under memory pressure.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if let url = URL(string: "tivi://app/index.html") {
+            webView.load(URLRequest(url: url))
+        } else {
+            webView.reload()
+        }
+    }
+
     /// Routes external HTTP/HTTPS playlist & Xtream API requests through native URLSession (bypasses CORS).
     private static let nativeFetchShim = """
     (function() {
@@ -60,21 +71,28 @@ final class ViewController: UIViewController {
       window.__tiviNativeFetchInstalled = true;
       const origFetch = window.fetch.bind(window);
       window.fetch = async function(input, init) {
-        try {
-          const url = typeof input === 'string' ? input : (input && input.url) || '';
-          const method = (init && init.method) || 'GET';
-          if (/^https?:\\/\\//i.test(url) && method.toUpperCase() === 'GET' && !/\\.(ts|m4s|mp4|aac|mp3)(\\?|$)/i.test(url)) {
-            const res = await window.webkit.messageHandlers.nativeFetch.postMessage({ url: url, method: 'GET' });
-            if (res && typeof res.status === 'number') {
-              return new Response(res.body || '', {
-                status: res.status,
-                statusText: res.statusText || '',
-                headers: { 'Content-Type': res.contentType || 'text/plain; charset=utf-8' }
-              });
-            }
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        const method = (init && init.method) || 'GET';
+        if (
+          /^https?:\\/\\//i.test(url) &&
+          method.toUpperCase() === 'GET' &&
+          !/\\.(ts|m4s|mp4|aac|mp3)(\\?|$)/i.test(url) &&
+          window.webkit &&
+          window.webkit.messageHandlers &&
+          window.webkit.messageHandlers.nativeFetch
+        ) {
+          const res = await window.webkit.messageHandlers.nativeFetch.postMessage({ url: url, method: 'GET' });
+          if (res && res.error) {
+            throw new Error(res.error);
           }
-        } catch (e) {
-          // Fallback to standard fetch
+          if (res && typeof res.status === 'number') {
+            const body = (res.status === 204 || res.status === 304) ? null : (res.body || '');
+            return new Response(body, {
+              status: res.status,
+              statusText: res.statusText || '',
+              headers: { 'Content-Type': res.contentType || 'text/plain; charset=utf-8' }
+            });
+          }
         }
         return origFetch(input, init);
       };
@@ -149,6 +167,14 @@ private final class BundleSchemeHandler: NSObject, WKURLSchemeHandler {
 }
 
 private final class NativeFetchHandler: NSObject, WKScriptMessageHandlerWithReply {
+    private let session: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 120
+        cfg.timeoutIntervalForResource = 300
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: cfg)
+    }()
+
     func userContentController(
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage,
@@ -157,31 +183,102 @@ private final class NativeFetchHandler: NSObject, WKScriptMessageHandlerWithRepl
         guard let dict = message.body as? [String: Any],
               let urlStr = dict["url"] as? String,
               let url = URL(string: urlStr) else {
-            replyHandler(nil, "Ungültige URL")
+            replyHandler(["error": "Ungültige URL"], nil)
             return
         }
 
         var request = URLRequest(url: url)
         request.httpMethod = (dict["method"] as? String) ?? "GET"
-        request.timeoutInterval = 20
-        request.setValue("TiVi/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
+        request.timeoutInterval = 120
+        request.setValue("TiVi/1.2 (iOS)", forHTTPHeaderField: "User-Agent")
 
-        URLSession.shared.dataTask(with: request) { data, response, error in
-            DispatchQueue.main.async {
-                if let error = error {
-                    replyHandler(nil, error.localizedDescription)
-                    return
+        session.dataTask(with: request) { data, response, error in
+            if let error = error {
+                DispatchQueue.main.async {
+                    replyHandler(["error": error.localizedDescription], nil)
                 }
-                let http = response as? HTTPURLResponse
-                let body = data.flatMap { String(data: $0, encoding: .utf8) ?? String(data: $0, encoding: .isoLatin1) } ?? ""
-                let payload: [String: Any] = [
-                    "status": http?.statusCode ?? 200,
-                    "statusText": HTTPURLResponse.localizedString(forStatusCode: http?.statusCode ?? 200),
-                    "contentType": http?.value(forHTTPHeaderField: "Content-Type") ?? "text/plain; charset=utf-8",
-                    "body": body
-                ]
+                return
+            }
+            let http = response as? HTTPURLResponse
+            let finalData: Data
+            if let raw = data, let unzipped = Self.gunzip(raw) {
+                finalData = unzipped
+            } else {
+                finalData = data ?? Data()
+            }
+            let body = String(data: finalData, encoding: .utf8) ?? String(data: finalData, encoding: .isoLatin1) ?? ""
+            let payload: [String: Any] = [
+                "status": http?.statusCode ?? 200,
+                "statusText": HTTPURLResponse.localizedString(forStatusCode: http?.statusCode ?? 200),
+                "contentType": http?.value(forHTTPHeaderField: "Content-Type") ?? "text/plain; charset=utf-8",
+                "body": body
+            ]
+            DispatchQueue.main.async {
                 replyHandler(payload, nil)
             }
         }.resume()
     }
+
+    /// Decompresses raw GZIP files (.m3u.gz / .xml.gz) using Apple's built-in Compression framework.
+    private static func gunzip(_ data: Data) -> Data? {
+        return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Data? in
+            guard raw.count >= 18 else { return nil }
+            let buf = raw.bindMemory(to: UInt8.self)
+            guard let base = buf.baseAddress, buf[0] == 0x1f, buf[1] == 0x8b, buf[2] == 0x08 else { return nil }
+            let flags = buf[3]
+            var offset = 10
+            if (flags & 0x04) != 0 { // FEXTRA
+                guard offset + 2 <= buf.count else { return nil }
+                let extraLen = Int(buf[offset]) | (Int(buf[offset + 1]) << 8)
+                offset += 2 + extraLen
+            }
+            if (flags & 0x08) != 0 { // FNAME
+                while offset < buf.count && buf[offset] != 0 { offset += 1 }
+                offset += 1
+            }
+            if (flags & 0x10) != 0 { // FCOMMENT
+                while offset < buf.count && buf[offset] != 0 { offset += 1 }
+                offset += 1
+            }
+            if (flags & 0x02) != 0 { // FHCRC
+                offset += 2
+            }
+            guard offset < buf.count else { return nil }
+
+            let dstBufSize = 65536
+            let dstBuf = UnsafeMutablePointer<UInt8>.allocate(capacity: dstBufSize)
+            defer { dstBuf.deallocate() }
+
+            let streamPtr = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+            defer { streamPtr.deallocate() }
+
+            var status = compression_stream_init(streamPtr, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB)
+            guard status != COMPRESSION_STATUS_ERROR else { return nil }
+            defer { compression_stream_destroy(streamPtr) }
+
+            streamPtr.pointee.src_ptr = base.advanced(by: offset)
+            streamPtr.pointee.src_size = buf.count - offset
+
+            var output = Data()
+            while true {
+                streamPtr.pointee.dst_ptr = dstBuf
+                streamPtr.pointee.dst_size = dstBufSize
+                status = compression_stream_process(streamPtr, 0)
+                let written = dstBufSize - streamPtr.pointee.dst_size
+                if written > 0 {
+                    output.append(dstBuf, count: written)
+                }
+                if status == COMPRESSION_STATUS_END {
+                    return output
+                }
+                if status == COMPRESSION_STATUS_ERROR {
+                    return nil
+                }
+                if written == 0 && streamPtr.pointee.src_size == 0 {
+                    return output.isEmpty ? nil : output
+                }
+            }
+        }
+    }
 }
+

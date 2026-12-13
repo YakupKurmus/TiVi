@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import Hls from 'hls.js';
-import { Bell, PictureInPicture2, Play, RefreshCw, Star, Tv, X } from 'lucide-react';
+import { AlertCircle, Bell, PictureInPicture2, Play, RefreshCw, Star, Tv, X } from 'lucide-react';
 import { Channel, EpgProgram, PlayerOverlayDesign, RemoteBinding } from '../types';
+import { useHlsVideo } from '../hooks';
 
 const BADGE_KEYS: Record<string, string[]> = {
   Enter: ['Enter'],
@@ -14,6 +14,8 @@ const BADGE_KEYS: Record<string, string[]> = {
   F: ['f'],
   P: ['p']
 };
+
+const CHANNEL_BATCH = 200;
 
 type OverlayStage = 'none' | 'channels_epg' | 'groups_channels';
 
@@ -70,13 +72,28 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [previewChannel, setPreviewChannel] = useState<Channel | null>(activeChannel);
   const [selectedProg, setSelectedProg] = useState<EpgProgram | null>(null);
   const [showInfo, setShowInfo] = useState(true);
+  const [streamError, setStreamError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [visibleCount, setVisibleCount] = useState(CHANNEL_BATCH);
   const [nowText, setNowText] = useState(() =>
     new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
   );
 
+  useHlsVideo(videoRef, streamUrl, reloadKey, setStreamError);
+
+  useEffect(() => {
+    setShowInfo(true);
+    setStreamError(null);
+  }, [streamUrl]);
+
   useEffect(() => {
     setPreviewChannel(activeChannel || channels[0] || null);
+    setSelectedProg(null);
   }, [activeChannel?.id, selectedGroup]);
+
+  useEffect(() => {
+    setVisibleCount(CHANNEL_BATCH);
+  }, [selectedGroup, channels]);
 
   useEffect(() => {
     const id = setInterval(() => {
@@ -84,34 +101,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }, 15000);
     return () => clearInterval(id);
   }, []);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video || !streamUrl) return;
-    setShowInfo(true);
-
-    let hls: Hls | null = null;
-    const isHls = /\.m3u8($|\?)/i.test(streamUrl);
-
-    if (isHls && video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = streamUrl;
-      video.play().catch(() => {});
-    } else if (isHls && Hls.isSupported()) {
-      hls = new Hls({ enableWorker: true });
-      hls.loadSource(streamUrl);
-      hls.attachMedia(video);
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        video.play().catch(() => {});
-      });
-    } else {
-      video.src = streamUrl;
-      video.play().catch(() => {});
-    }
-
-    return () => {
-      if (hls) hls.destroy();
-    };
-  }, [streamUrl]);
 
   const programsFor = (ch: Channel | null): EpgProgram[] => {
     if (!ch) return [];
@@ -137,12 +126,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const shownCh = previewChannel || activeChannel || channels[0] || null;
   const shownPrograms = useMemo(() => programsFor(shownCh), [shownCh?.id, epgByChannel]);
+  const visibleChannels = useMemo(() => channels.slice(0, visibleCount), [channels, visibleCount]);
   const now = Date.now();
   const detailProg =
     selectedProg ||
     shownPrograms.find((p) => now >= p.startMs && now <= p.endMs) ||
     shownPrograms[0] ||
     null;
+
+  const handleListScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (visibleCount < channels.length && el.scrollHeight - el.scrollTop - el.clientHeight < 300) {
+      setVisibleCount((v) => Math.min(channels.length, v + CHANNEL_BATCH));
+    }
+  };
 
   // Keyboard / remote navigation:
   // 1x ArrowLeft -> IMG_5037 (channels_epg)
@@ -189,7 +186,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        setStage((s) => (s === 'none' ? 'channels_epg' : s === 'channels_epg' ? 'groups_channels' : 'none'));
+        if (overlayDesign === 'apple_compact') {
+          setStage((s) => (s === 'none' ? 'channels_epg' : 'none'));
+        } else {
+          setStage((s) => (s === 'none' ? 'channels_epg' : s === 'channels_epg' ? 'groups_channels' : 'none'));
+        }
         return;
       }
       if (e.key === 'ArrowRight' && stage === 'groups_channels') {
@@ -222,7 +223,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [stage, activeChannel, bindings, onClose, onZap, onToggleFavorite, onOpenSettings]);
+  }, [stage, overlayDesign, activeChannel, bindings, onClose, onZap, onToggleFavorite, onOpenSettings]);
 
   const togglePipRef = useRef<() => void>(() => {});
   const togglePip = async () => {
@@ -237,6 +238,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
   togglePipRef.current = togglePip;
 
+  const mountedAt = useRef(Date.now());
   const showList = stage !== 'none';
 
   return (
@@ -248,15 +250,52 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         playsInline
         controls={false}
         onClick={() => {
+          if (Date.now() - mountedAt.current < 300) return;
           setStage((s) => (s === 'none' ? 'channels_epg' : 'none'));
           setShowInfo(true);
         }}
       />
 
+      {/* Stream playback error overlay */}
+      {streamError && !showList && (
+        <div className="absolute inset-0 z-10 flex items-center justify-center p-6 pointer-events-none">
+          <div className="glass-strong rounded-3xl p-6 max-w-md w-full text-center space-y-3 pointer-events-auto">
+            <AlertCircle className="w-8 h-8 text-amber-400 mx-auto" />
+            <div className="font-semibold text-base">{title}</div>
+            <p className="text-xs text-white/75">{streamError}</p>
+            <div className="flex flex-wrap justify-center gap-2 pt-1">
+              <button
+                onClick={() => {
+                  setStreamError(null);
+                  setReloadKey((k) => k + 1);
+                }}
+                className="px-4 py-1.5 rounded-full bg-white text-black text-xs font-semibold cursor-pointer"
+              >
+                Erneut versuchen
+              </button>
+              {activeChannel && (
+                <button
+                  onClick={() => onZap(1)}
+                  className="px-4 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold cursor-pointer"
+                >
+                  Nächster Sender
+                </button>
+              )}
+              <button
+                onClick={onClose}
+                className="px-4 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold cursor-pointer"
+              >
+                Zurück
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Overlay Designs: TiviMate Split (IMG_5037 on 1x ◀ & IMG_5038 on 2x ◀) or Apple Compact */}
       {showList && overlayDesign === 'tivimate_split' && (
         <div
-          className="relative z-10 flex-1 flex h-full overflow-hidden p-4 safe-pad"
+          className="relative z-10 flex-1 flex h-full overflow-hidden p-4 safe-pad mac-overlay-pad"
           style={{
             background:
               stage === 'groups_channels'
@@ -306,70 +345,92 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto space-y-1 pr-1">
-              {channels.map((ch) => {
-                const isPlaying = ch.id === activeChannel?.id;
-                const isPreview = ch.id === shownCh?.id;
-                return (
+            <div className="flex-1 overflow-y-auto space-y-1 pr-1" onScroll={handleListScroll}>
+              {visibleChannels.length === 0 ? (
+                <div className="py-10 px-3 text-center space-y-3">
+                  <p className="text-xs text-white/60">Keine Sender in „{selectedGroup}“.</p>
                   <button
-                    key={ch.id}
-                    onMouseEnter={() => {
-                      setPreviewChannel(ch);
-                      setSelectedProg(null);
-                    }}
-                    onClick={() => {
-                      if (stage === 'groups_channels') {
-                        setPreviewChannel(ch);
-                        setStage('channels_epg');
-                      } else if (isPlaying) {
-                        setStage('none');
-                      } else {
-                        onSelectChannel(ch);
-                      }
-                    }}
-                    className={`w-full text-left px-2.5 py-2 rounded-xl transition cursor-pointer ${
-                      isPreview && stage === 'channels_epg'
-                        ? 'pill-active'
-                        : isPlaying
-                        ? 'bg-white/15'
-                        : 'hover:bg-white/10'
-                    }`}
+                    onClick={() => setStage('groups_channels')}
+                    className="px-3.5 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-xs font-semibold transition cursor-pointer"
                   >
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-9 h-9 rounded-lg bg-white/15 shrink-0 flex items-center justify-center overflow-hidden">
-                        {ch.logoUrl ? (
-                          <img src={ch.logoUrl} alt="" className="w-8 h-8 object-contain" loading="lazy" />
-                        ) : (
-                          <Tv className="w-4 h-4 opacity-75" />
-                        )}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="text-xs font-semibold truncate flex items-center gap-1">
-                          <span className="opacity-70">{ch.number}</span>
-                          <span className="truncate">{ch.name}</span>
-                          {favorites.has(ch.id) && (
-                            <Star className="w-3 h-3 fill-yellow-400 text-yellow-400 shrink-0" />
-                          )}
-                        </div>
-                        <div className="text-[11px] opacity-70 truncate">{ch.show || 'Keine Information'}</div>
-                        <div
-                          className={`w-full h-0.5 rounded-full mt-1.5 overflow-hidden ${
-                            isPreview && stage === 'channels_epg' ? 'bg-black/20' : 'bg-white/20'
-                          }`}
-                        >
-                          <div
-                            className={`h-full ${isPreview && stage === 'channels_epg' ? 'bg-black/75' : 'bg-white'}`}
-                            style={{ width: `${Math.round((ch.progress ?? 0) * 100)}%` }}
-                          />
-                        </div>
-                      </div>
-                      {isPlaying && (
-                        <Play className="w-3.5 h-3.5 fill-current shrink-0 accent-text" />
-                      )}
-                    </div>
+                    Gruppen öffnen
                   </button>
-                );
-              })}
+                </div>
+              ) : (
+                <>
+                  {visibleChannels.map((ch) => {
+                    const isPlaying = ch.id === activeChannel?.id;
+                    const isPreview = ch.id === shownCh?.id;
+                    return (
+                      <button
+                        key={ch.id}
+                        onMouseEnter={() => {
+                          setPreviewChannel(ch);
+                          setSelectedProg(null);
+                        }}
+                        onClick={() => {
+                          if (stage === 'groups_channels') {
+                            setPreviewChannel(ch);
+                            setStage('channels_epg');
+                          } else if (isPlaying) {
+                            setStage('none');
+                          } else {
+                            onSelectChannel(ch);
+                          }
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded-xl transition cursor-pointer ${
+                          isPreview && stage === 'channels_epg'
+                            ? 'pill-active'
+                            : isPlaying
+                            ? 'bg-white/15'
+                            : 'hover:bg-white/10'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-9 h-9 rounded-lg bg-white/15 shrink-0 flex items-center justify-center overflow-hidden">
+                            {ch.logoUrl ? (
+                              <img src={ch.logoUrl} alt="" className="w-8 h-8 object-contain" loading="lazy" />
+                            ) : (
+                              <Tv className="w-4 h-4 opacity-75" />
+                            )}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="text-xs font-semibold truncate flex items-center gap-1">
+                              <span className="opacity-70">{ch.number}</span>
+                              <span className="truncate">{ch.name}</span>
+                              {favorites.has(ch.id) && (
+                                <Star className="w-3 h-3 fill-yellow-400 text-yellow-400 shrink-0" />
+                              )}
+                            </div>
+                            <div className="text-[11px] opacity-70 truncate">{ch.show || 'Keine Information'}</div>
+                            {ch.progress != null && (
+                              <div
+                                className={`w-full h-0.5 rounded-full mt-1.5 overflow-hidden ${
+                                  isPreview && stage === 'channels_epg' ? 'bg-black/20' : 'bg-white/20'
+                                }`}
+                              >
+                                <div
+                                  className={`h-full ${isPreview && stage === 'channels_epg' ? 'bg-black/75' : 'bg-white'}`}
+                                  style={{ width: `${Math.round(ch.progress * 100)}%` }}
+                                />
+                              </div>
+                            )}
+                          </div>
+                          {isPlaying && <Play className="w-3.5 h-3.5 fill-current shrink-0 accent-text" />}
+                        </div>
+                      </button>
+                    );
+                  })}
+                  {visibleCount < channels.length && (
+                    <button
+                      onClick={() => setVisibleCount((v) => Math.min(channels.length, v + CHANNEL_BATCH))}
+                      className="w-full py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-white/80 cursor-pointer"
+                    >
+                      Mehr laden ({visibleCount} / {channels.length})
+                    </button>
+                  )}
+                </>
+              )}
             </div>
           </div>
 
@@ -406,9 +467,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           onMouseEnter={() => setSelectedProg(p)}
                           onClick={() => shownCh && onSelectChannel(shownCh)}
                           className={`w-full text-left px-2.5 py-1.5 rounded-lg text-sm flex items-center gap-3 transition cursor-pointer ${
-                            isSel
-                              ? 'bg-white/15 font-semibold'
-                              : 'hover:bg-white/10'
+                            isSel ? 'bg-white/15 font-semibold' : 'hover:bg-white/10'
                           } ${isLive ? 'accent-text font-semibold' : 'text-white/85'}`}
                         >
                           <span className="text-xs tabular-nums opacity-85 shrink-0">{fmtTime(p.startMs)}</span>
@@ -470,7 +529,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       {/* Apple TV Compact Overlay Variant */}
       {showList && overlayDesign === 'apple_compact' && (
-        <div className="relative z-10 m-5 safe-pad glass-strong rounded-[28px] w-[min(460px,92vw)] h-[calc(100vh-40px)] flex overflow-hidden">
+        <div className="relative z-10 m-5 mt-10 safe-pad glass-strong rounded-[28px] w-[min(460px,92vw)] h-[calc(100vh-64px)] flex overflow-hidden">
           <div className="w-[74px] bg-white/10 p-2 flex flex-col gap-2 items-center overflow-y-auto">
             {groups.map((grp) => (
               <button
@@ -501,35 +560,49 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
-              {channels.map((ch) => {
-                const isActive = ch.id === activeChannel?.id;
-                return (
-                  <button
-                    key={ch.id}
-                    onClick={() => {
-                      onSelectChannel(ch);
-                      setStage('none');
-                    }}
-                    className={`w-full text-left px-3 py-2.5 rounded-2xl transition cursor-pointer ${
-                      isActive ? 'pill-active' : 'hover:bg-white/10'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <span className="text-xs opacity-60 w-6">{ch.number}</span>
-                      <div className="flex-1 min-w-0">
-                        <div className="text-sm font-semibold truncate flex items-center gap-1.5">
-                          <span className="truncate">{ch.name}</span>
-                          {favorites.has(ch.id) && (
-                            <Star className="w-3 h-3 fill-yellow-400 text-yellow-400 shrink-0" />
-                          )}
+            <div className="flex-1 overflow-y-auto space-y-1.5 pr-1" onScroll={handleListScroll}>
+              {visibleChannels.length === 0 ? (
+                <p className="text-center text-xs text-white/55 py-10">Keine Sender in dieser Gruppe.</p>
+              ) : (
+                <>
+                  {visibleChannels.map((ch) => {
+                    const isActive = ch.id === activeChannel?.id;
+                    return (
+                      <button
+                        key={ch.id}
+                        onClick={() => {
+                          onSelectChannel(ch);
+                          setStage('none');
+                        }}
+                        className={`w-full text-left px-3 py-2.5 rounded-2xl transition cursor-pointer ${
+                          isActive ? 'pill-active' : 'hover:bg-white/10'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <span className="text-xs opacity-60 w-6">{ch.number}</span>
+                          <div className="flex-1 min-w-0">
+                            <div className="text-sm font-semibold truncate flex items-center gap-1.5">
+                              <span className="truncate">{ch.name}</span>
+                              {favorites.has(ch.id) && (
+                                <Star className="w-3 h-3 fill-yellow-400 text-yellow-400 shrink-0" />
+                              )}
+                            </div>
+                            <div className="text-[11px] opacity-70 truncate">{ch.show || ch.group}</div>
+                          </div>
                         </div>
-                        <div className="text-[11px] opacity-70 truncate">{ch.show || ch.group}</div>
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
+                      </button>
+                    );
+                  })}
+                  {visibleCount < channels.length && (
+                    <button
+                      onClick={() => setVisibleCount((v) => Math.min(channels.length, v + CHANNEL_BATCH))}
+                      className="w-full py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-white/80 cursor-pointer"
+                    >
+                      Mehr laden ({visibleCount} / {channels.length})
+                    </button>
+                  )}
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -537,7 +610,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       {/* Reminder popup */}
       {showReminder && (
-        <div className="absolute top-6 right-6 z-20 glass-strong rounded-2xl p-4 w-72 space-y-2.5">
+        <div className="absolute top-10 right-6 z-20 glass-strong rounded-2xl p-4 w-72 space-y-2.5">
           <div className="flex items-center justify-between text-xs">
             <span className="flex items-center gap-1.5 text-white/80 font-medium">
               <Bell className="w-3.5 h-3.5" /> Erinnerung
@@ -626,3 +699,4 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     </div>
   );
 };
+

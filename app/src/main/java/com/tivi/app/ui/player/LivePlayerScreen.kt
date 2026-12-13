@@ -72,16 +72,24 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import android.os.Build
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.tivi.app.data.model.Channel
 import com.tivi.app.data.model.DefaultRemoteMappings
@@ -140,15 +148,18 @@ fun LivePlayerScreen(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var overlayStage by remember { mutableStateOf(OverlayStage.NONE) }
     var showInfoBar by remember { mutableStateOf(true) }
     var showQuickMenu by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
+    var playerError by remember { mutableStateOf<String?>(null) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var isVodSeekable by remember { mutableStateOf(false) }
     var digitBuffer by remember { mutableStateOf("") }
     var statusBanner by remember { mutableStateOf<String?>(null) }
+    var wasPlayingBeforeStop by remember { mutableStateOf(true) }
 
     // Long-press OK tracking for Android TV & Fire TV remotes
     var okDownTime by remember { mutableLongStateOf(0L) }
@@ -157,17 +168,33 @@ fun LivePlayerScreen(
     val rootFocus = remember { FocusRequester() }
     val quickMenuFocus = remember { FocusRequester() }
     val reminderFocus = remember { FocusRequester() }
+    val errorRetryFocus = remember { FocusRequester() }
 
     val exoPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
-            playWhenReady = true
-        }
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
+            .setUserAgent("TiVi/1.2 (Android TV)")
+        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .build()
+            .apply {
+                playWhenReady = true
+            }
     }
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (playing) playerError = null
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isPlaying = false
+                playerError = error.localizedMessage?.take(120) ?: "Stream konnte nicht geladen werden (${error.errorCodeName})"
             }
         }
         exoPlayer.addListener(listener)
@@ -175,6 +202,30 @@ fun LivePlayerScreen(
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
+    }
+
+    // Pause stream if app moves to background (unless in Picture-in-Picture mode)
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            val activity = context as? Activity
+            val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && (activity?.isInPictureInPictureMode == true)
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    if (!inPip) {
+                        wasPlayingBeforeStop = exoPlayer.isPlaying
+                        exoPlayer.pause()
+                    }
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (wasPlayingBeforeStop && playerError == null) {
+                        exoPlayer.play()
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // Keep screen awake during playback on Android TV / Fire TV
@@ -185,6 +236,7 @@ fun LivePlayerScreen(
     }
 
     LaunchedEffect(streamUrl) {
+        playerError = null
         exoPlayer.setMediaItem(MediaItem.fromUri(streamUrl))
         exoPlayer.prepare()
         exoPlayer.play()
@@ -226,12 +278,13 @@ fun LivePlayerScreen(
     }
 
     val showChannelList = overlayStage != OverlayStage.NONE
-    val hasInteractiveOverlay = showChannelList || showQuickMenu || activeReminder != null
+    val hasInteractiveOverlay = showChannelList || showQuickMenu || activeReminder != null || playerError != null
 
-    LaunchedEffect(overlayStage, showQuickMenu, activeReminder) {
+    LaunchedEffect(overlayStage, showQuickMenu, activeReminder, playerError) {
         delay(60)
         when {
             showQuickMenu -> runCatching { quickMenuFocus.requestFocus() }
+            playerError != null && !showChannelList -> runCatching { errorRetryFocus.requestFocus() }
             activeReminder != null && !showChannelList -> runCatching { reminderFocus.requestFocus() }
             !hasInteractiveOverlay -> runCatching { rootFocus.requestFocus() }
         }
@@ -384,9 +437,9 @@ fun LivePlayerScreen(
                             exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
                             showInfoBar = true
                         } else {
-                            // 1x D-Pad LEFT opens IMG_5037 (Channels + EPG overlay); 2nd LEFT inside overlay opens IMG_5038 (Groups)
+                            // 1x D-Pad LEFT opens IMG_5037 (Channels + EPG overlay); respects custom remote remapping
                             val leftAction = effectiveMap[RemoteButton.LEFT] ?: RemoteAction.OPEN_CHANNEL_LIST
-                            if (leftAction == RemoteAction.OPEN_CHANNEL_LIST || leftAction == RemoteAction.PREVIOUS_CHANNEL) {
+                            if (leftAction == RemoteAction.OPEN_CHANNEL_LIST) {
                                 overlayStage = OverlayStage.CHANNELS_EPG
                                 showQuickMenu = false
                             } else {
@@ -475,6 +528,64 @@ fun LivePlayerScreen(
             },
             modifier = Modifier.fillMaxSize()
         )
+
+        // Stream playback error banner with TV remote recovery actions
+        if (playerError != null && !showChannelList && !showQuickMenu) {
+            GlassPanel(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .width(440.dp),
+                cornerRadius = 24.dp,
+                backgroundColor = TiViColors.GlassOverlay,
+                borderColor = TiViColors.GlassBorderStrong
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "Wiedergabefehler",
+                        color = TiViColors.TextPrimary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = playerError.orEmpty(),
+                        color = TiViColors.TextSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvActionButton(
+                            text = "Erneut versuchen",
+                            icon = Icons.Rounded.Refresh,
+                            primary = true,
+                            modifier = Modifier.focusRequester(errorRetryFocus),
+                            onClick = {
+                                playerError = null
+                                exoPlayer.setMediaItem(MediaItem.fromUri(streamUrl))
+                                exoPlayer.prepare()
+                                exoPlayer.play()
+                            }
+                        )
+                        TvActionButton(
+                            text = "Nächster",
+                            onClick = {
+                                playerError = null
+                                onZapChannel(1)
+                            }
+                        )
+                        TvActionButton(
+                            text = "Zurück",
+                            onClick = onClose
+                        )
+                    }
+                }
+            }
+        }
 
         // Overlay Designs: TiviMate Split (IMG_5037 on 1x LEFT & IMG_5038 on 2x LEFT) or Apple TV Compact
         if (overlayDesign == PlayerOverlayDesign.TIVIMATE_SPLIT) {
@@ -907,19 +1018,19 @@ private fun TiviMatePlayerOverlay(
 
     LaunchedEffect(stage, selectedGroup) {
         if (stage == OverlayStage.CHANNELS_EPG) {
-            val idx = channels.indexOfFirst { it.id == (previewChannel?.id ?: activeChannel?.id) }.coerceAtLeast(0)
             if (channels.isNotEmpty()) {
+                val idx = channels.indexOfFirst { it.id == (previewChannel?.id ?: activeChannel?.id) }.coerceAtLeast(0)
                 channelListState.scrollToItem(idx)
-                delay(70)
-                runCatching { channelFocusRequester.requestFocus() }
             }
+            delay(80)
+            runCatching { channelFocusRequester.requestFocus() }
         } else if (stage == OverlayStage.GROUPS_CHANNELS) {
             val gIdx = groups.indexOfFirst { it == selectedGroup }.coerceAtLeast(0)
             if (groups.isNotEmpty()) {
                 groupListState.scrollToItem(gIdx)
-                delay(70)
-                runCatching { groupFocusRequester.requestFocus() }
             }
+            delay(80)
+            runCatching { groupFocusRequester.requestFocus() }
         }
     }
 
@@ -1070,8 +1181,29 @@ private fun TiviMatePlayerOverlay(
                 Spacer(Modifier.height(4.dp))
 
                 if (channels.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("Keine Kanäle", color = TiViColors.TextMuted, fontSize = 14.sp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("Keine Kanäle in „$selectedGroup“", color = TiViColors.TextMuted, fontSize = 14.sp)
+                        Spacer(Modifier.height(12.dp))
+                        TvActionButton(
+                            text = "Gruppen öffnen",
+                            icon = Icons.Rounded.Apps,
+                            modifier = Modifier
+                                .then(if (stage == OverlayStage.CHANNELS_EPG) Modifier.focusRequester(channelFocusRequester) else Modifier)
+                                .onPreviewKeyEvent { ev ->
+                                    val n = ev.nativeKeyEvent
+                                    if (n.action == KeyEvent.ACTION_DOWN && n.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                                        onStageChange(OverlayStage.GROUPS_CHANNELS)
+                                        true
+                                    } else false
+                                },
+                            onClick = { onStageChange(OverlayStage.GROUPS_CHANNELS) }
+                        )
                     }
                 } else {
                     val focusTargetIdx = channels.indexOfFirst { it.id == (previewChannel?.id ?: activeChannel?.id) }

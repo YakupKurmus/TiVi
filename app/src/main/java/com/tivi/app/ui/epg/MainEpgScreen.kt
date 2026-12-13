@@ -172,6 +172,15 @@ private fun TiviMateGuideScreen(
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var focusedProgram by remember { mutableStateOf<EpgProgram?>(null) }
 
+    // Step back cleanly: Expanded Menu -> Groups -> EPG-only before exiting app
+    androidx.activity.compose.BackHandler(enabled = activeMode != initialDesign) {
+        activeMode = when (activeMode) {
+            EpgDesignMode.EPG_GROUPS_SETTINGS -> EpgDesignMode.EPG_GROUPS
+            EpgDesignMode.EPG_GROUPS -> initialDesign
+            else -> initialDesign
+        }
+    }
+
     LaunchedEffect(Unit) {
         while (true) {
             delay(30_000L)
@@ -195,16 +204,27 @@ private fun TiviMateGuideScreen(
     val channelListState = rememberLazyListState()
     val groupListState = rememberLazyListState()
 
+    val activeChannelIndex = remember(channels, activeChannel?.id) {
+        channels.indexOfFirst { it.id == activeChannel?.id }.coerceAtLeast(0)
+    }
+
     LaunchedEffect(activeMode) {
-        delay(60)
         when (activeMode) {
-            EpgDesignMode.PLAYLIST_EPG -> runCatching { epgFirstFocus.requestFocus() }
+            EpgDesignMode.PLAYLIST_EPG -> {
+                if (channels.isNotEmpty()) channelListState.scrollToItem(activeChannelIndex)
+                delay(80)
+                runCatching { epgFirstFocus.requestFocus() }
+            }
             EpgDesignMode.EPG_GROUPS -> {
                 val gIdx = groups.indexOfFirst { it == selectedGroup }.coerceAtLeast(0)
                 if (groups.isNotEmpty()) groupListState.scrollToItem(gIdx)
+                delay(80)
                 runCatching { groupFocus.requestFocus() }
             }
-            EpgDesignMode.EPG_GROUPS_SETTINGS -> runCatching { menuTvFocus.requestFocus() }
+            EpgDesignMode.EPG_GROUPS_SETTINGS -> {
+                delay(80)
+                runCatching { menuTvFocus.requestFocus() }
+            }
             EpgDesignMode.APPLE_GLASS -> Unit
         }
     }
@@ -225,19 +245,42 @@ private fun TiviMateGuideScreen(
 
     // Optional real live preview ExoPlayer inside the top-left preview box
     val context = LocalContext.current
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     val previewPlayer = remember(livePreviewEnabled) {
         if (livePreviewEnabled) {
-            ExoPlayer.Builder(context).build().apply {
-                playWhenReady = true
-            }
+            val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(12_000)
+                .setReadTimeoutMs(15_000)
+                .setUserAgent("TiVi/1.2 (Android TV)")
+            val dsFactory = androidx.media3.datasource.DefaultDataSource.Factory(context, httpFactory)
+            ExoPlayer.Builder(context)
+                .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dsFactory))
+                .build()
+                .apply { playWhenReady = true }
         } else null
     }
     DisposableEffect(previewPlayer) {
         onDispose { previewPlayer?.release() }
     }
+    // Pause preview stream when app goes to background
+    DisposableEffect(lifecycleOwner, previewPlayer) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (previewPlayer == null) return@LifecycleEventObserver
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> previewPlayer.pause()
+                androidx.lifecycle.Lifecycle.Event.ON_START -> previewPlayer.play()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // Debounce 450ms while scrolling rapidly with TV remote to avoid spamming IPTV connections
     LaunchedEffect(previewPlayer, activeChannel?.streamUrl) {
         val url = activeChannel?.streamUrl
         if (previewPlayer != null && !url.isNullOrBlank()) {
+            delay(450L)
             previewPlayer.setMediaItem(MediaItem.fromUri(url))
             previewPlayer.prepare()
             previewPlayer.play()
@@ -647,11 +690,25 @@ private fun TiviMateGuideScreen(
                         .fillMaxWidth()
                 ) {
                     if (channels.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
                             Text(
                                 text = "Keine Kanäle in „$selectedGroup“",
                                 color = TiViColors.TextMuted,
                                 fontSize = 15.sp
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            TvActionButton(
+                                text = "Gruppen öffnen",
+                                icon = Icons.Rounded.Apps,
+                                modifier = Modifier.focusRequester(epgFirstFocus),
+                                onClick = {
+                                    if (!showGroups) activeMode = EpgDesignMode.EPG_GROUPS
+                                    else runCatching { groupFocus.requestFocus() }
+                                }
                             )
                         }
                     } else {
@@ -670,7 +727,7 @@ private fun TiviMateGuideScreen(
                                     programs = chPrograms,
                                     nowMillis = nowMillis,
                                     channelColWidth = channelColWidth,
-                                    firstFocusModifier = if (idx == 0) Modifier.focusRequester(epgFirstFocus) else Modifier,
+                                    firstFocusModifier = if (idx == activeChannelIndex) Modifier.focusRequester(epgFirstFocus) else Modifier,
                                     onMoveLeftToGroups = {
                                         if (!showGroups) {
                                             activeMode = EpgDesignMode.EPG_GROUPS
@@ -864,7 +921,7 @@ private fun TiviMateEpgRow(
                 }
 
                 val durationMin = ((prog.endTimeMillis - prog.startTimeMillis) / 60_000L).coerceIn(15L, 180L)
-                val blockWidth = (durationMin * 5.6f).dp.coerceIn(120.dp, 360.dp)
+                val blockWidth = (durationMin * 5.833f).dp.coerceIn(120.dp, 380.dp)
                 val isLive = prog.isLiveAt(nowMillis)
 
                 val bg by animateColorAsState(

@@ -17,6 +17,8 @@ object XmltvParser {
     private val dateFormats = listOf(
         SimpleDateFormat("yyyyMMddHHmmss Z", Locale.US),
         SimpleDateFormat("yyyyMMddHHmmssZ", Locale.US),
+        SimpleDateFormat("yyyyMMddHHmmss XXX", Locale.US),
+        SimpleDateFormat("yyyyMMddHHmmssXXX", Locale.US),
         SimpleDateFormat("yyyyMMddHHmmss", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }
@@ -87,9 +89,9 @@ object XmltvParser {
                             val text = parser.text.orEmpty().trim()
                             if (text.isNotEmpty()) {
                                 when (currentTag) {
-                                    "title" -> if (title.isEmpty()) title = text
-                                    "desc" -> if (desc.isEmpty()) desc = text
-                                    "category" -> if (category.isEmpty()) category = text
+                                    "title" -> if (title.isEmpty()) title = decodeEntities(text)
+                                    "desc" -> if (desc.isEmpty()) desc = decodeEntities(text)
+                                    "category" -> if (category.isEmpty()) category = decodeEntities(text)
                                 }
                             }
                         }
@@ -122,6 +124,18 @@ object XmltvParser {
             // Return whatever valid programmes were parsed so far
         }
         return result
+    }
+
+    private fun decodeEntities(raw: String): String {
+        if (!raw.contains('&') && !raw.contains("gt;") && !raw.contains("lt;")) return raw
+        return raw
+            .replace("&amp;", "&")
+            .replace("&gt;", ">")
+            .replace("&lt;", "<")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&#39;", "'")
+            .replace("&nbsp;", " ")
     }
 
     private fun parseXmltvDate(raw: String?): Long {

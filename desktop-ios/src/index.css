@@ -156,3 +156,22 @@ html, body, #root {
 input { font-size:16px; }
 .no-scrollbar { scrollbar-width:none; }
 .no-scrollbar::-webkit-scrollbar { display:none; }
+
+.app-drag { -webkit-app-region: drag; }
+.app-no-drag { -webkit-app-region: no-drag; }
+.mac-titlebar { display: none; }
+.is-mac-electron .mac-titlebar {
+  display: flex;
+  height: 36px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  -webkit-app-region: drag;
+  user-select: none;
+  background: rgba(0, 0, 0, 0.22);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.is-mac-electron .mac-overlay-pad {
+  padding-top: 40px !important;
+}
+

@@ -31,10 +31,20 @@ class XtreamClient(
         .followSslRedirects(true)
         .build()
 ) {
+    private fun normalizeUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) throw IllegalArgumentException("Bitte eine gültige URL eingeben.")
+        return if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) trimmed
+        else "http://$trimmed"
+    }
+
+    private fun encodePath(segment: String): String =
+        URLEncoder.encode(segment.trim(), "UTF-8").replace("+", "%20")
+
     private fun buildRequest(url: String): Request =
         Request.Builder()
-            .url(url)
-            .header("User-Agent", "TiVi/1.1 (Android TV)")
+            .url(normalizeUrl(url))
+            .header("User-Agent", "TiVi/1.2 (Android TV)")
             .header("Accept", "*/*")
             .build()
 
@@ -64,9 +74,7 @@ class XtreamClient(
         fetchStream(url) { XmltvParser.parseStream(it, allowedChannelKeys) }
 
     private fun baseUrl(config: PlaylistConfig): String =
-        config.xtreamHost.trim().trimEnd('/').let {
-            if (it.startsWith("http://", true) || it.startsWith("https://", true)) it else "http://$it"
-        }
+        normalizeUrl(config.xtreamHost).trimEnd('/')
 
     private fun apiUrl(config: PlaylistConfig, action: String, extra: String = ""): String {
         val user = URLEncoder.encode(config.xtreamUsername.trim(), "UTF-8")
@@ -85,8 +93,8 @@ class XtreamClient(
      */
     suspend fun loadLiveChannels(config: PlaylistConfig): List<Channel> = withContext(Dispatchers.IO) {
         val base = baseUrl(config)
-        val user = config.xtreamUsername.trim()
-        val pass = config.xtreamPassword.trim()
+        val userEnc = encodePath(config.xtreamUsername)
+        val passEnc = encodePath(config.xtreamPassword)
         val ext = config.xtreamFormat.trim().lowercase().ifBlank { "m3u8" }
         val categoriesMap = runCatching {
             fetchStream(apiUrl(config, "get_live_categories")) { parseCategoryMapStream(it) }
@@ -96,6 +104,9 @@ class XtreamClient(
         fetchStream(apiUrl(config, "get_live_streams")) { input ->
             JsonReader(InputStreamReader(input, Charsets.UTF_8)).use { reader ->
                 reader.isLenient = true
+                if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+                    throw IllegalStateException("Anmeldung beim Xtream-Server fehlgeschlagen (Benutzername/Passwort prüfen).")
+                }
                 if (reader.peek() != JsonToken.BEGIN_ARRAY) return@use
                 reader.beginArray()
                 var idx = 0
@@ -139,7 +150,7 @@ class XtreamClient(
                             number = num,
                             name = finalName,
                             group = group,
-                            streamUrl = "$base/live/$user/$pass/$streamId.$ext",
+                            streamUrl = "$base/live/$userEnc/$passEnc/$streamId.$ext",
                             logoUrl = icon,
                             tvgId = epgId.ifBlank { finalName },
                             badge = badge
@@ -157,8 +168,8 @@ class XtreamClient(
      */
     suspend fun loadVodMovies(config: PlaylistConfig): List<VodItem> = withContext(Dispatchers.IO) {
         val base = baseUrl(config)
-        val user = config.xtreamUsername.trim()
-        val pass = config.xtreamPassword.trim()
+        val userEnc = encodePath(config.xtreamUsername)
+        val passEnc = encodePath(config.xtreamPassword)
         val categoriesMap = runCatching {
             fetchStream(apiUrl(config, "get_vod_categories")) { parseCategoryMapStream(it) }
         }.getOrDefault(emptyMap())
@@ -214,7 +225,7 @@ class XtreamClient(
                             synopsis = plot,
                             posterUrl = icon,
                             backdropUrl = icon,
-                            streamUrl = "$base/movie/$user/$pass/$id.$ext"
+                            streamUrl = "$base/movie/$userEnc/$passEnc/$id.$ext"
                         )
                     )
                 }
@@ -294,8 +305,8 @@ class XtreamClient(
     suspend fun loadSeriesEpisodes(config: PlaylistConfig, seriesNumericId: String): List<Episode> =
         withContext(Dispatchers.IO) {
             val base = baseUrl(config)
-            val user = config.xtreamUsername.trim()
-            val pass = config.xtreamPassword.trim()
+            val userEnc = encodePath(config.xtreamUsername)
+            val passEnc = encodePath(config.xtreamPassword)
             val root = JSONObject(fetchText(apiUrl(config, "get_series_info", "&series_id=$seriesNumericId")))
             val episodesObj = root.optJSONObject("episodes") ?: return@withContext emptyList()
             val list = mutableListOf<Episode>()
@@ -315,7 +326,7 @@ class XtreamClient(
                             number = ep.optInt("episode_num", j + 1),
                             title = ep.optString("title", "Folge ${j + 1}"),
                             durationLabel = ep.optJSONObject("info")?.optString("duration").orEmpty().ifBlank { "—" },
-                            streamUrl = "$base/series/$user/$pass/$epId.$ext"
+                            streamUrl = "$base/series/$userEnc/$passEnc/$epId.$ext"
                         )
                     )
                 }

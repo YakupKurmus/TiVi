@@ -7,6 +7,44 @@ export interface M3uParseResult {
 
 const ATTR_RE = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))/g;
 
+export function decodeHtmlEntities(input: string): string {
+  if (!input || !input.includes('&')) return input;
+  const decodeOnce = (str: string) =>
+    str
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&apos;/gi, "'")
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+        const cp = parseInt(hex, 16);
+        return Number.isFinite(cp) ? String.fromCodePoint(cp) : '';
+      })
+      .replace(/&#(\d+);/g, (_, dec) => {
+        const cp = parseInt(dec, 10);
+        return Number.isFinite(cp) ? String.fromCodePoint(cp) : '';
+      });
+  // Decode up to 2 passes to handle double-encoded XMLTV/M3U strings (e.g. &amp;gt;)
+  return decodeOnce(decodeOnce(input));
+}
+
+/**
+ * Fetches text from a URL and transparently decompresses GZIP (.m3u.gz / .xml.gz)
+ * when the server returns raw gzip bytes.
+ */
+export async function fetchTextMaybeGzip(url: string): Promise<string> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const buf = await res.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b && typeof DecompressionStream !== 'undefined') {
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return await new Response(stream).text();
+  }
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
 function parseAttrs(segment: string): Record<string, string> {
   const attrs: Record<string, string> = {};
   ATTR_RE.lastIndex = 0;
@@ -61,16 +99,16 @@ export function parseM3uWithMeta(raw: string): M3uParseResult {
       const comma = findDisplayNameComma(line);
       const header = comma >= 0 ? line.slice(0, comma) : line;
       const attrs = parseAttrs(header);
-      pendingTvgId = (attrs['tvg-id'] || '').trim();
+      pendingTvgId = decodeHtmlEntities((attrs['tvg-id'] || '').trim());
       pendingLogo = (attrs['tvg-logo'] || attrs['logo'] || '').trim();
-      const grp = (attrs['group-title'] || attrs['tvg-group'] || '').trim();
+      const grp = decodeHtmlEntities((attrs['group-title'] || attrs['tvg-group'] || '').trim());
       if (grp) pendingGroup = grp;
       const chNo = Number(attrs['tvg-chno'] || attrs['channel-number']);
       pendingNumber = Number.isFinite(chNo) && chNo > 0 ? chNo : null;
-      const display = comma >= 0 ? line.slice(comma + 1).trim() : '';
-      pendingName = display || (attrs['tvg-name'] || '').trim() || `Sender ${idx}`;
+      const display = decodeHtmlEntities(comma >= 0 ? line.slice(comma + 1).trim() : '');
+      pendingName = display || decodeHtmlEntities((attrs['tvg-name'] || '').trim()) || `Sender ${idx}`;
     } else if (line.toUpperCase().startsWith('#EXTGRP:')) {
-      const grp = line.slice(8).trim();
+      const grp = decodeHtmlEntities(line.slice(8).trim());
       if (grp) pendingGroup = grp;
     } else if (line.startsWith('#')) {
       // Skip comments / #EXTVLCOPT / #KODIPROP without losing pending metadata
@@ -108,7 +146,7 @@ export function parseM3u(raw: string): Channel[] {
 
 function parseXmltvDate(raw: string | null): number {
   if (!raw) return 0;
-  const m = raw.trim().match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:\s*([+-]\d{2})(\d{2}))?/);
+  const m = raw.trim().match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:\s*([+-]\d{2}):?(\d{2}))?/);
   if (!m) return 0;
   const [, y, mo, d, h, mi, s, tzH, tzM] = m;
   let ms = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s));
@@ -138,9 +176,9 @@ export function parseXmltv(xml: string, allowedKeys?: Set<string>): Record<strin
       const startMs = parseXmltvDate(el.getAttribute('start'));
       const endMs = parseXmltvDate(el.getAttribute('stop'));
       if (!startMs || endMs <= startMs || endMs < minMs || startMs > maxMs) continue;
-      const title = el.getElementsByTagName('title')[0]?.textContent?.trim() || '';
+      const title = decodeHtmlEntities(el.getElementsByTagName('title')[0]?.textContent?.trim() || '');
       if (!title) continue;
-      const description = el.getElementsByTagName('desc')[0]?.textContent?.trim() || '';
+      const description = decodeHtmlEntities(el.getElementsByTagName('desc')[0]?.textContent?.trim() || '');
       (byChannel[key] ||= []).push({
         id: `epg_${key}_${i}`,
         channelKey: ch,
@@ -192,6 +230,12 @@ export function xtreamXmltvUrl(config: PlaylistConfig): string {
   return `${host}/xmltv.php?${q}`;
 }
 
+async function fetchJsonStrict(url: string): Promise<any> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Server antwortete mit HTTP ${res.status}`);
+  return await res.json();
+}
+
 /**
  * Loads the ENTIRE Xtream playlist (ALL live channels, ALL movies, ALL series — no slice limits).
  */
@@ -202,33 +246,48 @@ export async function loadXtream(
   const host = normalizeHost(config.xtreamHost);
   const user = config.xtreamUser.trim();
   const pass = config.xtreamPass.trim();
+  const encUser = encodeURIComponent(user);
+  const encPass = encodeURIComponent(pass);
   const ext = config.xtreamFormat || 'm3u8';
-  const q = `username=${encodeURIComponent(user)}&password=${encodeURIComponent(pass)}`;
+  const q = `username=${encUser}&password=${encPass}`;
 
   onProgress?.('Lade alle Live-Sender, Filme & Serien (Xtream)…');
   const [catRes, liveRes, vodCatRes, vodRes, serCatRes, serRes] = await Promise.all([
-    fetch(`${host}/player_api.php?${q}&action=get_live_categories`).then((r) => r.json()).catch(() => []),
-    fetch(`${host}/player_api.php?${q}&action=get_live_streams`).then((r) => r.json()),
-    fetch(`${host}/player_api.php?${q}&action=get_vod_categories`).then((r) => r.json()).catch(() => []),
-    fetch(`${host}/player_api.php?${q}&action=get_vod_streams`).then((r) => r.json()).catch(() => []),
-    fetch(`${host}/player_api.php?${q}&action=get_series_categories`).then((r) => r.json()).catch(() => []),
-    fetch(`${host}/player_api.php?${q}&action=get_series`).then((r) => r.json()).catch(() => [])
+    fetchJsonStrict(`${host}/player_api.php?${q}&action=get_live_categories`).catch(() => []),
+    fetchJsonStrict(`${host}/player_api.php?${q}&action=get_live_streams`),
+    fetchJsonStrict(`${host}/player_api.php?${q}&action=get_vod_categories`).catch(() => []),
+    fetchJsonStrict(`${host}/player_api.php?${q}&action=get_vod_streams`).catch(() => []),
+    fetchJsonStrict(`${host}/player_api.php?${q}&action=get_series_categories`).catch(() => []),
+    fetchJsonStrict(`${host}/player_api.php?${q}&action=get_series`).catch(() => [])
   ]);
 
-  const liveCats = new Map<string, string>((Array.isArray(catRes) ? catRes : []).map((c: any) => [String(c.category_id), String(c.category_name)]));
-  const vodCats = new Map<string, string>((Array.isArray(vodCatRes) ? vodCatRes : []).map((c: any) => [String(c.category_id), String(c.category_name)]));
-  const serCats = new Map<string, string>((Array.isArray(serCatRes) ? serCatRes : []).map((c: any) => [String(c.category_id), String(c.category_name)]));
+  if (!Array.isArray(liveRes) && liveRes && typeof liveRes === 'object') {
+    const auth = (liveRes as any)?.user_info?.auth;
+    if (auth === 0 || auth === '0' || (liveRes as any)?.user_info?.status === 'Expired') {
+      throw new Error('Xtream-Login fehlgeschlagen (Benutzername, Passwort oder Abo ungültig)');
+    }
+  }
+
+  const liveCats = new Map<string, string>(
+    (Array.isArray(catRes) ? catRes : []).map((c: any) => [String(c.category_id), decodeHtmlEntities(String(c.category_name || ''))])
+  );
+  const vodCats = new Map<string, string>(
+    (Array.isArray(vodCatRes) ? vodCatRes : []).map((c: any) => [String(c.category_id), decodeHtmlEntities(String(c.category_name || ''))])
+  );
+  const serCats = new Map<string, string>(
+    (Array.isArray(serCatRes) ? serCatRes : []).map((c: any) => [String(c.category_id), decodeHtmlEntities(String(c.category_name || ''))])
+  );
 
   const liveArr = Array.isArray(liveRes) ? liveRes : [];
   const channels: Channel[] = liveArr.map((s: any, i: number) => {
-    const name = String(s.name || `Sender ${i + 1}`);
+    const name = decodeHtmlEntities(String(s.name || `Sender ${i + 1}`));
     const badge = /4k|uhd/i.test(name) ? '4K' : /fhd/i.test(name) ? 'FHD' : /hd/i.test(name) ? 'HD' : 'SD';
     return {
       id: `xt_${s.stream_id}_${i + 1}`,
       number: Number(s.num || i + 1),
       name,
       group: liveCats.get(String(s.category_id)) || 'Live TV',
-      streamUrl: `${host}/live/${user}/${pass}/${s.stream_id}.${ext}`,
+      streamUrl: `${host}/live/${encUser}/${encPass}/${s.stream_id}.${ext}`,
       logoUrl: s.stream_icon || '',
       tvgId: s.epg_channel_id || name,
       badge,
@@ -239,30 +298,30 @@ export async function loadXtream(
   const vodArr = Array.isArray(vodRes) ? vodRes : [];
   const movies: VodItem[] = vodArr.map((m: any, i: number) => ({
     id: `vod_${m.stream_id}_${i + 1}`,
-    title: String(m.name || 'Film'),
+    title: decodeHtmlEntities(String(m.name || 'Film')),
     type: 'movie' as const,
     genre: vodCats.get(String(m.category_id)) || 'Filme',
     year: String(m.year || '—'),
     rating: String(m.rating || '—').slice(0, 3),
     quality: /4k|uhd/i.test(String(m.name || '')) ? '4K' : 'HD',
     durationOrSeasons: 'Film',
-    synopsis: String(m.plot || ''),
+    synopsis: decodeHtmlEntities(String(m.plot || '')),
     posterUrl: m.stream_icon || '',
-    streamUrl: `${host}/movie/${user}/${pass}/${m.stream_id}.${m.container_extension || 'mp4'}`,
+    streamUrl: `${host}/movie/${encUser}/${encPass}/${m.stream_id}.${m.container_extension || 'mp4'}`,
     gradient: 'from-slate-700/60 to-zinc-950'
   }));
 
   const serArr = Array.isArray(serRes) ? serRes : [];
   const series: VodItem[] = serArr.map((s: any, i: number) => ({
     id: `ser_${s.series_id ?? i + 1}`,
-    title: String(s.name || 'Serie'),
+    title: decodeHtmlEntities(String(s.name || 'Serie')),
     type: 'series' as const,
     genre: serCats.get(String(s.category_id)) || 'Serien',
     year: String(s.releaseDate || '').slice(0, 4) || '—',
     rating: String(s.rating || '—').slice(0, 3),
     quality: 'HD',
     durationOrSeasons: 'Serie',
-    synopsis: String(s.plot || ''),
+    synopsis: decodeHtmlEntities(String(s.plot || '')),
     posterUrl: s.cover || '',
     gradient: 'from-indigo-900/50 to-zinc-950',
     episodes: []
@@ -280,8 +339,11 @@ export async function loadXtreamSeriesEpisodes(config: PlaylistConfig, seriesId:
   const host = normalizeHost(config.xtreamHost);
   const user = config.xtreamUser.trim();
   const pass = config.xtreamPass.trim();
-  const q = `username=${encodeURIComponent(user)}&password=${encodeURIComponent(pass)}`;
+  const encUser = encodeURIComponent(user);
+  const encPass = encodeURIComponent(pass);
+  const q = `username=${encUser}&password=${encPass}`;
   const res = await fetch(`${host}/player_api.php?${q}&action=get_series_info&series_id=${encodeURIComponent(seriesId)}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const root = await res.json();
   const epsObj = root?.episodes || {};
   const list: Episode[] = [];
@@ -295,12 +357,13 @@ export async function loadXtreamSeriesEpisodes(config: PlaylistConfig, seriesId:
         id: epId,
         season,
         number: Number(ep.episode_num || idx + 1),
-        title: String(ep.title || `Folge ${idx + 1}`),
+        title: decodeHtmlEntities(String(ep.title || `Folge ${idx + 1}`)),
         duration: String(ep?.info?.duration || '—'),
-        streamUrl: `${host}/series/${user}/${pass}/${epId}.${ext}`,
+        streamUrl: `${host}/series/${encUser}/${encPass}/${epId}.${ext}`,
         progress: 0
       });
     });
   }
   return list.sort((a, b) => a.season - b.season || a.number - b.number);
 }
+

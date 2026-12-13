@@ -89,6 +89,7 @@ fun VodCatalogScreen(
     selectedGenre: String,
     onSelectGenre: (String) -> Unit,
     onOpenDetail: (VodItem) -> Unit,
+    onToggleWatchlist: (VodItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val typeItems = remember(allItems, vodType) { allItems.filter { it.type == vodType } }
@@ -208,7 +209,7 @@ fun VodCatalogScreen(
                         onPrev = { heroIndex = (safeIdx - 1 + heroItems.size) % heroItems.size },
                         onNext = { heroIndex = (safeIdx + 1) % heroItems.size },
                         onPrimaryClick = { onOpenDetail(hero) },
-                        onPlusClick = { onOpenDetail(hero) }
+                        onPlusClick = { onToggleWatchlist(hero) }
                     )
                 }
             }
@@ -742,6 +743,7 @@ fun VodPosterCard(
 @Composable
 fun VodDetailScreen(
     item: VodItem,
+    isLoadingEpisodes: Boolean = false,
     onBack: () -> Unit,
     onPlay: (Episode?) -> Unit,
     onToggleWatchlist: () -> Unit,
@@ -750,6 +752,16 @@ fun VodDetailScreen(
     val playFocus = remember { FocusRequester() }
     LaunchedEffect(item.id) {
         runCatching { playFocus.requestFocus() }
+    }
+
+    val seasons = remember(item.episodes) {
+        item.episodes.map { it.season }.distinct().sorted()
+    }
+    var selectedSeason by remember(item.id, seasons) {
+        mutableIntStateOf(seasons.firstOrNull() ?: 1)
+    }
+    val seasonEpisodes = remember(item.episodes, selectedSeason) {
+        if (seasons.size <= 1) item.episodes else item.episodes.filter { it.season == selectedSeason }
     }
 
     Box(
@@ -823,10 +835,11 @@ fun VodDetailScreen(
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     val firstUnfinished = item.episodes.firstOrNull { it.progress in 0.01f..0.99f }
+                        ?: seasonEpisodes.firstOrNull()
                         ?: item.episodes.firstOrNull()
                     val playLabel = when {
                         item.type == VodType.SERIES && firstUnfinished != null ->
-                            "Folge ${firstUnfinished.number} starten"
+                            "S${firstUnfinished.season} E${firstUnfinished.number} starten"
                         else -> "Wiedergeben"
                     }
                     TvActionButton(
@@ -844,21 +857,52 @@ fun VodDetailScreen(
                 }
             }
 
-            if (item.type == VodType.SERIES && item.episodes.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Staffel ${item.episodes.first().season}",
-                        color = TiViColors.TextPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        contentPadding = PaddingValues(vertical = 4.dp)
-                    ) {
-                        items(item.episodes, key = { it.id }) { ep ->
-                            EpisodeGlassCard(episode = ep, onClick = { onPlay(ep) })
+            if (item.type == VodType.SERIES) {
+                when {
+                    isLoadingEpisodes -> {
+                        Text(
+                            text = "Lade Staffeln & Episoden…",
+                            color = TiViColors.TextSecondary,
+                            fontSize = 14.sp
+                        )
+                    }
+                    seasonEpisodes.isNotEmpty() -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (seasons.size > 1) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(seasons) { s ->
+                                        TvGlassPillItem(
+                                            text = "Staffel $s",
+                                            selected = s == selectedSeason,
+                                            onClick = { selectedSeason = s },
+                                            shape = CircleShape
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "Staffel ${seasons.firstOrNull() ?: 1}",
+                                    color = TiViColors.TextPrimary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                contentPadding = PaddingValues(vertical = 4.dp)
+                            ) {
+                                items(seasonEpisodes, key = { it.id }) { ep ->
+                                    EpisodeGlassCard(episode = ep, onClick = { onPlay(ep) })
+                                }
+                            }
                         }
+                    }
+                    else -> {
+                        Text(
+                            text = "Keine Episoden verfügbar.",
+                            color = TiViColors.TextMuted,
+                            fontSize = 13.sp
+                        )
                     }
                 }
             } else {
@@ -901,7 +945,7 @@ private fun EpisodeGlassCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                GlassBadge(text = "E${episode.number}", onLightSurface = focused)
+                GlassBadge(text = "S${episode.season} E${episode.number}", onLightSurface = focused)
                 Text(episode.durationLabel, color = sub, fontSize = 11.sp)
             }
             Text(

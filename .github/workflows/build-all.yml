@@ -195,20 +195,20 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
           cat > release-notes.md <<EOF
-          ## TiVi ${TAG} — Komplette Playlists, Synchronisieren & neue Designs
+          ## TiVi ${TAG} — Stabilitäts-, Bugfix- & Layout-Update (Alle Plattformen)
 
-          ### Neu in ${TAG}
-          - **Komplettes Laden von Playlists (Bugfix)**: Alle künstlichen Kanal-, Film-, Serien- und EPG-Limits wurden entfernt. Beim Anlegen, Bearbeiten sowie beim **Synchronisieren / Aktualisieren** werden die gesamte M3U-/Xtream-Wiedergabeliste (inkl. Streaming-Parser, \`.gz\`-Unterstützung, \`#EXTGRP\`, \`url-tvg\` & Server-XMLTV-EPG) vollständig geladen.
-          - **Playlist-Optionen bearbeiten & synchronisieren**: Playlist-Name, M3U/EPG-URL, Xtream-Stream-Format (\`.m3u8\` / \`.ts\`), Auto-Sync beim Start, EPG-Option und **„Jetzt aktualisieren / synchronisieren“** direkt in den Einstellungen & im Player-Schnellmenü.
-          - **1× / 2× ◀ (Links) Player-Overlay**:
-            - **1× ◀**: Transparentes Senderlisten-Overlay mit vertikalem EPG-Zeitplan & Detail-Karte über Live-TV
-            - **2× ◀**: Erweitertes Gruppen- & Senderlisten-Overlay über Live-TV
-          - **4 wählbare TV-Guide- & Playlist-Designs + 5 Farbschemata**:
-            - *Playlist mit EPG* (Live-Vorschau + voller horizontaler EPG-Zeitplan)
-            - *Playlist mit EPG & Gruppen* (Icon-Leiste, Gruppenliste + EPG)
-            - *EPG, Gruppen & Einstellungen* (Volles Seitenmenü, Gruppen + EPG)
-            - *Apple TV Milchglas (Klassisch)*
-            - Farbschemata: *TiviMate Midnight Blue*, *Apple TV Obsidian Glass*, *OLED Tiefschwarz*, *Nordic Slate* & *Cinema Gold*
+          ### Wichtigste Fehlerbehebungen & Verbesserungen in ${TAG}
+          - **macOS & Windows (Desktop)**:
+            - Kritischen **Black-Screen-Absturz** beim Öffnen von Sendern/Streams behoben (React-Hook-Reihenfolge in \`App.tsx\`) + globales \`ErrorBoundary\` mit Wiederherstellungs-Option ergänzt
+            - **macOS-Fensterleiste**: Eigene ziehbare Titelleiste & sauberer Abstand zu den macOS-Ampel-Buttons (\`hiddenInset\`), Crash-/Reload-Recovery & DevTools-Shortcut (\`⌘⌥I\` / \`F12\`)
+            - **Performance & Features**: Progressive Nachladung für riesige Playlists (25.000+ Sender), GZIP-Unterstützung (\`.m3u.gz\` / \`.xml.gz\`), HTML-Entity-Dekodierung, URL-kodierte Xtream-Zugangsdaten, Stream-Fehler-Overlay mit *Erneut versuchen*, Merkliste, Multi-Staffel-Auswahl & Such-Kategorien
+          - **iPhone & iPad (iOS \`.ipa\` & PWA)**:
+            - **Native iOS-App**: Timeout von 20 s auf 120 s / 300 s erhöht, native GZIP-Dekompression (\`Compression\`-Framework) für große \`.m3u.gz\` / \`.xml.gz\`-Playlists & automatische Wiederherstellung bei WebContent-Speicherabbruch
+            - **Senderliste-Overlay**: Alle Gruppen sauber im oberen Pfeil-Dropdown (\`⌄\`), inkl. Senderlogos & progressivem Nachladen
+            - **Filme, Serien & Live-TV**: Apple-TV-Hero-Banner, Highlights, Top 10, korrigierte Fortschrittsbalken & Karten-Verläufe, kein Scroll-Reset mehr alle 15 s, Merkliste & Staffel-Auswahl
+          - **Android TV & Fire TV (100 % Fernbedienung)**:
+            - **ExoPlayer**: Cross-Protocol-Redirects (\`HTTP → HTTPS\`), sauberes Pause/Resume bei App-Wechsel & fokussierbares Fehler-Overlay (*Erneut versuchen* / *Nächster* / *Zurück*)
+            - **D-Pad & Performance**: Gecachte Senderliste (kein Lag bei 30.000+ Kanälen), 450 ms Vorschau-Debounce beim schnellen Scrollen, \`BackHandler\`-Zurück-Navigation im EPG, keine Fokus-Falle bei leeren Gruppen, respektierte Links-Tastenbelegung, Staffel-Auswahl & Merkliste in Filme/Serien
 
           ### Downloads & Installation
 

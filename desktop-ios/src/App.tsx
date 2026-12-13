@@ -17,6 +17,7 @@ import {
 import { VideoPlayer } from './components/VideoPlayer';
 import {
   attachEpgToChannels,
+  fetchTextMaybeGzip,
   loadXtream,
   loadXtreamSeriesEpisodes,
   parseM3uWithMeta,
@@ -79,12 +80,38 @@ const THEME_OPTIONS: { id: ColorThemeId; label: string; dot: string }[] = [
   { id: 'cinema_gold', label: 'Cinema Gold', dot: '#ffc145' }
 ];
 
-const loadJson = <T,>(key: string, fallback: T): T => {
+const CHANNEL_BATCH = 200;
+
+const loadJson = <T extends object>(key: string, fallback: T): T => {
   try {
     const raw = localStorage.getItem(key);
-    return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { ...fallback, ...parsed } : fallback;
   } catch {
     return fallback;
+  }
+};
+
+const loadRemoteBindings = (): Record<RemoteContext, RemoteBinding[]> => {
+  try {
+    const saved = localStorage.getItem('tivi_remote');
+    if (!saved) return DEFAULT_REMOTE_BINDINGS;
+    const parsed = JSON.parse(saved);
+    if (!parsed || typeof parsed !== 'object') return DEFAULT_REMOTE_BINDINGS;
+    return {
+      Player: Array.isArray(parsed.Player) && parsed.Player.length ? parsed.Player : DEFAULT_REMOTE_BINDINGS.Player,
+      'TV-Guide':
+        Array.isArray(parsed['TV-Guide']) && parsed['TV-Guide'].length
+          ? parsed['TV-Guide']
+          : DEFAULT_REMOTE_BINDINGS['TV-Guide'],
+      Allgemein:
+        Array.isArray(parsed.Allgemein) && parsed.Allgemein.length
+          ? parsed.Allgemein
+          : DEFAULT_REMOTE_BINDINGS.Allgemein
+    };
+  } catch {
+    return DEFAULT_REMOTE_BINDINGS;
   }
 };
 
@@ -122,24 +149,30 @@ export function App() {
   const [favorites, setFavorites] = useState<Set<string>>(() => {
     try {
       const raw = localStorage.getItem('tivi_favs');
-      return raw ? new Set(JSON.parse(raw)) : new Set(['ard', 'zdf', 'sport1']);
+      const parsed = raw ? JSON.parse(raw) : null;
+      return Array.isArray(parsed) ? new Set(parsed) : new Set(['ard', 'zdf', 'sport1']);
     } catch {
       return new Set(['ard', 'zdf', 'sport1']);
     }
   });
-  const [vodGenre, setVodGenre] = useState<string>('Alle');
-  const [vodDetail, setVodDetail] = useState<VodItem | null>(null);
-  const [search, setSearch] = useState<string>('');
-  const [settingsSection, setSettingsSection] = useState<'playlist' | 'design' | 'general' | 'remote' | 'keys' | 'about'>('playlist');
-  const [remoteContext, setRemoteContext] = useState<RemoteContext>('Player');
-  const [remoteBindings, setRemoteBindings] = useState<Record<RemoteContext, RemoteBinding[]>>(() => {
+  const [watchlist, setWatchlist] = useState<Set<string>>(() => {
     try {
-      const saved = localStorage.getItem('tivi_remote');
-      return saved ? JSON.parse(saved) : DEFAULT_REMOTE_BINDINGS;
+      const raw = localStorage.getItem('tivi_watchlist');
+      const parsed = raw ? JSON.parse(raw) : null;
+      return Array.isArray(parsed) ? new Set(parsed) : new Set();
     } catch {
-      return DEFAULT_REMOTE_BINDINGS;
+      return new Set();
     }
   });
+  const [vodGenre, setVodGenre] = useState<string>('Alle');
+  const [vodDetail, setVodDetail] = useState<VodItem | null>(null);
+  const [detailSeason, setDetailSeason] = useState<number>(1);
+  const [loadingEps, setLoadingEps] = useState(false);
+  const [search, setSearch] = useState<string>('');
+  const [visibleCount, setVisibleCount] = useState<number>(CHANNEL_BATCH);
+  const [settingsSection, setSettingsSection] = useState<'playlist' | 'design' | 'general' | 'remote' | 'keys' | 'about'>('playlist');
+  const [remoteContext, setRemoteContext] = useState<RemoteContext>('Player');
+  const [remoteBindings, setRemoteBindings] = useState<Record<RemoteContext, RemoteBinding[]>>(loadRemoteBindings);
   const [playlist, setPlaylist] = useState<PlaylistConfig>(() =>
     loadJson<PlaylistConfig>('tivi_playlist', {
       type: 'demo',
@@ -195,8 +228,7 @@ export function App() {
   useEffect(() => {
     if ((settings.autoLoad || playlist.autoSyncOnStart) && playlist.type !== 'demo') {
       handleLoadPlaylist(playlist);
-    }
-    if (settings.rememberChannel) {
+    } else if (settings.rememberChannel) {
       const last = localStorage.getItem('tivi_last_channel');
       const found = DEMO_CHANNELS.find((c) => c.id === last);
       if (found) setSelectedChannel(found);
@@ -235,8 +267,16 @@ export function App() {
   }, [favorites]);
 
   useEffect(() => {
+    localStorage.setItem('tivi_watchlist', JSON.stringify(Array.from(watchlist)));
+  }, [watchlist]);
+
+  useEffect(() => {
     localStorage.setItem('tivi_remote', JSON.stringify(remoteBindings));
   }, [remoteBindings]);
+
+  useEffect(() => {
+    setVisibleCount(CHANNEL_BATCH);
+  }, [group, channels]);
 
   const groups = useMemo(() => {
     const dynamic = Array.from(new Set(channels.map((c) => c.group)));
@@ -249,8 +289,40 @@ export function App() {
     return channels.filter((c) => c.group === group);
   }, [channels, group, favorites]);
 
+  const visibleChannels = useMemo(
+    () => filteredChannels.slice(0, visibleCount),
+    [filteredChannels, visibleCount]
+  );
+
+  const epgTotalCount = useMemo(
+    () => Object.values(epgByChannel).reduce((a, b) => a + b.length, 0),
+    [epgByChannel]
+  );
+
+  const detailSeasons = useMemo(
+    () => Array.from(new Set((vodDetail?.episodes || []).map((e) => e.season))).sort((a, b) => a - b),
+    [vodDetail]
+  );
+
+  const detailEpisodes = useMemo(
+    () =>
+      detailSeasons.length > 1
+        ? (vodDetail?.episodes || []).filter((e) => e.season === detailSeason)
+        : vodDetail?.episodes || [],
+    [vodDetail, detailSeasons.length, detailSeason]
+  );
+
   const toggleFav = (id: string) => {
     setFavorites((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleWatchlist = (id: string) => {
+    setWatchlist((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -271,12 +343,17 @@ export function App() {
 
   const openVodItem = async (item: VodItem) => {
     setVodDetail(item);
+    setDetailSeason(item.episodes?.[0]?.season ?? 1);
     if (item.type === 'series' && (!item.episodes || !item.episodes.length) && playlist.type === 'xtream' && item.id.startsWith('ser_')) {
+      setLoadingEps(true);
       try {
         const eps = await loadXtreamSeriesEpisodes(playlist, item.id.slice(4));
+        if (eps.length) setDetailSeason(eps[0].season);
         setVodDetail((cur) => (cur?.id === item.id ? { ...cur, episodes: eps } : cur));
       } catch {
         // Ignore episode fetch failure
+      } finally {
+        setLoadingEps(false);
       }
     }
   };
@@ -294,6 +371,22 @@ export function App() {
     setStatus('Verbinde & lade komplette Playlist…');
     try {
       const syncedAt = Date.now();
+      const pickInitialSelection = (list: Channel[]) => {
+        const lastId = settings.rememberChannel ? localStorage.getItem('tivi_last_channel') : null;
+        const remembered = lastId ? list.find((c) => c.id === lastId) : undefined;
+        if (remembered) {
+          setGroup(remembered.group);
+          setSelectedChannel(remembered);
+          return;
+        }
+        const nextGroup =
+          group === 'Favoriten' || group === 'Alle Kanäle' || list.some((c) => c.group === group)
+            ? group
+            : list[0].group;
+        setGroup(nextGroup);
+        setSelectedChannel(list.find((c) => c.group === nextGroup) || list[0]);
+      };
+
       if (cfg.type === 'demo') {
         setChannels(DEMO_CHANNELS);
         setVodItems(DEMO_VOD);
@@ -304,9 +397,7 @@ export function App() {
         setStatus(`Demo-Inhalte geladen (${DEMO_CHANNELS.length} Sender)`);
       } else if (cfg.type === 'm3u') {
         if (!cfg.m3uUrl.trim()) throw new Error('Bitte gib eine M3U-URL ein');
-        const res = await fetch(cfg.m3uUrl.trim());
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const text = await res.text();
+        const text = await fetchTextMaybeGzip(cfg.m3uUrl.trim());
         const { channels: parsed, detectedEpgUrl } = parseM3uWithMeta(text);
         if (!parsed.length) throw new Error('Keine Sender in der M3U gefunden');
 
@@ -316,29 +407,25 @@ export function App() {
         if (cfg.loadEpg !== false && effectiveEpg) {
           setStatus(`${parsed.length} Sender geladen • Lade kompletten EPG…`);
           try {
-            const epgRes = await fetch(effectiveEpg);
-            if (epgRes.ok) {
-              const keys = new Set<string>();
-              parsed.forEach((c) => {
-                if (c.tvgId) keys.add(c.tvgId.toLowerCase());
-                keys.add(c.name.toLowerCase());
-              });
-              const epgMap = parseXmltv(await epgRes.text(), keys);
-              epgCount = Object.values(epgMap).reduce((a, b) => a + b.length, 0);
-              setEpgByChannel(epgMap);
-              loadedChannels = attachEpgToChannels(parsed, epgMap);
-            }
+            const xml = await fetchTextMaybeGzip(effectiveEpg);
+            const keys = new Set<string>();
+            parsed.forEach((c) => {
+              if (c.tvgId) keys.add(c.tvgId.toLowerCase());
+              keys.add(c.name.toLowerCase());
+            });
+            const epgMap = parseXmltv(xml, keys);
+            epgCount = Object.values(epgMap).reduce((a, b) => a + b.length, 0);
+            setEpgByChannel(epgMap);
+            loadedChannels = attachEpgToChannels(parsed, epgMap);
           } catch {
-            // Optional EPG may fail due to CORS
+            // Optional EPG may fail due to CORS or unavailable file
           }
         } else {
           setEpgByChannel({});
         }
 
         setChannels(loadedChannels);
-        const nextGroup = loadedChannels.some((c) => c.group === group) ? group : loadedChannels[0].group;
-        setGroup(nextGroup);
-        setSelectedChannel(loadedChannels.find((c) => c.group === nextGroup) || loadedChannels[0]);
+        pickInitialSelection(loadedChannels);
         setPlaylist((p) => ({ ...p, epgUrl: effectiveEpg, lastSyncedAt: syncedAt }));
         setStatus(
           `${loadedChannels.length} Sender komplett geladen` +
@@ -357,18 +444,16 @@ export function App() {
         if (cfg.loadEpg !== false && effectiveEpg) {
           setStatus(`${live.length} Sender, ${movieCount} Filme, ${seriesCount} Serien • Lade EPG…`);
           try {
-            const epgRes = await fetch(effectiveEpg);
-            if (epgRes.ok) {
-              const keys = new Set<string>();
-              live.forEach((c) => {
-                if (c.tvgId) keys.add(c.tvgId.toLowerCase());
-                keys.add(c.name.toLowerCase());
-              });
-              const epgMap = parseXmltv(await epgRes.text(), keys);
-              epgCount = Object.values(epgMap).reduce((a, b) => a + b.length, 0);
-              setEpgByChannel(epgMap);
-              loadedChannels = attachEpgToChannels(live, epgMap);
-            }
+            const xml = await fetchTextMaybeGzip(effectiveEpg);
+            const keys = new Set<string>();
+            live.forEach((c) => {
+              if (c.tvgId) keys.add(c.tvgId.toLowerCase());
+              keys.add(c.name.toLowerCase());
+            });
+            const epgMap = parseXmltv(xml, keys);
+            epgCount = Object.values(epgMap).reduce((a, b) => a + b.length, 0);
+            setEpgByChannel(epgMap);
+            loadedChannels = attachEpgToChannels(live, epgMap);
           } catch {
             // Ignore EPG CORS errors
           }
@@ -378,9 +463,7 @@ export function App() {
 
         setChannels(loadedChannels);
         setVodItems(vod.length ? vod : DEMO_VOD);
-        const nextGroup = loadedChannels.some((c) => c.group === group) ? group : loadedChannels[0].group;
-        setGroup(nextGroup);
-        setSelectedChannel(loadedChannels.find((c) => c.group === nextGroup) || loadedChannels[0]);
+        pickInitialSelection(loadedChannels);
         setPlaylist((p) => ({ ...p, lastSyncedAt: syncedAt }));
         setStatus(
           `${loadedChannels.length} Sender, ${movieCount} Filme, ${seriesCount} Serien` +
@@ -402,6 +485,13 @@ export function App() {
       list[idx] = { ...list[idx], action: REMOTE_ACTIONS[(curIdx + 1) % REMOTE_ACTIONS.length] };
       return { ...prev, [remoteContext]: list };
     });
+  };
+
+  const handleChannelScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (visibleCount < filteredChannels.length && el.scrollHeight - el.scrollTop - el.clientHeight < 350) {
+      setVisibleCount((v) => Math.min(filteredChannels.length, v + CHANNEL_BATCH));
+    }
   };
 
   if (playerState.open) {
@@ -435,10 +525,6 @@ export function App() {
   }
 
   const activeCh = selectedChannel || filteredChannels[0] || channels[0];
-  const epgTotalCount = useMemo(
-    () => Object.values(epgByChannel).reduce((a, b) => a + b.length, 0),
-    [epgByChannel]
-  );
 
   const tabs: { id: AppTab; label: string; icon: React.ReactNode }[] = [
     { id: 'live', label: 'Live TV', icon: <LiveIcon className="w-3.5 h-3.5" /> },
@@ -468,124 +554,175 @@ export function App() {
   const showIconRail = design.epgDesign === 'epg_groups';
 
   return (
-    <div
-      className={`h-full flex flex-col ${
-        isTiviMateLiveMode ? 'p-0' : settings.compact ? 'gap-2 text-[13px] safe-pad' : 'gap-4 safe-pad'
-      } overflow-hidden`}
-    >
-      {/* Top Apple TV floating glass pill nav bar (hidden in immersive TiviMate layouts IMG_5039-5041) */}
-      {!isTiviMateLiveMode && (
-        <header className="flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-white text-black flex items-center justify-center shadow">
-              <Tv className="w-4 h-4" />
-            </div>
-            <span className="font-semibold text-lg tracking-tight">TiVi</span>
-          </div>
+    <div className="h-full flex flex-col overflow-hidden">
+      {/* macOS Electron draggable titlebar clearance for native traffic lights (hidden on Windows/Web/iOS) */}
+      <div className="mac-titlebar">
+        <span className="text-[11px] font-medium text-white/45 tracking-wide">TiVi</span>
+      </div>
 
-          <nav className="glass rounded-full p-1 flex flex-wrap items-center gap-1">
-            {tabs.map((t) => (
-              <button
-                key={t.id}
-                onClick={() => {
-                  setTab(t.id);
-                  setVodDetail(null);
-                  setVodGenre('Alle');
-                }}
-                title={`Strg/⌘ + ${tabs.findIndex((x) => x.id === t.id) + 1}`}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
-                  tab === t.id ? 'pill-active font-semibold' : 'text-white/75 hover:text-white'
-                }`}
-              >
-                {t.icon}
-                <span>{t.label}</span>
-              </button>
-            ))}
-          </nav>
-
-          <span className="text-sm font-medium text-white/75 tabular-nums" title="Strg/⌘+K = Suche">
-            {clock}
-          </span>
-        </header>
-      )}
-
-      <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
-        {vodDetail ? (
-          <div className={`glass rounded-3xl p-7 flex-1 flex flex-col justify-between bg-gradient-to-br ${vodDetail.gradient} overflow-y-auto`}>
+      <div
+        className={`flex-1 min-h-0 flex flex-col ${
+          isTiviMateLiveMode ? 'p-0' : settings.compact ? 'gap-2 text-[13px] safe-pad' : 'gap-4 safe-pad'
+        } overflow-hidden`}
+      >
+        {/* Top Apple TV floating glass pill nav bar (hidden in immersive TiviMate layouts IMG_5039-5041) */}
+        {!isTiviMateLiveMode && (
+          <header className="flex flex-wrap items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-2.5">
-              <button
-                onClick={() => setVodDetail(null)}
-                className="px-4 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-xs font-semibold transition cursor-pointer"
-              >
-                ← Zurück
-              </button>
-              <span className="px-2 py-0.5 rounded bg-white/15 text-[11px] font-semibold">
-                {vodDetail.type === 'series' ? 'SERIE' : 'FILM'}
-              </span>
-              <span className="px-2 py-0.5 rounded bg-white/15 text-[11px] font-semibold">{vodDetail.quality}</span>
-            </div>
-
-            <div className="max-w-2xl space-y-3 my-6">
-              <h1 className="text-4xl font-bold tracking-tight">{vodDetail.title}</h1>
-              <p className="text-sm text-white/75">
-                {vodDetail.year} • {vodDetail.durationOrSeasons} • {vodDetail.genre} • ★ {vodDetail.rating}
-              </p>
-              <p className="text-sm text-white/80 leading-relaxed">{vodDetail.synopsis}</p>
-              <div className="flex gap-3 pt-2">
-                <button
-                  onClick={() => {
-                    const ep = vodDetail.episodes?.[0];
-                    const url = ep?.streamUrl || vodDetail.streamUrl;
-                    if (url) {
-                      setPlayerState({
-                        open: true,
-                        url,
-                        title: vodDetail.title,
-                        subtitle: ep ? `S${ep.season} E${ep.number} • ${ep.title}` : vodDetail.genre
-                      });
-                    }
-                  }}
-                  className="px-5 py-2 rounded-full bg-white text-black text-sm font-semibold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Play className="w-4 h-4 fill-black" /> Abspielen
-                </button>
-                <button className="px-5 py-2 rounded-full bg-white/15 hover:bg-white/25 text-sm font-semibold flex items-center gap-1.5 cursor-pointer">
-                  <Plus className="w-4 h-4" /> Merkliste
-                </button>
+              <div className="w-8 h-8 rounded-lg bg-white text-black flex items-center justify-center shadow">
+                <Tv className="w-4 h-4" />
               </div>
+              <span className="font-semibold text-lg tracking-tight">TiVi</span>
             </div>
 
-            {vodDetail.episodes && vodDetail.episodes.length > 0 && (
-              <div>
-                <div className="text-sm font-semibold mb-2">Episoden ({vodDetail.episodes.length})</div>
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                  {vodDetail.episodes.map((ep) => (
-                    <button
-                      key={ep.id}
-                      onClick={() =>
+            <nav className="glass rounded-full p-1 flex flex-wrap items-center gap-1">
+              {tabs.map((t) => (
+                <button
+                  key={t.id}
+                  onClick={() => {
+                    setTab(t.id);
+                    setVodDetail(null);
+                    setVodGenre('Alle');
+                  }}
+                  title={`Strg/⌘ + ${tabs.findIndex((x) => x.id === t.id) + 1}`}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+                    tab === t.id ? 'pill-active font-semibold' : 'text-white/75 hover:text-white'
+                  }`}
+                >
+                  {t.icon}
+                  <span>{t.label}</span>
+                </button>
+              ))}
+            </nav>
+
+            <span className="text-sm font-medium text-white/75 tabular-nums" title="Strg/⌘+K = Suche">
+              {clock}
+            </span>
+          </header>
+        )}
+
+        <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          {vodDetail ? (
+            <div className={`glass rounded-3xl p-7 flex-1 flex flex-col justify-between bg-gradient-to-br ${vodDetail.gradient} overflow-y-auto relative`}>
+              {vodDetail.posterUrl && (
+                <>
+                  <img
+                    src={vodDetail.posterUrl}
+                    alt=""
+                    className="absolute inset-0 w-full h-full object-cover opacity-20 pointer-events-none rounded-3xl"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-r from-black/85 via-black/60 to-black/35 pointer-events-none rounded-3xl" />
+                </>
+              )}
+              <div className="relative z-10 flex items-center gap-2.5">
+                <button
+                  onClick={() => setVodDetail(null)}
+                  className="px-4 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-xs font-semibold transition cursor-pointer"
+                >
+                  ← Zurück
+                </button>
+                <span className="px-2 py-0.5 rounded bg-white/15 text-[11px] font-semibold">
+                  {vodDetail.type === 'series' ? 'SERIE' : 'FILM'}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-white/15 text-[11px] font-semibold">{vodDetail.quality}</span>
+              </div>
+
+              <div className="relative z-10 max-w-2xl space-y-3 my-6">
+                <h1 className="text-4xl font-bold tracking-tight">{vodDetail.title}</h1>
+                <p className="text-sm text-white/75">
+                  {vodDetail.year} • {vodDetail.durationOrSeasons} • {vodDetail.genre} • ★ {vodDetail.rating}
+                </p>
+                {vodDetail.synopsis && (
+                  <p className="text-sm text-white/80 leading-relaxed">{vodDetail.synopsis}</p>
+                )}
+                <div className="flex flex-wrap gap-3 pt-2">
+                  <button
+                    onClick={() => {
+                      const ep = detailEpisodes[0] || vodDetail.episodes?.[0];
+                      const url = ep?.streamUrl || vodDetail.streamUrl;
+                      if (url) {
                         setPlayerState({
                           open: true,
-                          url: ep.streamUrl,
+                          url,
                           title: vodDetail.title,
-                          subtitle: `S${ep.season} E${ep.number} • ${ep.title}`
-                        })
+                          subtitle: ep ? `S${ep.season} E${ep.number} • ${ep.title}` : vodDetail.genre
+                        });
                       }
-                      className="glass rounded-2xl p-3.5 text-left tv-tile transition cursor-pointer"
-                    >
-                      <div className="flex justify-between text-[11px] mb-1.5">
-                        <span className="px-1.5 py-0.5 rounded bg-white/15 font-semibold">
-                          S{ep.season} E{ep.number}
-                        </span>
-                        <span className="opacity-70">{ep.duration}</span>
-                      </div>
-                      <div className="text-sm font-semibold truncate">{ep.title}</div>
-                    </button>
-                  ))}
+                    }}
+                    className="px-5 py-2 rounded-full bg-white text-black text-sm font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Play className="w-4 h-4 fill-black" /> Abspielen
+                  </button>
+                  <button
+                    onClick={() => toggleWatchlist(vodDetail.id)}
+                    className={`px-5 py-2 rounded-full text-sm font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                      watchlist.has(vodDetail.id)
+                        ? 'pill-active'
+                        : 'bg-white/15 hover:bg-white/25'
+                    }`}
+                  >
+                    {watchlist.has(vodDetail.id) ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                    {watchlist.has(vodDetail.id) ? 'Auf Merkliste' : 'Merkliste'}
+                  </button>
                 </div>
               </div>
-            )}
-          </div>
-        ) : isTiviMateLiveMode ? (
+
+              {vodDetail.type === 'series' && (
+                <div className="relative z-10 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-sm font-semibold">
+                      Episoden ({detailEpisodes.length})
+                    </div>
+                    {detailSeasons.length > 1 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {detailSeasons.map((s) => (
+                          <button
+                            key={s}
+                            onClick={() => setDetailSeason(s)}
+                            className={`px-3 py-1 rounded-full text-xs font-medium cursor-pointer transition ${
+                              detailSeason === s ? 'pill-active font-semibold' : 'bg-white/15 hover:bg-white/25 text-white/80'
+                            }`}
+                          >
+                            Staffel {s}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  {loadingEps ? (
+                    <div className="text-xs text-white/65 py-4">Lade Episoden …</div>
+                  ) : detailEpisodes.length > 0 ? (
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                      {detailEpisodes.map((ep) => (
+                        <button
+                          key={ep.id}
+                          onClick={() =>
+                            setPlayerState({
+                              open: true,
+                              url: ep.streamUrl,
+                              title: vodDetail.title,
+                              subtitle: `S${ep.season} E${ep.number} • ${ep.title}`
+                            })
+                          }
+                          className="glass rounded-2xl p-3.5 text-left tv-tile transition cursor-pointer"
+                        >
+                          <div className="flex justify-between text-[11px] mb-1.5">
+                            <span className="px-1.5 py-0.5 rounded bg-white/15 font-semibold">
+                              S{ep.season} E{ep.number}
+                            </span>
+                            <span className="opacity-70">{ep.duration}</span>
+                          </div>
+                          <div className="text-sm font-semibold truncate">{ep.title}</div>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-xs text-white/55 py-2">Keine Episoden gefunden.</div>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : isTiviMateLiveMode ? (
           /* === IMG_5039 (playlist_epg), IMG_5040 (epg_groups), IMG_5041 (epg_groups_settings) === */
           <div className="flex-1 flex min-h-0 overflow-hidden">
             {/* Far-left Icon Rail (IMG_5040) OR Full Menu Sidebar (IMG_5041) */}
@@ -757,73 +894,95 @@ export function App() {
               </div>
 
               {/* Channel + Horizontal EPG Grid */}
-              <div className="flex-1 overflow-y-auto space-y-1 pr-1 min-h-0">
-                {filteredChannels.map((ch) => {
-                  const isActive = ch.id === activeCh?.id;
-                  const progs =
-                    (ch.tvgId && epgByChannel[ch.tvgId.toLowerCase()]) ||
-                    epgByChannel[ch.name.toLowerCase()] ||
-                    [];
-                  const shownProgs = progs.filter((p) => p.endMs >= Date.now() - 15 * 60_000).slice(0, 5);
-                  return (
-                    <div key={ch.id} className="flex items-center gap-2 h-[48px]">
-                      <button
-                        onClick={() => setSelectedChannel(ch)}
-                        onDoubleClick={() => openChannel(ch)}
-                        className="w-[230px] shrink-0 h-full px-2 rounded-lg flex items-center gap-2 text-left hover:bg-white/10 transition cursor-pointer"
-                      >
-                        <span className={`text-xs w-7 tabular-nums ${isActive ? 'accent-text font-semibold' : 'text-white/55'}`}>
-                          {ch.number}
-                        </span>
-                        <div className="w-8 h-8 rounded bg-white/10 shrink-0 flex items-center justify-center overflow-hidden">
-                          {ch.logoUrl ? (
-                            <img src={ch.logoUrl} alt="" className="w-7 h-7 object-contain" loading="lazy" />
-                          ) : (
-                            <Tv className="w-3.5 h-3.5 opacity-60" />
-                          )}
-                        </div>
-                        <span className={`text-xs font-semibold truncate flex-1 ${isActive ? 'accent-text' : ''}`}>
-                          {ch.name}
-                        </span>
-                        {isActive && <Play className="w-3 h-3 fill-current accent-text shrink-0" />}
-                      </button>
+              <div className="flex-1 overflow-y-auto space-y-1 pr-1 min-h-0" onScroll={handleChannelScroll}>
+                {visibleChannels.length === 0 ? (
+                  <div className="py-12 text-center space-y-2.5">
+                    <p className="text-sm text-white/60">Keine Sender in „{group}“.</p>
+                    <button
+                      onClick={() => setGroup('Alle Kanäle')}
+                      className="px-4 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-xs font-semibold transition cursor-pointer"
+                    >
+                      Alle Kanäle anzeigen
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {visibleChannels.map((ch) => {
+                      const isActive = ch.id === activeCh?.id;
+                      const progs =
+                        (ch.tvgId && epgByChannel[ch.tvgId.toLowerCase()]) ||
+                        epgByChannel[ch.name.toLowerCase()] ||
+                        [];
+                      const shownProgs = progs.filter((p) => p.endMs >= Date.now() - 15 * 60_000).slice(0, 5);
+                      return (
+                        <div key={ch.id} className="flex items-center gap-2 h-[48px]">
+                          <button
+                            onClick={() => setSelectedChannel(ch)}
+                            onDoubleClick={() => openChannel(ch)}
+                            className="w-[230px] shrink-0 h-full px-2 rounded-lg flex items-center gap-2 text-left hover:bg-white/10 transition cursor-pointer"
+                          >
+                            <span className={`text-xs w-7 tabular-nums ${isActive ? 'accent-text font-semibold' : 'text-white/55'}`}>
+                              {ch.number}
+                            </span>
+                            <div className="w-8 h-8 rounded bg-white/10 shrink-0 flex items-center justify-center overflow-hidden">
+                              {ch.logoUrl ? (
+                                <img src={ch.logoUrl} alt="" className="w-7 h-7 object-contain" loading="lazy" />
+                              ) : (
+                                <Tv className="w-3.5 h-3.5 opacity-60" />
+                              )}
+                            </div>
+                            <span className={`text-xs font-semibold truncate flex-1 ${isActive ? 'accent-text' : ''}`}>
+                              {ch.name}
+                            </span>
+                            {isActive && <Play className="w-3 h-3 fill-current accent-text shrink-0" />}
+                          </button>
 
-                      <div className="flex-1 flex gap-1.5 h-full overflow-x-auto no-scrollbar">
-                        {shownProgs.length > 0 ? (
-                          shownProgs.map((p, idx) => (
-                            <button
-                              key={p.id}
-                              onClick={() => openChannel(ch)}
-                              className={`min-w-[180px] flex-1 h-full px-3 rounded-lg text-left border border-white/10 truncate text-xs transition cursor-pointer ${
-                                isActive && idx === 0
-                                  ? 'pill-active font-semibold'
-                                  : 'bg-white/[0.08] hover:bg-white/20 text-white/90'
-                              }`}
-                            >
-                              {p.title}
-                            </button>
-                          ))
-                        ) : (
-                          <>
-                            <button
-                              onClick={() => openChannel(ch)}
-                              className={`flex-[2] h-full px-3 rounded-lg text-left border border-white/10 truncate text-xs transition cursor-pointer ${
-                                isActive ? 'pill-active font-semibold' : 'bg-white/[0.08] hover:bg-white/20 text-white/85'
-                              }`}
-                            >
-                              {ch.show || 'Keine Information'}
-                            </button>
-                            {ch.nextShow && (
-                              <div className="flex-1 h-full px-3 rounded-lg bg-white/[0.05] border border-white/10 flex items-center text-xs text-white/65 truncate">
-                                {ch.nextShow}
-                              </div>
+                          <div className="flex-1 flex gap-1.5 h-full overflow-x-auto no-scrollbar">
+                            {shownProgs.length > 0 ? (
+                              shownProgs.map((p, idx) => (
+                                <button
+                                  key={p.id}
+                                  onClick={() => openChannel(ch)}
+                                  className={`min-w-[180px] flex-1 h-full px-3 rounded-lg text-left border border-white/10 truncate text-xs transition cursor-pointer ${
+                                    isActive && idx === 0
+                                      ? 'pill-active font-semibold'
+                                      : 'bg-white/[0.08] hover:bg-white/20 text-white/90'
+                                  }`}
+                                >
+                                  {p.title}
+                                </button>
+                              ))
+                            ) : (
+                              <>
+                                <button
+                                  onClick={() => openChannel(ch)}
+                                  className={`flex-[2] h-full px-3 rounded-lg text-left border border-white/10 truncate text-xs transition cursor-pointer ${
+                                    isActive ? 'pill-active font-semibold' : 'bg-white/[0.08] hover:bg-white/20 text-white/85'
+                                  }`}
+                                >
+                                  {ch.show || 'Keine Information'}
+                                </button>
+                                {ch.nextShow && (
+                                  <div className="flex-1 h-full px-3 rounded-lg bg-white/[0.05] border border-white/10 flex items-center text-xs text-white/65 truncate">
+                                    {ch.nextShow}
+                                  </div>
+                                )}
+                              </>
                             )}
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {visibleCount < filteredChannels.length && (
+                      <button
+                        onClick={() => setVisibleCount((v) => Math.min(filteredChannels.length, v + CHANNEL_BATCH))}
+                        className="w-full py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white/80 cursor-pointer"
+                      >
+                        Weitere Sender laden ({visibleCount} / {filteredChannels.length})
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -893,28 +1052,50 @@ export function App() {
                 </div>
               </div>
 
-              <div className="glass rounded-3xl p-3 space-y-2 flex-1 overflow-y-auto min-h-0">
-                {filteredChannels.map((ch) => (
-                  <div key={ch.id} className="flex items-center gap-2">
+              <div className="glass rounded-3xl p-3 space-y-2 flex-1 overflow-y-auto min-h-0" onScroll={handleChannelScroll}>
+                {visibleChannels.length === 0 ? (
+                  <div className="py-12 text-center space-y-2.5">
+                    <p className="text-sm text-white/60">Keine Sender in „{group}“.</p>
                     <button
-                      onClick={() => setSelectedChannel(ch)}
-                      className="w-[195px] shrink-0 text-left px-3 py-2.5 rounded-2xl bg-white/10 border border-white/15 flex items-center gap-2 tv-tile transition cursor-pointer"
+                      onClick={() => setGroup('Alle Kanäle')}
+                      className="px-4 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-xs font-semibold transition cursor-pointer"
                     >
-                      <span className="text-xs opacity-60 w-6">{ch.number}</span>
-                      <span className="text-xs font-semibold truncate flex-1">{ch.name}</span>
-                      {favorites.has(ch.id) && <Star className="w-3 h-3 fill-yellow-400 text-yellow-400 shrink-0" />}
-                    </button>
-                    <button
-                      onClick={() => openChannel(ch)}
-                      className={`flex-1 text-left px-4 py-2 rounded-2xl transition cursor-pointer ${
-                        ch.id === activeCh?.id ? 'pill-active' : 'bg-white/10 border border-white/10 tv-tile'
-                      }`}
-                    >
-                      <div className="text-xs font-semibold truncate">{ch.show || ch.name}</div>
-                      <div className="text-[11px] opacity-65">{ch.timeRange || 'Live'}</div>
+                      Alle Kanäle anzeigen
                     </button>
                   </div>
-                ))}
+                ) : (
+                  <>
+                    {visibleChannels.map((ch) => (
+                      <div key={ch.id} className="flex items-center gap-2">
+                        <button
+                          onClick={() => setSelectedChannel(ch)}
+                          className="w-[195px] shrink-0 text-left px-3 py-2.5 rounded-2xl bg-white/10 border border-white/15 flex items-center gap-2 tv-tile transition cursor-pointer"
+                        >
+                          <span className="text-xs opacity-60 w-6">{ch.number}</span>
+                          <span className="text-xs font-semibold truncate flex-1">{ch.name}</span>
+                          {favorites.has(ch.id) && <Star className="w-3 h-3 fill-yellow-400 text-yellow-400 shrink-0" />}
+                        </button>
+                        <button
+                          onClick={() => openChannel(ch)}
+                          className={`flex-1 text-left px-4 py-2 rounded-2xl transition cursor-pointer ${
+                            ch.id === activeCh?.id ? 'pill-active' : 'bg-white/10 border border-white/10 tv-tile'
+                          }`}
+                        >
+                          <div className="text-xs font-semibold truncate">{ch.show || ch.name}</div>
+                          <div className="text-[11px] opacity-65">{ch.timeRange || 'Live'}</div>
+                        </button>
+                      </div>
+                    ))}
+                    {visibleCount < filteredChannels.length && (
+                      <button
+                        onClick={() => setVisibleCount((v) => Math.min(filteredChannels.length, v + CHANNEL_BATCH))}
+                        className="w-full py-2.5 rounded-2xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white/80 cursor-pointer"
+                      >
+                        Weitere Sender laden ({visibleCount} / {filteredChannels.length})
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -923,11 +1104,13 @@ export function App() {
             type={tab === 'movies' ? 'movie' : 'series'}
             items={vodItems}
             genre={vodGenre}
+            watchlist={watchlist}
             onGenre={setVodGenre}
             onOpen={openVodItem}
+            onToggleWatchlist={toggleWatchlist}
           />
         ) : tab === 'search' ? (
-          <div className="space-y-4 flex-1 overflow-y-auto">
+          <div className="space-y-5 flex-1 overflow-y-auto pr-1 pb-4">
             <input
               ref={searchRef}
               autoFocus
@@ -936,46 +1119,88 @@ export function App() {
               placeholder="Sender, Filme oder Serien suchen…"
               className="w-full max-w-xl px-4 py-2.5 rounded-2xl glass text-sm outline-none focus:border-white sticky top-0 z-10"
             />
-            <div>
-              <h3 className="text-sm font-semibold mb-2 text-white/80">Live-Sender</h3>
-              <div className="flex flex-wrap gap-2.5">
-                {channels
-                  .filter((c) => !search || c.name.toLowerCase().includes(search.toLowerCase()) || c.group.toLowerCase().includes(search.toLowerCase()))
-                  .slice(0, 60)
-                  .map((c) => (
+            {!search.trim() ? (
+              <div className="space-y-3">
+                <h3 className="text-sm font-semibold text-white/80">Entdecken</h3>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+                  {([
+                    ['4K HDR', '4K', 'linear-gradient(135deg,#0a84ff,#bf5af2)'],
+                    ['Action', 'Action', 'linear-gradient(135deg,#ff6b35,#541c08)'],
+                    ['Comedy', 'Comedy', 'linear-gradient(135deg,#32d74b,#0b3b1e)'],
+                    ['Drama', 'Drama', 'linear-gradient(135deg,#3b82f6,#0b192c)'],
+                    ['Sci-Fi', 'Sci-Fi', 'linear-gradient(135deg,#2dd4bf,#0f292e)'],
+                    ['Thriller', 'Thriller', 'linear-gradient(135deg,#ef4444,#2a0a0a)'],
+                    ['Kinder', 'Kinder', 'linear-gradient(135deg,#f472b6,#4a1942)'],
+                    ['Doku', 'Doku', 'linear-gradient(135deg,#fbbf24,#3e2707)']
+                  ] as [string, string, string][]).map(([label, qVal, bg]) => (
                     <button
-                      key={c.id}
-                      onClick={() => openChannel(c)}
-                      className="glass rounded-2xl px-4 py-3 text-left tv-tile transition cursor-pointer"
+                      key={label}
+                      onClick={() => setSearch(qVal)}
+                      className="poster-card h-28 rounded-2xl p-4 flex items-end text-left font-bold text-base text-white border border-white/15 cursor-pointer"
+                      style={{ background: bg }}
                     >
-                      <div className="text-sm font-semibold">{c.name}</div>
-                      <div className="text-xs opacity-65">
-                        {c.group} • {c.badge}
-                      </div>
+                      {label}
                     </button>
                   ))}
+                </div>
               </div>
-            </div>
-            <div>
-              <h3 className="text-sm font-semibold mb-2 text-white/80">Filme &amp; Serien</h3>
-              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-4">
-                {vodItems
-                  .filter((v) => !search || v.title.toLowerCase().includes(search.toLowerCase()))
-                  .slice(0, 60)
-                  .map((v) => (
-                    <button
-                      key={v.id}
-                      onClick={() => openVodItem(v)}
-                      className={`poster-card rounded-2xl p-4 aspect-[2/3] border border-white/15 bg-gradient-to-b ${v.gradient} flex flex-col justify-between text-left cursor-pointer`}
-                    >
-                      <span className="text-[10px] px-2 py-0.5 rounded bg-white/15 font-semibold self-start">
-                        {v.quality}
-                      </span>
-                      <div className="text-sm font-bold uppercase">{v.title}</div>
-                    </button>
-                  ))}
-              </div>
-            </div>
+            ) : (
+              <>
+                <div>
+                  <h3 className="text-sm font-semibold mb-2 text-white/80">Live-Sender</h3>
+                  <div className="flex flex-wrap gap-2.5">
+                    {channels
+                      .filter(
+                        (c) =>
+                          c.name.toLowerCase().includes(search.toLowerCase()) ||
+                          c.group.toLowerCase().includes(search.toLowerCase()) ||
+                          (c.show || '').toLowerCase().includes(search.toLowerCase())
+                      )
+                      .slice(0, 60)
+                      .map((c) => (
+                        <button
+                          key={c.id}
+                          onClick={() => openChannel(c)}
+                          className="glass rounded-2xl px-4 py-3 text-left tv-tile transition cursor-pointer"
+                        >
+                          <div className="text-sm font-semibold">{c.name}</div>
+                          <div className="text-xs opacity-65">
+                            {c.group} • {c.badge}
+                          </div>
+                        </button>
+                      ))}
+                  </div>
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold mb-2 text-white/80">Filme &amp; Serien</h3>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-4">
+                    {vodItems
+                      .filter(
+                        (v) =>
+                          v.title.toLowerCase().includes(search.toLowerCase()) ||
+                          v.genre.toLowerCase().includes(search.toLowerCase()) ||
+                          v.quality.toLowerCase().includes(search.toLowerCase())
+                      )
+                      .slice(0, 60)
+                      .map((v) => (
+                        <button
+                          key={v.id}
+                          onClick={() => openVodItem(v)}
+                          className={`poster-card rounded-2xl p-4 aspect-[2/3] border border-white/15 bg-gradient-to-b ${v.gradient} flex flex-col justify-between text-left cursor-pointer relative overflow-hidden`}
+                        >
+                          {v.posterUrl && (
+                            <img src={v.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover opacity-80" loading="lazy" />
+                          )}
+                          <span className="relative text-[10px] px-2 py-0.5 rounded bg-black/55 font-semibold self-start">
+                            {v.quality}
+                          </span>
+                          <div className="relative text-sm font-bold uppercase drop-shadow">{v.title}</div>
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-[235px_1fr] gap-4 flex-1 min-h-0">
@@ -1278,9 +1503,15 @@ export function App() {
                     <button
                       onClick={() => {
                         if (!confirm('Alle Einstellungen zurücksetzen?')) return;
-                        ['tivi_settings', 'tivi_design', 'tivi_playlist', 'tivi_remote', 'tivi_favs', 'tivi_last_channel'].forEach((k) =>
-                          localStorage.removeItem(k)
-                        );
+                        [
+                          'tivi_settings',
+                          'tivi_design',
+                          'tivi_playlist',
+                          'tivi_remote',
+                          'tivi_favs',
+                          'tivi_watchlist',
+                          'tivi_last_channel'
+                        ].forEach((k) => localStorage.removeItem(k));
                         location.reload();
                       }}
                       className="px-4 py-2 rounded-full bg-red-500/30 hover:bg-red-500/50 text-xs font-semibold cursor-pointer"
@@ -1351,9 +1582,9 @@ export function App() {
 
               {settingsSection === 'about' && (
                 <div className="space-y-3 max-w-2xl">
-                  <h2 className="text-2xl font-semibold">TiVi Multi-Plattform (v1.1.0)</h2>
+                  <h2 className="text-2xl font-semibold">TiVi Multi-Plattform (v1.2.0)</h2>
                   <p className="text-sm text-white/75 leading-relaxed">
-                    Läuft nativ auf <strong>Android TV &amp; Fire TV</strong>, <strong>Windows</strong>, <strong>macOS</strong> und <strong>iPhone / iPad (iOS)</strong>. Lädt komplette M3U- &amp; Xtream-Playlists ohne Kanal-Limit inkl. XMLTV-EPG, bietet 4 TV-Guide-Designs, 2 Player-Overlays (1× ◀ Sender+EPG, 2× ◀ Gruppen) und 5 Farbschemata.
+                    Läuft nativ auf <strong>Android TV &amp; Fire TV</strong>, <strong>Windows</strong>, <strong>macOS</strong> und <strong>iPhone / iPad (iOS)</strong>. Lädt komplette M3U- &amp; Xtream-Playlists (inkl. GZIP &amp; XMLTV-EPG), bietet 4 TV-Guide-Designs, 2 Player-Overlays (1× ◀ Sender+EPG, 2× ◀ Gruppen) und 5 Farbschemata.
                   </p>
                 </div>
               )}
@@ -1361,20 +1592,79 @@ export function App() {
           </div>
         )}
       </main>
+      </div>
     </div>
   );
 }
+
+const DesktopPosterCard: React.FC<{
+  item: VodItem;
+  rank?: number;
+  onOpen: (v: VodItem) => void;
+}> = ({ item, rank, onOpen }) => (
+  <button onClick={() => onOpen(item)} className="text-left shrink-0 w-[160px] cursor-pointer group">
+    <div
+      className={`poster-card aspect-[2/3] rounded-2xl border border-white/15 bg-gradient-to-b ${item.gradient} overflow-hidden relative`}
+    >
+      {item.posterUrl && (
+        <img
+          src={item.posterUrl}
+          alt=""
+          className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+          loading="lazy"
+        />
+      )}
+      <div
+        className="absolute inset-0"
+        style={{
+          background:
+            rank != null
+              ? 'linear-gradient(180deg, rgba(0,0,0,0.6) 0%, rgba(0,0,0,0) 35%, rgba(0,0,0,0) 70%, rgba(0,0,0,0.85) 100%)'
+              : 'linear-gradient(180deg, rgba(0,0,0,0.1) 0%, rgba(0,0,0,0) 50%, rgba(0,0,0,0.75) 100%)'
+        }}
+      />
+      {rank != null && (
+        <span className="absolute top-1.5 left-3 text-3xl font-black text-white drop-shadow-lg leading-none">
+          {rank}
+        </span>
+      )}
+      <div className="absolute inset-x-2.5 bottom-2.5 text-center">
+        {!item.posterUrl && (
+          <div className="text-sm font-bold uppercase leading-snug drop-shadow mb-0.5">{item.title}</div>
+        )}
+        {rank != null && <div className="text-[11px] text-white/80 truncate">{item.genre}</div>}
+      </div>
+    </div>
+    {rank == null && (
+      <>
+        <div className="mt-1.5 text-xs font-semibold truncate">{item.title}</div>
+        <div className="text-[11px] text-white/55 truncate">
+          ★ {item.rating} · {item.year}
+        </div>
+      </>
+    )}
+  </button>
+);
 
 const VodView: React.FC<{
   type: 'movie' | 'series';
   items: VodItem[];
   genre: string;
+  watchlist: Set<string>;
   onGenre: (g: string) => void;
   onOpen: (v: VodItem) => void;
-}> = ({ type, items, genre, onGenre, onOpen }) => {
+  onToggleWatchlist: (id: string) => void;
+}> = ({ type, items, genre, watchlist, onGenre, onOpen, onToggleWatchlist }) => {
   const byType = useMemo(() => items.filter((v) => v.type === type), [items, type]);
-  const genres = useMemo(() => ['Alle', ...Array.from(new Set(byType.map((v) => v.genre)))], [byType]);
-  const shown = genre === 'Alle' ? byType : byType.filter((v) => v.genre === genre);
+  const genres = useMemo(
+    () => ['Alle', 'Merkliste', ...Array.from(new Set(byType.map((v) => v.genre)))],
+    [byType]
+  );
+  const shown = useMemo(() => {
+    if (genre === 'Alle') return byType;
+    if (genre === 'Merkliste') return byType.filter((v) => watchlist.has(v.id));
+    return byType.filter((v) => v.genre === genre);
+  }, [byType, genre, watchlist]);
   const heroItems = useMemo(() => byType.slice(0, 6), [byType]);
   const [heroIdx, setHeroIdx] = useState(0);
 
@@ -1399,54 +1689,6 @@ const VodView: React.FC<{
   const plural = type === 'series' ? 'Serien' : 'Filme';
   const singular = type === 'series' ? 'Serie' : 'Film';
   const hero = heroItems[heroIdx % Math.max(1, heroItems.length)];
-
-  const PosterCard = ({ item, rank }: { item: VodItem; rank?: number }) => (
-    <button
-      onClick={() => onOpen(item)}
-      className="text-left shrink-0 w-[160px] cursor-pointer group"
-    >
-      <div
-        className={`poster-card aspect-[2/3] rounded-2xl border border-white/15 bg-gradient-to-b ${item.gradient} overflow-hidden relative`}
-      >
-        {item.posterUrl && (
-          <img
-            src={item.posterUrl}
-            alt=""
-            className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-            loading="lazy"
-          />
-        )}
-        <div
-          className="absolute inset-0"
-          style={{
-            background:
-              rank != null
-                ? 'linear-gradient(180deg, rgba(0,0,0,0.6) 0%, rgba(0,0,0,0) 35%, rgba(0,0,0,0) 70%, rgba(0,0,0,0.85) 100%)'
-                : 'linear-gradient(180deg, rgba(0,0,0,0.1) 0%, rgba(0,0,0,0) 50%, rgba(0,0,0,0.75) 100%)'
-          }}
-        />
-        {rank != null && (
-          <span className="absolute top-1.5 left-3 text-3xl font-black text-white drop-shadow-lg leading-none">
-            {rank}
-          </span>
-        )}
-        <div className="absolute inset-x-2.5 bottom-2.5 text-center">
-          {!item.posterUrl && (
-            <div className="text-sm font-bold uppercase leading-snug drop-shadow mb-0.5">{item.title}</div>
-          )}
-          {rank != null && <div className="text-[11px] text-white/80 truncate">{item.genre}</div>}
-        </div>
-      </div>
-      {rank == null && (
-        <>
-          <div className="mt-1.5 text-xs font-semibold truncate">{item.title}</div>
-          <div className="text-[11px] text-white/55 truncate">
-            ★ {item.rating} · {item.year}
-          </div>
-        </>
-      )}
-    </button>
-  );
 
   return (
     <div className="flex flex-col gap-5 flex-1 min-h-0 overflow-y-auto pr-1 pb-6">
@@ -1491,11 +1733,15 @@ const VodView: React.FC<{
                 {type === 'series' ? 'Wiedergeben' : 'Weitere Infos'}
               </button>
               <button
-                onClick={() => onOpen(hero)}
-                className="w-10 h-10 rounded-full bg-white/20 border border-white/25 flex items-center justify-center hover:bg-white hover:text-black transition cursor-pointer"
-                title="Merkliste"
+                onClick={() => onToggleWatchlist(hero.id)}
+                className={`w-10 h-10 rounded-full border flex items-center justify-center transition cursor-pointer ${
+                  watchlist.has(hero.id)
+                    ? 'bg-white text-black border-white'
+                    : 'bg-white/20 border-white/25 hover:bg-white hover:text-black'
+                }`}
+                title={watchlist.has(hero.id) ? 'Von Merkliste entfernen' : 'Auf Merkliste setzen'}
               >
-                <Plus className="w-5 h-5" />
+                {watchlist.has(hero.id) ? <Check className="w-5 h-5" /> : <Plus className="w-5 h-5" />}
               </button>
             </div>
             {heroItems.length > 1 && (
@@ -1546,7 +1792,7 @@ const VodView: React.FC<{
             </div>
             <div className="flex gap-4 overflow-x-auto no-scrollbar pb-2">
               {byType.slice(0, 20).map((item) => (
-                <PosterCard key={`hl_${item.id}`} item={item} />
+                <DesktopPosterCard key={`hl_${item.id}`} item={item} onOpen={onOpen} />
               ))}
             </div>
           </section>
@@ -1561,7 +1807,7 @@ const VodView: React.FC<{
             </div>
             <div className="flex gap-4 overflow-x-auto no-scrollbar pb-2">
               {top10.map((item, idx) => (
-                <PosterCard key={`top_${item.id}`} item={item} rank={idx + 1} />
+                <DesktopPosterCard key={`top_${item.id}`} item={item} rank={idx + 1} onOpen={onOpen} />
               ))}
             </div>
           </section>
@@ -1576,10 +1822,14 @@ const VodView: React.FC<{
             </div>
             <div className="flex gap-4 overflow-x-auto no-scrollbar pb-2">
               {newest.map((item) => (
-                <PosterCard key={`new_${item.id}`} item={item} />
+                <DesktopPosterCard key={`new_${item.id}`} item={item} onOpen={onOpen} />
               ))}
             </div>
           </section>
+        </div>
+      ) : shown.length === 0 ? (
+        <div className="py-12 text-center text-sm text-white/55">
+          {genre === 'Merkliste' ? 'Noch keine Titel auf deiner Merkliste.' : `Keine ${plural} in „${genre}“.`}
         </div>
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
@@ -1607,3 +1857,4 @@ const VodView: React.FC<{
 };
 
 export default App;
+

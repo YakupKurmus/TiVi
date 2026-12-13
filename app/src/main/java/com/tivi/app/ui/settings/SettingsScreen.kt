@@ -592,7 +592,7 @@ private fun AboutPanel() {
     ) {
         Text("TiVi für Android TV & Fire TV", color = TiViColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlassBadge("Version 1.1.0")
+            GlassBadge("Version 1.2.0")
             GlassBadge("100% Fernbedienung")
             GlassBadge("Komplett-Playlist")
             GlassBadge("Multi-Design UI")

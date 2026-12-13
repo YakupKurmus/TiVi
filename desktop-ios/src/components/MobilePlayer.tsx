@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronLeft, List, Maximize, Pause, PictureInPicture2, Play, Star, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, Check, ChevronDown, ChevronLeft, List, Maximize, Pause, PictureInPicture2, Play, Star, Tv, X } from 'lucide-react';
 import { Channel } from '../types';
 import { useHlsVideo } from '../hooks';
 
@@ -20,6 +20,8 @@ interface Props {
   onClose: () => void;
 }
 
+const CHANNEL_BATCH = 200;
+
 const fmtTime = (s: number) => {
   if (!isFinite(s)) return '0:00';
   const m = Math.floor(s / 60);
@@ -36,10 +38,19 @@ export const MobilePlayer: React.FC<Props> = (p) => {
   const [cur, setCur] = useState(0);
   const [dur, setDur] = useState(0);
   const [toast, setToast] = useState('');
+  const [streamError, setStreamError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [visibleCount, setVisibleCount] = useState(CHANNEL_BATCH);
   const touch = useRef<{ x: number; y: number; t: number } | null>(null);
   const hideTimer = useRef<number>();
 
-  useHlsVideo(videoRef, p.url);
+  useHlsVideo(videoRef, p.url, reloadKey, setStreamError);
+
+  const visibleChannels = useMemo(() => p.channels.slice(0, visibleCount), [p.channels, visibleCount]);
+
+  useEffect(() => {
+    setVisibleCount(CHANNEL_BATCH);
+  }, [p.group, p.channels]);
 
   const poke = () => {
     setControls(true);
@@ -49,6 +60,7 @@ export const MobilePlayer: React.FC<Props> = (p) => {
 
   useEffect(() => {
     poke();
+    setStreamError(null);
     setToast(p.title);
     const id = window.setTimeout(() => setToast(''), 1800);
     return () => {
@@ -117,6 +129,13 @@ export const MobilePlayer: React.FC<Props> = (p) => {
     else if (v?.requestFullscreen) v.requestFullscreen();
   };
 
+  const handleSheetScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (visibleCount < p.channels.length && el.scrollHeight - el.scrollTop - el.clientHeight < 300) {
+      setVisibleCount((v) => Math.min(p.channels.length, v + CHANNEL_BATCH));
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black select-none"
@@ -133,8 +152,46 @@ export const MobilePlayer: React.FC<Props> = (p) => {
         {...({ 'webkit-playsinline': 'true' } as object)}
       />
 
+      {/* Stream playback error card */}
+      {streamError && !sheet && (
+        <div
+          className="absolute inset-0 z-10 flex items-center justify-center p-6"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="glass-strong rounded-3xl p-5 max-w-xs w-full text-center space-y-3">
+            <AlertCircle className="w-8 h-8 text-amber-400 mx-auto" />
+            <div className="font-semibold text-base truncate">{p.title}</div>
+            <p className="text-xs text-white/75">{streamError}</p>
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                onClick={() => {
+                  setStreamError(null);
+                  setReloadKey((k) => k + 1);
+                }}
+                className="btn-pill pill-active w-full text-sm font-semibold"
+              >
+                Erneut versuchen
+              </button>
+              <div className="flex gap-2">
+                {p.live && (
+                  <button
+                    onClick={() => p.onZap(1)}
+                    className="btn-pill flex-1 text-xs font-semibold"
+                  >
+                    Nächster
+                  </button>
+                )}
+                <button onClick={p.onClose} className="btn-pill flex-1 text-xs font-semibold">
+                  Zurück
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* zap toast */}
-      {toast && (
+      {toast && !streamError && (
         <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 glass-strong rounded-2xl px-6 py-3 text-lg font-semibold pointer-events-none">
           {toast}
         </div>
@@ -167,18 +224,20 @@ export const MobilePlayer: React.FC<Props> = (p) => {
           </div>
 
           {/* center play/pause */}
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                togglePlay();
-              }}
-              className="pointer-events-auto w-20 h-20 rounded-full glass-strong flex items-center justify-center active:scale-95 transition"
-              aria-label={playing ? 'Pause' : 'Abspielen'}
-            >
-              {playing ? <Pause className="w-9 h-9 fill-white" /> : <Play className="w-9 h-9 fill-white ml-1" />}
-            </button>
-          </div>
+          {!streamError && (
+            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  togglePlay();
+                }}
+                className="pointer-events-auto w-20 h-20 rounded-full glass-strong flex items-center justify-center active:scale-95 transition"
+                aria-label={playing ? 'Pause' : 'Abspielen'}
+              >
+                {playing ? <Pause className="w-9 h-9 fill-white" /> : <Play className="w-9 h-9 fill-white ml-1" />}
+              </button>
+            </div>
+          )}
 
           {/* bottom bar */}
           <div
@@ -314,31 +373,57 @@ export const MobilePlayer: React.FC<Props> = (p) => {
                 })}
               </div>
             ) : (
-              <div className="overflow-y-auto px-3 py-2.5 space-y-1.5 overscroll-contain">
-                {p.channels.map((c) => {
-                  const on = c.id === p.active?.id;
-                  return (
-                    <button
-                      key={c.id}
-                      onClick={() => {
-                        p.onSelectChannel(c);
-                        setSheet(false);
-                      }}
-                      className={`w-full text-left px-3 py-3 rounded-2xl min-h-[56px] active:scale-[0.98] transition ${
-                        on ? 'pill-active' : 'bg-white/5'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3">
-                        <span className="text-xs opacity-60 w-8 shrink-0 text-right tabular-nums">{c.number}</span>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-sm font-semibold truncate">{c.name}</div>
-                          <div className="text-xs opacity-70 truncate">{c.show || c.group}</div>
-                        </div>
-                        {p.favorites.has(c.id) && <Star className="w-4 h-4 fill-yellow-400 text-yellow-400 shrink-0" />}
-                      </div>
+              <div className="overflow-y-auto px-3 py-2.5 space-y-1.5 overscroll-contain" onScroll={handleSheetScroll}>
+                {visibleChannels.length === 0 ? (
+                  <div className="text-center text-white/55 py-10 text-sm space-y-3">
+                    <p>Keine Sender in „{p.group}“.</p>
+                    <button onClick={() => setShowGroups(true)} className="chip text-xs font-semibold">
+                      Andere Gruppe wählen
                     </button>
-                  );
-                })}
+                  </div>
+                ) : (
+                  <>
+                    {visibleChannels.map((c) => {
+                      const on = c.id === p.active?.id;
+                      return (
+                        <button
+                          key={c.id}
+                          onClick={() => {
+                            p.onSelectChannel(c);
+                            setSheet(false);
+                          }}
+                          className={`w-full text-left px-3 py-3 rounded-2xl min-h-[56px] active:scale-[0.98] transition ${
+                            on ? 'pill-active' : 'bg-white/5'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3">
+                            <span className="text-xs opacity-60 w-7 shrink-0 text-right tabular-nums">{c.number}</span>
+                            <div className="w-9 h-9 rounded-lg bg-white/10 shrink-0 flex items-center justify-center overflow-hidden">
+                              {c.logoUrl ? (
+                                <img src={c.logoUrl} alt="" className="w-8 h-8 object-contain" loading="lazy" />
+                              ) : (
+                                <Tv className="w-4 h-4 opacity-60" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-sm font-semibold truncate">{c.name}</div>
+                              <div className="text-xs opacity-70 truncate">{c.show || c.group}</div>
+                            </div>
+                            {p.favorites.has(c.id) && <Star className="w-4 h-4 fill-yellow-400 text-yellow-400 shrink-0" />}
+                          </div>
+                        </button>
+                      );
+                    })}
+                    {visibleCount < p.channels.length && (
+                      <button
+                        onClick={() => setVisibleCount((v) => Math.min(p.channels.length, v + CHANNEL_BATCH))}
+                        className="w-full py-3 rounded-2xl bg-white/10 text-xs font-semibold text-white/80"
+                      >
+                        Mehr laden ({visibleCount} / {p.channels.length})
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -347,3 +432,4 @@ export const MobilePlayer: React.FC<Props> = (p) => {
     </div>
   );
 };
+

@@ -1,10 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, Clapperboard, Film, Play, Radio, RefreshCw, Search, Settings, Star, Tv } from 'lucide-react';
+import { Check, ChevronLeft, Clapperboard, Film, Play, Plus, Radio, RefreshCw, Search, Settings, Star, Tv } from 'lucide-react';
 import { MobilePlayer } from './components/MobilePlayer';
-import { attachEpgToChannels, loadXtream, loadXtreamSeriesEpisodes, parseM3uWithMeta, parseXmltv, xtreamXmltvUrl } from './parsers';
+import {
+  attachEpgToChannels,
+  fetchTextMaybeGzip,
+  loadXtream,
+  loadXtreamSeriesEpisodes,
+  parseM3uWithMeta,
+  parseXmltv,
+  xtreamXmltvUrl
+} from './parsers';
 import { DEMO_CHANNELS, DEMO_VOD } from './sampleData';
 import { AppTab, Channel, ColorThemeId, PlaylistConfig, PlaylistType, VodItem } from './types';
 import { useClock } from './hooks';
+
+const CHANNEL_BATCH = 200;
 
 const TABS: { id: AppTab; label: string; icon: React.ReactNode }[] = [
   { id: 'live', label: 'Live TV', icon: <Radio size={24} /> },
@@ -29,6 +39,204 @@ interface PlayState {
   live: boolean;
 }
 
+const MobilePoster: React.FC<{
+  v: VodItem;
+  rank?: number;
+  onOpen: (item: VodItem) => void;
+}> = ({ v, rank, onOpen }) => (
+  <button
+    onClick={() => onOpen(v)}
+    className={`poster-card text-left active:scale-95 transition-transform ${rank != null ? 'w-[126px] shrink-0' : 'w-full'}`}
+  >
+    <div
+      className={`aspect-[2/3] rounded-2xl overflow-hidden relative flex flex-col justify-end p-2.5 border border-white/10 bg-gradient-to-b ${
+        v.gradient || 'from-slate-700/60 to-zinc-950'
+      }`}
+    >
+      {v.posterUrl && (
+        <img src={v.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover" loading="lazy" />
+      )}
+      <div
+        className="absolute inset-0"
+        style={{
+          background:
+            rank != null
+              ? 'linear-gradient(180deg, rgba(0,0,0,0.65) 0%, transparent 40%, rgba(0,0,0,0.88) 100%)'
+              : 'linear-gradient(180deg, transparent 40%, rgba(0,0,0,0.8) 100%)'
+        }}
+      />
+      {rank != null && (
+        <span className="absolute top-1.5 left-2.5 text-2xl font-black text-white drop-shadow leading-none">{rank}</span>
+      )}
+      <div className="relative text-center">
+        {!v.posterUrl && <div className="font-bold leading-tight text-sm drop-shadow uppercase">{v.title}</div>}
+        {rank != null && <div className="text-[11px] text-white/80 truncate">{v.genre}</div>}
+      </div>
+    </div>
+    {rank == null && (
+      <div className="mt-1.5 text-xs text-white/75 truncate px-0.5 font-medium">{v.title}</div>
+    )}
+  </button>
+);
+
+const MobileVodTab: React.FC<{
+  t: 'movie' | 'series';
+  vod: VodItem[];
+  genre: string;
+  watchlist: Set<string>;
+  onGenre: (g: string) => void;
+  onOpen: (v: VodItem) => void;
+  onToggleWatchlist: (id: string) => void;
+}> = ({ t, vod, genre, watchlist, onGenre, onOpen, onToggleWatchlist }) => {
+  const [heroIdx, setHeroIdx] = useState(0);
+  const items = useMemo(() => vod.filter((v) => v.type === t), [vod, t]);
+  const genres = useMemo(
+    () => ['Alle', 'Merkliste', ...Array.from(new Set(items.map((v) => v.genre)))],
+    [items]
+  );
+  const heroList = useMemo(() => items.slice(0, 6), [items]);
+  const top10 = useMemo(
+    () => [...items].sort((a, b) => (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0)).slice(0, 10),
+    [items]
+  );
+  const newest = useMemo(
+    () => [...items].sort((a, b) => (parseInt(b.year, 10) || 0) - (parseInt(a.year, 10) || 0)).slice(0, 15),
+    [items]
+  );
+  const filtered = useMemo(() => {
+    if (genre === 'Alle') return items;
+    if (genre === 'Merkliste') return items.filter((v) => watchlist.has(v.id));
+    return items.filter((v) => v.genre === genre);
+  }, [items, genre, watchlist]);
+
+  useEffect(() => {
+    setHeroIdx(0);
+  }, [t]);
+
+  const heroItem = heroList[heroIdx % Math.max(1, heroList.length)];
+  const plural = t === 'series' ? 'Serien' : 'Filme';
+  const singular = t === 'series' ? 'Serie' : 'Film';
+
+  return (
+    <div className="space-y-5 pb-4">
+      {/* Hero Showcase Banner (IMG_5048–5050) */}
+      {genre === 'Alle' && heroItem && (
+        <div
+          className={`relative mx-4 rounded-3xl overflow-hidden border border-white/15 px-5 py-7 flex flex-col items-center text-center gap-2 bg-gradient-to-br ${
+            heroItem.gradient || 'from-slate-700/60 to-zinc-950'
+          }`}
+        >
+          {heroItem.posterUrl && (
+            <img src={heroItem.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover opacity-40" />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-b from-black/25 via-black/60 to-black/95" />
+          <div className="relative z-10 flex flex-col items-center gap-2 w-full">
+            <span className="text-[10px] font-semibold px-2.5 py-0.5 rounded-full bg-white/15 border border-white/25">
+              {t === 'series' ? 'Neue Folge' : 'Neu'}
+            </span>
+            <h2 className="text-3xl font-black uppercase tracking-tight leading-none">{heroItem.title}</h2>
+            <p className="text-xs text-white/75">{singular} · {heroItem.genre} · {heroItem.year}</p>
+            {heroItem.synopsis && (
+              <p className="text-xs text-white/70 line-clamp-2 max-w-xs">{heroItem.synopsis}</p>
+            )}
+            <div className="flex items-center gap-2.5 mt-1.5">
+              <button
+                onClick={() => onOpen(heroItem)}
+                className="px-5 py-2.5 rounded-full bg-white text-black text-sm font-semibold flex items-center gap-1.5 active:scale-95 transition-transform"
+              >
+                <Play size={16} fill="currentColor" /> {t === 'series' ? 'Wiedergeben' : 'Weitere Infos'}
+              </button>
+              <button
+                onClick={() => onToggleWatchlist(heroItem.id)}
+                aria-label="Merkliste"
+                className={`w-10 h-10 rounded-full border flex items-center justify-center active:scale-95 transition-transform ${
+                  watchlist.has(heroItem.id)
+                    ? 'bg-white text-black border-white'
+                    : 'bg-white/20 border-white/25 text-white'
+                }`}
+              >
+                {watchlist.has(heroItem.id) ? <Check size={18} /> : <Plus size={20} />}
+              </button>
+            </div>
+            {heroList.length > 1 && (
+              <div className="flex items-center gap-1.5 mt-1.5">
+                {heroList.map((_, i) => (
+                  <button
+                    key={i}
+                    onClick={() => setHeroIdx(i)}
+                    aria-label={`Banner ${i + 1}`}
+                    className={`h-1.5 rounded-full transition-all ${i === heroIdx % heroList.length ? 'w-5 bg-white' : 'w-1.5 bg-white/35'}`}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Genre Chips */}
+      <div className="flex gap-2 overflow-x-auto no-scrollbar px-4">
+        {genres.map((g) => (
+          <button key={g} onClick={() => onGenre(g)} className={`chip ${genre === g ? 'pill-active' : ''}`}>
+            {g}
+          </button>
+        ))}
+      </div>
+
+      {genre === 'Alle' ? (
+        <>
+          <section className="space-y-2.5">
+            <div className="px-4">
+              <h3 className="text-lg font-bold">{t === 'series' ? 'Must-See Serien ›' : 'Highlights ›'}</h3>
+            </div>
+            <div className="flex gap-3 overflow-x-auto no-scrollbar px-4 pb-1">
+              {items.slice(0, 15).map((v) => (
+                <div key={`mhl_${v.id}`} className="w-[122px] shrink-0">
+                  <MobilePoster v={v} onOpen={onOpen} />
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="space-y-2.5">
+            <div className="px-4">
+              <h3 className="text-lg font-bold">Top 10 {plural} ›</h3>
+            </div>
+            <div className="flex gap-3 overflow-x-auto no-scrollbar px-4 pb-1">
+              {top10.map((v, i) => (
+                <MobilePoster key={`mtop_${v.id}`} v={v} rank={i + 1} onOpen={onOpen} />
+              ))}
+            </div>
+          </section>
+
+          <section className="space-y-2.5">
+            <div className="px-4">
+              <h3 className="text-lg font-bold">Neue {plural} ›</h3>
+            </div>
+            <div className="flex gap-3 overflow-x-auto no-scrollbar px-4 pb-1">
+              {newest.map((v) => (
+                <div key={`mnew_${v.id}`} className="w-[122px] shrink-0">
+                  <MobilePoster v={v} onOpen={onOpen} />
+                </div>
+              ))}
+            </div>
+          </section>
+        </>
+      ) : filtered.length === 0 ? (
+        <p className="text-center text-white/50 py-10 text-sm">
+          {genre === 'Merkliste' ? 'Noch nichts auf der Merkliste.' : `Keine ${plural} in „${genre}“.`}
+        </p>
+      ) : (
+        <div className="grid grid-cols-2 gap-x-3 gap-y-4 px-4">
+          {filtered.slice(0, 300).map((v) => (
+            <MobilePoster key={v.id} v={v} onOpen={onOpen} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export default function MobileApp() {
   const clock = useClock();
   const [tab, setTab] = useState<AppTab>('live');
@@ -37,6 +245,7 @@ export default function MobileApp() {
   const [group, setGroup] = useState('Alle');
   const [genre, setGenre] = useState('Alle');
   const [query, setQuery] = useState('');
+  const [visibleCount, setVisibleCount] = useState(CHANNEL_BATCH);
   const [theme, setTheme] = useState<ColorThemeId>(() => {
     try {
       return JSON.parse(localStorage.getItem('tivi_design') || '{}').colorTheme || 'tivimate_midnight';
@@ -46,7 +255,16 @@ export default function MobileApp() {
   });
   const [favs, setFavs] = useState<Set<string>>(() => {
     try {
-      return new Set(JSON.parse(localStorage.getItem('tivi_favs') || '[]'));
+      const parsed = JSON.parse(localStorage.getItem('tivi_favs') || '[]');
+      return new Set(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const [watchlist, setWatchlist] = useState<Set<string>>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('tivi_watchlist') || '[]');
+      return new Set(Array.isArray(parsed) ? parsed : []);
     } catch {
       return new Set();
     }
@@ -54,6 +272,8 @@ export default function MobileApp() {
   const [play, setPlay] = useState<PlayState | null>(null);
   const [activeCh, setActiveCh] = useState<Channel | null>(null);
   const [detail, setDetail] = useState<VodItem | null>(null);
+  const [detailSeason, setDetailSeason] = useState<number>(1);
+  const [loadingEps, setLoadingEps] = useState(false);
   const [cfg, setCfg] = useState<PlaylistConfig>(() => {
     const def: PlaylistConfig = {
       type: 'demo',
@@ -68,7 +288,8 @@ export default function MobileApp() {
       loadEpg: true,
     };
     try {
-      return { ...def, ...JSON.parse(localStorage.getItem('tivi_playlist') || '{}') };
+      const parsed = JSON.parse(localStorage.getItem('tivi_playlist') || '{}');
+      return parsed && typeof parsed === 'object' ? { ...def, ...parsed } : def;
     } catch {
       return def;
     }
@@ -80,7 +301,7 @@ export default function MobileApp() {
     document.documentElement.dataset.theme = theme;
     try {
       const prev = JSON.parse(localStorage.getItem('tivi_design') || '{}');
-      localStorage.setItem('tivi_design', JSON.stringify({ ...prev, colorTheme: theme }));
+      localStorage.setItem('tivi_design', JSON.stringify({ ...(prev && typeof prev === 'object' ? prev : {}), colorTheme: theme }));
     } catch {}
   }, [theme]);
 
@@ -102,6 +323,11 @@ export default function MobileApp() {
       ),
     [channels, group, favs]
   );
+  const visibleList = useMemo(() => list.slice(0, visibleCount), [list, visibleCount]);
+
+  useEffect(() => {
+    setVisibleCount(CHANNEL_BATCH);
+  }, [group, channels]);
 
   const toggleFav = (id: string) => {
     setFavs((prev) => {
@@ -112,29 +338,48 @@ export default function MobileApp() {
     });
   };
 
+  const toggleWatchlist = (id: string) => {
+    setWatchlist((prev) => {
+      const n = new Set(prev);
+      n.has(id) ? n.delete(id) : n.add(id);
+      localStorage.setItem('tivi_watchlist', JSON.stringify([...n]));
+      return n;
+    });
+  };
+
   const playChannel = (c: Channel) => {
     setActiveCh(c);
-    setPlay({ url: c.streamUrl, title: c.name, subtitle: c.show ?? '', live: true });
+    setPlay({ url: c.streamUrl, title: c.name, subtitle: c.show ?? c.group, live: true });
   };
 
   const zap = (d: number) => {
     const l = list.length ? list : channels;
+    if (!l.length) return;
     const i = Math.max(0, l.findIndex((c) => c.id === activeCh?.id));
     playChannel(l[(i + d + l.length) % l.length]);
   };
 
   const playVod = (title: string, subtitle: string, url: string) => {
+    if (!url) return;
     setActiveCh(null);
     setPlay({ url, title, subtitle, live: false });
   };
 
   const openDetail = async (item: VodItem) => {
     setDetail(item);
+    const firstSeason = item.episodes?.[0]?.season ?? 1;
+    setDetailSeason(firstSeason);
     if (item.type === 'series' && (!item.episodes || !item.episodes.length) && cfg.type === 'xtream' && item.id.startsWith('ser_')) {
+      setLoadingEps(true);
       try {
         const eps = await loadXtreamSeriesEpisodes(cfg, item.id.slice(4));
+        if (eps.length) setDetailSeason(eps[0].season);
         setDetail((cur) => (cur?.id === item.id ? { ...cur, episodes: eps } : cur));
-      } catch {}
+      } catch {
+        // Ignore episode fetch failure
+      } finally {
+        setLoadingEps(false);
+      }
     }
   };
 
@@ -149,42 +394,45 @@ export default function MobileApp() {
         setCfg((p) => ({ ...p, lastSyncedAt: syncedAt }));
         setStatus(`Demo-Daten geladen (${DEMO_CHANNELS.length} Sender)`);
       } else if (target.type === 'm3u') {
-        const res = await fetch(target.m3uUrl.trim());
-        const { channels: parsed, detectedEpgUrl } = parseM3uWithMeta(await res.text());
-        if (!parsed.length) throw new Error('Keine Sender gefunden');
+        if (!target.m3uUrl.trim()) throw new Error('Bitte gib eine M3U-URL ein');
+        const raw = await fetchTextMaybeGzip(target.m3uUrl.trim());
+        const { channels: parsed, detectedEpgUrl } = parseM3uWithMeta(raw);
+        if (!parsed.length) throw new Error('Keine Sender in der M3U gefunden');
         let loaded = parsed;
         const epgUrl = target.epgUrl.trim() || detectedEpgUrl || '';
         if (target.loadEpg !== false && epgUrl) {
+          setStatus(`${parsed.length} Sender geladen · Lade EPG …`);
           try {
-            const eRes = await fetch(epgUrl);
-            if (eRes.ok) {
-              const keys = new Set<string>();
-              parsed.forEach((c) => {
-                if (c.tvgId) keys.add(c.tvgId.toLowerCase());
-                keys.add(c.name.toLowerCase());
-              });
-              loaded = attachEpgToChannels(parsed, parseXmltv(await eRes.text(), keys));
-            }
+            const xml = await fetchTextMaybeGzip(epgUrl);
+            const keys = new Set<string>();
+            parsed.forEach((c) => {
+              if (c.tvgId) keys.add(c.tvgId.toLowerCase());
+              keys.add(c.name.toLowerCase());
+            });
+            loaded = attachEpgToChannels(parsed, parseXmltv(xml, keys));
           } catch {}
         }
         setChannels(loaded);
         setCfg((p) => ({ ...p, epgUrl, lastSyncedAt: syncedAt }));
         setStatus(`${loaded.length} Sender komplett geladen`);
       } else {
+        if (!target.xtreamHost.trim() || !target.xtreamUser.trim()) {
+          throw new Error('Bitte Server-URL, Benutzername und Passwort eingeben');
+        }
         const r = await loadXtream(target, setStatus);
+        if (!r.channels.length) throw new Error('Keine Live-Sender vom Xtream-Server erhalten');
         let loaded = r.channels;
         const epgUrl = target.epgUrl.trim() || xtreamXmltvUrl(target);
         if (target.loadEpg !== false && epgUrl) {
+          setStatus(`${r.channels.length} Sender · Lade EPG …`);
           try {
-            const eRes = await fetch(epgUrl);
-            if (eRes.ok) {
-              const keys = new Set<string>();
-              r.channels.forEach((c) => {
-                if (c.tvgId) keys.add(c.tvgId.toLowerCase());
-                keys.add(c.name.toLowerCase());
-              });
-              loaded = attachEpgToChannels(r.channels, parseXmltv(await eRes.text(), keys));
-            }
+            const xml = await fetchTextMaybeGzip(epgUrl);
+            const keys = new Set<string>();
+            r.channels.forEach((c) => {
+              if (c.tvgId) keys.add(c.tvgId.toLowerCase());
+              keys.add(c.name.toLowerCase());
+            });
+            loaded = attachEpgToChannels(r.channels, parseXmltv(xml, keys));
           } catch {}
         }
         setChannels(loaded);
@@ -194,174 +442,24 @@ export default function MobileApp() {
       }
       setGroup('Alle');
     } catch (e) {
-      setStatus('Fehler: ' + (e as Error).message + ' (evtl. CORS – Server muss Browser-Zugriff erlauben)');
+      const msg = (e as Error)?.message || 'Verbindung fehlgeschlagen';
+      const isWebPwa = /^https?:$/i.test(window.location.protocol);
+      setStatus(`Fehler: ${msg}${isWebPwa && /fetch|load failed|network/i.test(msg) ? ' (evtl. CORS – in der iOS-App ohne CORS)' : ''}`);
     }
     setLoading(false);
   };
 
-  const vodOfType = (t: 'movie' | 'series') => vod.filter((v) => v.type === t);
-  const genres = (t: 'movie' | 'series') => ['Alle', ...Array.from(new Set(vodOfType(t).map((v) => v.genre)))];
-
-  const [heroIdx, setHeroIdx] = useState(0);
-
-  const Poster = ({ v, rank }: { v: VodItem; rank?: number }) => (
-    <button onClick={() => openDetail(v)} className={`poster-card text-left active:scale-95 transition-transform ${rank != null ? 'w-[126px] shrink-0' : ''}`}>
-      <div
-        className="aspect-[2/3] rounded-2xl overflow-hidden relative flex flex-col justify-end p-2.5"
-        style={{ background: v.gradient || 'linear-gradient(160deg,#3a3a4a,#15151c)' }}
-      >
-        {v.posterUrl && (
-          <img src={v.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover" loading="lazy" />
-        )}
-        <div
-          className="absolute inset-0"
-          style={{
-            background:
-              rank != null
-                ? 'linear-gradient(180deg, rgba(0,0,0,0.65) 0%, transparent 40%, rgba(0,0,0,0.88) 100%)'
-                : 'linear-gradient(180deg, transparent 40%, rgba(0,0,0,0.8) 100%)'
-          }}
-        />
-        {rank != null && (
-          <span className="absolute top-1.5 left-2.5 text-2xl font-black text-white drop-shadow leading-none">{rank}</span>
-        )}
-        <div className="relative text-center">
-          {!v.posterUrl && <div className="font-bold leading-tight text-sm drop-shadow uppercase">{v.title}</div>}
-          {rank != null && <div className="text-[11px] text-white/80 truncate">{v.genre}</div>}
-        </div>
-      </div>
-      {rank == null && (
-        <div className="mt-1.5 text-xs text-white/75 truncate px-0.5 font-medium">{v.title}</div>
-      )}
-    </button>
-  );
-
-  const VodTab = ({ t }: { t: 'movie' | 'series' }) => {
-    const items = vodOfType(t);
-    const heroList = items.slice(0, 6);
-    const heroItem = heroList[heroIdx % Math.max(1, heroList.length)];
-    const top10 = [...items].sort((a, b) => (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0)).slice(0, 10);
-    const plural = t === 'series' ? 'Serien' : 'Filme';
-    const singular = t === 'series' ? 'Serie' : 'Film';
-
-    return (
-      <div className="space-y-5 pb-4">
-        {/* Hero Showcase Banner (IMG_5048–5050) */}
-        {genre === 'Alle' && heroItem && (
-          <div
-            className="relative mx-4 rounded-3xl overflow-hidden border border-white/15 px-5 py-7 flex flex-col items-center text-center gap-2"
-            style={{ background: heroItem.gradient || 'linear-gradient(160deg,#2d2d3d,#0a0a0d)' }}
-          >
-            {heroItem.posterUrl && (
-              <img src={heroItem.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover opacity-40" />
-            )}
-            <div className="absolute inset-0 bg-gradient-to-b from-black/25 via-black/60 to-black/95" />
-            <div className="relative z-10 flex flex-col items-center gap-2 w-full">
-              <span className="text-[10px] font-semibold px-2.5 py-0.5 rounded-full bg-white/15 border border-white/25">
-                {t === 'series' ? 'Neue Folge' : 'Neu'}
-              </span>
-              <h2 className="text-3xl font-black uppercase tracking-tight leading-none">{heroItem.title}</h2>
-              <p className="text-xs text-white/75">{singular} · {heroItem.genre} · {heroItem.year}</p>
-              {heroItem.synopsis && (
-                <p className="text-xs text-white/70 line-clamp-2 max-w-xs">{heroItem.synopsis}</p>
-              )}
-              <div className="flex items-center gap-2.5 mt-1.5">
-                <button
-                  onClick={() => openDetail(heroItem)}
-                  className="px-5 py-2.5 rounded-full bg-white text-black text-sm font-semibold flex items-center gap-1.5 active:scale-95 transition-transform"
-                >
-                  <Play size={16} fill="currentColor" /> {t === 'series' ? 'Wiedergeben' : 'Weitere Infos'}
-                </button>
-                <button
-                  onClick={() => openDetail(heroItem)}
-                  className="w-10 h-10 rounded-full bg-white/20 border border-white/25 flex items-center justify-center text-xl font-light"
-                >
-                  +
-                </button>
-              </div>
-              {heroList.length > 1 && (
-                <div className="flex items-center gap-1.5 mt-1.5">
-                  {heroList.map((_, i) => (
-                    <button
-                      key={i}
-                      onClick={() => setHeroIdx(i)}
-                      className={`h-1.5 rounded-full transition-all ${i === heroIdx % heroList.length ? 'w-5 bg-white' : 'w-1.5 bg-white/35'}`}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Genre Chips */}
-        <div className="flex gap-2 overflow-x-auto no-scrollbar px-4">
-          {genres(t).map((g) => (
-            <button key={g} onClick={() => setGenre(g)} className={`chip ${genre === g ? 'pill-active' : ''}`}>
-              {g}
-            </button>
-          ))}
-        </div>
-
-        {genre === 'Alle' ? (
-          <>
-            <section className="space-y-2.5">
-              <div className="px-4">
-                <h3 className="text-lg font-bold">{t === 'series' ? 'Must-See Serien ›' : 'Highlights ›'}</h3>
-              </div>
-              <div className="flex gap-3 overflow-x-auto no-scrollbar px-4 pb-1">
-                {items.slice(0, 15).map((v) => (
-                  <div key={`mhl_${v.id}`} className="w-[122px] shrink-0">
-                    <Poster v={v} />
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            <section className="space-y-2.5">
-              <div className="px-4">
-                <h3 className="text-lg font-bold">Top 10 {plural} ›</h3>
-              </div>
-              <div className="flex gap-3 overflow-x-auto no-scrollbar px-4 pb-1">
-                {top10.map((v, i) => (
-                  <Poster key={`mtop_${v.id}`} v={v} rank={i + 1} />
-                ))}
-              </div>
-            </section>
-
-            <section className="space-y-2.5">
-              <div className="px-4">
-                <h3 className="text-lg font-bold">Neue {plural} ›</h3>
-              </div>
-              <div className="flex gap-3 overflow-x-auto no-scrollbar px-4 pb-1">
-                {[...items].sort((a, b) => (parseInt(b.year, 10) || 0) - (parseInt(a.year, 10) || 0)).slice(0, 15).map((v) => (
-                  <div key={`mnew_${v.id}`} className="w-[122px] shrink-0">
-                    <Poster v={v} />
-                  </div>
-                ))}
-              </div>
-            </section>
-          </>
-        ) : (
-          <div className="grid grid-cols-2 gap-x-3 gap-y-4 px-4">
-            {items
-              .filter((v) => v.genre === genre)
-              .map((v) => (
-                <Poster key={v.id} v={v} />
-              ))}
-          </div>
-        )}
-      </div>
-    );
-  };
-
   const q = query.trim().toLowerCase();
-  const results = q
-    ? {
-        ch: channels.filter((c) => c.name.toLowerCase().includes(q) || (c.show ?? '').toLowerCase().includes(q)),
-        vod: vod.filter((v) => v.title.toLowerCase().includes(q)),
-      }
-    : null;
+  const results = useMemo(
+    () =>
+      q
+        ? {
+            ch: channels.filter((c) => c.name.toLowerCase().includes(q) || (c.show ?? '').toLowerCase().includes(q) || c.group.toLowerCase().includes(q)).slice(0, 80),
+            vod: vod.filter((v) => v.title.toLowerCase().includes(q) || v.genre.toLowerCase().includes(q)).slice(0, 60),
+          }
+        : null,
+    [q, channels, vod]
+  );
 
   const titles: Record<AppTab, string> = {
     live: 'Live TV',
@@ -372,6 +470,25 @@ export default function MobileApp() {
   };
 
   const hero = list[0];
+  const detailSeasons = useMemo(
+    () => Array.from(new Set((detail?.episodes || []).map((e) => e.season))).sort((a, b) => a - b),
+    [detail]
+  );
+  const detailEpisodes = useMemo(
+    () =>
+      detailSeasons.length > 1
+        ? (detail?.episodes || []).filter((e) => e.season === detailSeason)
+        : detail?.episodes || [],
+    [detail, detailSeasons.length, detailSeason]
+  );
+
+  const handleMainScroll = (e: React.UIEvent<HTMLElement>) => {
+    if (tab !== 'live') return;
+    const el = e.currentTarget;
+    if (visibleCount < list.length && el.scrollHeight - el.scrollTop - el.clientHeight < 400) {
+      setVisibleCount((v) => Math.min(list.length, v + CHANNEL_BATCH));
+    }
+  };
 
   return (
     <div className="h-[100dvh] flex flex-col overflow-hidden">
@@ -380,10 +497,17 @@ export default function MobileApp() {
         <span className="text-white/60 text-sm pb-1 tabular-nums">{clock}</span>
       </header>
 
-      <main className="flex-1 overflow-y-auto overscroll-contain pt-2" style={{ paddingBottom: 'calc(84px + env(safe-area-inset-bottom))' }}>
+      <main
+        className="flex-1 overflow-y-auto overscroll-contain pt-2"
+        style={{ paddingBottom: 'calc(84px + env(safe-area-inset-bottom))' }}
+        onScroll={handleMainScroll}
+      >
         {tab === 'live' && (
           <>
-            <div className="sticky top-0 z-10 flex gap-2 overflow-x-auto no-scrollbar px-4 py-2 bg-[#0a0a0d]/80 backdrop-blur-xl">
+            <div
+              className="sticky top-0 z-10 flex gap-2 overflow-x-auto no-scrollbar px-4 py-2 backdrop-blur-xl"
+              style={{ background: 'color-mix(in srgb, var(--tivi-bg) 84%, transparent)' }}
+            >
               {groups.map((g) => (
                 <button key={g} onClick={() => setGroup(g)} className={`chip ${group === g ? 'pill-active' : ''}`}>
                   {g}
@@ -396,24 +520,33 @@ export default function MobileApp() {
                 className="glass mx-4 mt-2 mb-3 rounded-3xl p-5 w-[calc(100%-2rem)] text-left active:scale-[0.98] transition-transform"
               >
                 <div className="text-[11px] uppercase tracking-widest text-white/60 mb-1">Jetzt live · {hero.name}</div>
-                <div className="text-2xl font-bold leading-tight">{hero.show}</div>
-                <div className="text-sm text-white/60 mt-1">{hero.timeRange}</div>
+                <div className="text-2xl font-bold leading-tight">{hero.show || hero.name}</div>
+                <div className="text-sm text-white/60 mt-1">{hero.timeRange || hero.group}</div>
                 <div className="btn-pill pill-active mt-4 w-full font-semibold">
                   <Play size={18} fill="currentColor" /> Ansehen
                 </div>
               </button>
             )}
             <ul className="px-4 space-y-2">
-              {list.map((c) => (
+              {visibleList.map((c) => (
                 <li key={c.id} className="glass rounded-2xl flex items-stretch overflow-hidden">
                   <button onClick={() => playChannel(c)} className="flex-1 min-h-[64px] flex items-center gap-3 p-3 text-left active:bg-white/10 min-w-0">
-                    <span className="w-9 text-center text-white/50 tabular-nums font-semibold">{c.number}</span>
+                    <span className="w-8 text-center text-white/50 tabular-nums font-semibold text-xs shrink-0">{c.number}</span>
+                    <span className="w-9 h-9 rounded-lg bg-white/10 shrink-0 flex items-center justify-center overflow-hidden">
+                      {c.logoUrl ? (
+                        <img src={c.logoUrl} alt="" className="w-8 h-8 object-contain" loading="lazy" />
+                      ) : (
+                        <Tv size={16} className="opacity-60" />
+                      )}
+                    </span>
                     <span className="min-w-0 flex-1">
                       <span className="block font-semibold truncate">{c.name}</span>
-                      <span className="block text-sm text-white/60 truncate">{c.show}</span>
-                      <span className="block h-1 mt-1.5 rounded-full bg-white/15 overflow-hidden">
-                        <span className="block h-full bg-white" style={{ width: `${c.progress}%` }} />
-                      </span>
+                      <span className="block text-sm text-white/60 truncate">{c.show || c.group}</span>
+                      {c.progress != null && (
+                        <span className="block h-1 mt-1.5 rounded-full bg-white/15 overflow-hidden">
+                          <span className="block h-full bg-white" style={{ width: `${Math.round(c.progress * 100)}%` }} />
+                        </span>
+                      )}
                     </span>
                   </button>
                   <button
@@ -425,13 +558,43 @@ export default function MobileApp() {
                   </button>
                 </li>
               ))}
+              {visibleCount < list.length && (
+                <li>
+                  <button
+                    onClick={() => setVisibleCount((v) => Math.min(list.length, v + CHANNEL_BATCH))}
+                    className="glass rounded-2xl w-full py-3.5 text-sm font-semibold text-white/80 active:bg-white/10"
+                  >
+                    Weitere Sender laden ({visibleCount} / {list.length})
+                  </button>
+                </li>
+              )}
               {!list.length && <li className="text-center text-white/50 py-10">Keine Sender in dieser Gruppe.</li>}
             </ul>
           </>
         )}
 
-        {tab === 'movies' && <VodTab t="movie" />}
-        {tab === 'series' && <VodTab t="series" />}
+        {tab === 'movies' && (
+          <MobileVodTab
+            t="movie"
+            vod={vod}
+            genre={genre}
+            watchlist={watchlist}
+            onGenre={setGenre}
+            onOpen={openDetail}
+            onToggleWatchlist={toggleWatchlist}
+          />
+        )}
+        {tab === 'series' && (
+          <MobileVodTab
+            t="series"
+            vod={vod}
+            genre={genre}
+            watchlist={watchlist}
+            onGenre={setGenre}
+            onOpen={openDetail}
+            onToggleWatchlist={toggleWatchlist}
+          />
+        )}
 
         {tab === 'search' && (
           <div className="px-4">
@@ -473,9 +636,9 @@ export default function MobileApp() {
                     <ul className="space-y-2">
                       {results.ch.map((c) => (
                         <li key={c.id}>
-                          <button onClick={() => playChannel(c)} className="glass rounded-2xl w-full min-h-[56px] px-4 text-left active:bg-white/10">
-                            <span className="font-semibold">{c.name}</span>
-                            <span className="block text-sm text-white/60 truncate">{c.show}</span>
+                          <button onClick={() => playChannel(c)} className="glass rounded-2xl w-full min-h-[56px] px-4 py-2 text-left active:bg-white/10">
+                            <span className="font-semibold block truncate">{c.name}</span>
+                            <span className="block text-sm text-white/60 truncate">{c.show || c.group}</span>
                           </button>
                         </li>
                       ))}
@@ -484,10 +647,10 @@ export default function MobileApp() {
                 )}
                 {results.vod.length > 0 && (
                   <section>
-                    <h2 className="text-sm text-white/60 mb-2">Filme & Serien</h2>
+                    <h2 className="text-sm text-white/60 mb-2">Filme &amp; Serien</h2>
                     <div className="grid grid-cols-2 gap-3">
                       {results.vod.map((v) => (
-                        <Poster key={v.id} v={v} />
+                        <MobilePoster key={v.id} v={v} onOpen={openDetail} />
                       ))}
                     </div>
                   </section>
@@ -526,8 +689,8 @@ export default function MobileApp() {
               <input className="field" placeholder="Playlist-Name" value={cfg.name || ''} onChange={(e) => setCfg({ ...cfg, name: e.target.value })} />
               {cfg.type === 'm3u' && (
                 <>
-                  <input className="field" inputMode="url" autoCapitalize="none" autoCorrect="off" placeholder="M3U-URL" value={cfg.m3uUrl} onChange={(e) => setCfg({ ...cfg, m3uUrl: e.target.value })} />
-                  <input className="field" inputMode="url" autoCapitalize="none" autoCorrect="off" placeholder="EPG-URL (optional)" value={cfg.epgUrl} onChange={(e) => setCfg({ ...cfg, epgUrl: e.target.value })} />
+                  <input className="field" inputMode="url" autoCapitalize="none" autoCorrect="off" placeholder="M3U-URL (auch .gz)" value={cfg.m3uUrl} onChange={(e) => setCfg({ ...cfg, m3uUrl: e.target.value })} />
+                  <input className="field" inputMode="url" autoCapitalize="none" autoCorrect="off" placeholder="EPG-URL (optional, auch .xml.gz)" value={cfg.epgUrl} onChange={(e) => setCfg({ ...cfg, epgUrl: e.target.value })} />
                 </>
               )}
               {cfg.type === 'xtream' && (
@@ -574,14 +737,14 @@ export default function MobileApp() {
               <ul className="text-sm text-white/70 space-y-2">
                 <li>👆 Tippen im Player: Steuerung ein/aus</li>
                 <li>↕️ Im Live-Player nach oben/unten wischen: Sender wechseln</li>
-                <li>📋 Listen-Symbol: Senderliste als Sheet</li>
+                <li>📋 Listen-Symbol: Senderliste &amp; Gruppen-Dropdown</li>
                 <li>⭐ Stern: Favorit (Gruppe „Favoriten“)</li>
                 <li>🖼 PiP-Symbol: Bild-im-Bild</li>
               </ul>
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.1.0 · Multi-Design für iPhone
+              <Tv size={14} /> TiVi v1.2.0 · Multi-Design für iPhone
             </p>
           </div>
         )}
@@ -608,8 +771,19 @@ export default function MobileApp() {
 
       {detail && (
         <div className="fixed inset-0 z-30 bg-[#0a0a0d] overflow-y-auto overscroll-contain" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
-          <div className="h-56 relative" style={{ background: detail.gradient || 'linear-gradient(160deg,#3a3a4a,#15151c)' }}>
-            <button aria-label="Zurück" onClick={() => setDetail(null)} className="btn-round glass absolute left-4" style={{ top: 'max(14px, env(safe-area-inset-top))' }}>
+          <div
+            className={`h-60 relative overflow-hidden bg-gradient-to-br ${detail.gradient || 'from-slate-700/60 to-zinc-950'}`}
+          >
+            {detail.posterUrl && (
+              <img src={detail.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover opacity-55" />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/40 to-[#0a0a0d]" />
+            <button
+              aria-label="Zurück"
+              onClick={() => setDetail(null)}
+              className="btn-round glass absolute left-4 z-10"
+              style={{ top: 'max(14px, env(safe-area-inset-top))' }}
+            >
               <ChevronLeft size={24} />
             </button>
           </div>
@@ -618,30 +792,77 @@ export default function MobileApp() {
             <p className="text-white/60 text-sm mt-1">
               {detail.year} · {detail.genre} · {detail.quality} · {detail.durationOrSeasons}
             </p>
-            <p className="text-white/80 mt-3 leading-relaxed">{detail.synopsis}</p>
-            {detail.type === 'movie' ? (
-              <button onClick={() => playVod(detail.title, detail.genre, detail.streamUrl ?? '')} className="btn-pill pill-active w-full mt-5 font-semibold">
-                <Play size={18} fill="currentColor" /> Film abspielen
+            {detail.synopsis && <p className="text-white/80 mt-3 leading-relaxed">{detail.synopsis}</p>}
+            <div className="flex gap-2.5 mt-5">
+              {detail.type === 'movie' ? (
+                <button
+                  onClick={() => playVod(detail.title, detail.genre, detail.streamUrl ?? '')}
+                  className="btn-pill pill-active flex-1 font-semibold"
+                >
+                  <Play size={18} fill="currentColor" /> Film abspielen
+                </button>
+              ) : (
+                <button
+                  onClick={() => {
+                    const first = detailEpisodes[0] || detail.episodes?.[0];
+                    if (first) {
+                      playVod(`${detail.title} S${first.season}E${first.number}`, first.title, first.streamUrl || detail.streamUrl || '');
+                    }
+                  }}
+                  disabled={!detail.episodes?.length}
+                  className="btn-pill pill-active flex-1 font-semibold disabled:opacity-50"
+                >
+                  <Play size={18} fill="currentColor" /> Abspielen
+                </button>
+              )}
+              <button
+                onClick={() => toggleWatchlist(detail.id)}
+                className={`btn-pill px-4 font-semibold ${watchlist.has(detail.id) ? 'pill-active' : ''}`}
+              >
+                {watchlist.has(detail.id) ? <Check size={18} /> : <Plus size={18} />}
               </button>
-            ) : (
-              <ul className="mt-5 space-y-2">
-                {(detail.episodes || []).map((e) => (
-                  <li key={e.id}>
-                    <button
-                      onClick={() => playVod(`${detail.title} S${e.season}E${e.number}`, e.title, e.streamUrl || detail.streamUrl || '')}
-                      className="glass rounded-2xl w-full min-h-[60px] px-4 flex items-center gap-3 text-left active:bg-white/10"
-                    >
-                      <Play size={18} />
-                      <span className="flex-1 min-w-0">
-                        <span className="block font-semibold truncate">
-                          S{e.season}E{e.number} · {e.title}
-                        </span>
-                        <span className="text-sm text-white/60">{e.duration}</span>
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+            </div>
+
+            {detail.type === 'series' && (
+              <div className="mt-5 space-y-3">
+                {detailSeasons.length > 1 && (
+                  <div className="flex gap-2 overflow-x-auto no-scrollbar">
+                    {detailSeasons.map((s) => (
+                      <button
+                        key={s}
+                        onClick={() => setDetailSeason(s)}
+                        className={`chip text-xs ${detailSeason === s ? 'pill-active font-semibold' : ''}`}
+                      >
+                        Staffel {s}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {loadingEps ? (
+                  <p className="text-sm text-white/60 py-4">Lade Episoden …</p>
+                ) : detailEpisodes.length > 0 ? (
+                  <ul className="space-y-2">
+                    {detailEpisodes.map((e) => (
+                      <li key={e.id}>
+                        <button
+                          onClick={() => playVod(`${detail.title} S${e.season}E${e.number}`, e.title, e.streamUrl || detail.streamUrl || '')}
+                          className="glass rounded-2xl w-full min-h-[60px] px-4 flex items-center gap-3 text-left active:bg-white/10"
+                        >
+                          <Play size={18} />
+                          <span className="flex-1 min-w-0">
+                            <span className="block font-semibold truncate">
+                              S{e.season}E{e.number} · {e.title}
+                            </span>
+                            <span className="text-sm text-white/60">{e.duration}</span>
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-sm text-white/50 py-4">Keine Episoden gefunden.</p>
+                )}
+              </div>
             )}
           </div>
         </div>
@@ -665,3 +886,4 @@ export default function MobileApp() {
     </div>
   );
 }
+

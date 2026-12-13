@@ -21,6 +21,7 @@ import com.tivi.app.data.model.VodType
 import com.tivi.app.data.network.XtreamClient
 import com.tivi.app.data.store.TiViPreferences
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +33,7 @@ import kotlinx.coroutines.withContext
 data class TiViUiState(
     val activeTab: AppTab = AppTab.LIVE_TV,
     val channels: List<Channel> = emptyList(),
+    val filteredChannels: List<Channel> = emptyList(),
     val groups: List<String> = listOf("Favoriten", "Alle Kanäle"),
     val epgPrograms: List<EpgProgram> = emptyList(),
     val epgByChannel: Map<String, List<EpgProgram>> = emptyMap(),
@@ -45,6 +47,7 @@ data class TiViUiState(
     val vodItems: List<VodItem> = emptyList(),
     val selectedVodGenre: String = "Alle",
     val selectedVodItem: VodItem? = null,
+    val isLoadingEpisodes: Boolean = false,
     val searchQuery: String = "",
     val playlistConfig: PlaylistConfig = PlaylistConfig(),
     val designConfig: DesignConfig = DesignConfig(),
@@ -54,19 +57,13 @@ data class TiViUiState(
     val statusMessage: String? = null,
     val loadingProgress: String? = null,
     val isLoading: Boolean = false
-) {
-    val filteredChannels: List<Channel>
-        get() = when (selectedGroup) {
-            "Favoriten" -> channels.filter { it.isFavorite }
-            "Alle Kanäle", "Alle Sender" -> channels
-            else -> channels.filter { it.group == selectedGroup }
-        }
-}
+)
 
 class TiViViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = TiViPreferences(application)
     private val xtream = XtreamClient()
+    private var loadJob: Job? = null
 
     private val initialChannels = SampleData.demoChannels
     private val initialEpg = SampleData.demoEpg()
@@ -74,6 +71,7 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(
         TiViUiState(
             channels = initialChannels,
+            filteredChannels = filterChannels(initialChannels, "Deutschland"),
             groups = buildGroups(initialChannels),
             epgPrograms = initialEpg,
             epgByChannel = indexEpg(initialEpg),
@@ -96,13 +94,17 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             prefs.favoritesFlow.collect { favs ->
+                val cur = _uiState.value
+                if (favs.isEmpty() && cur.channels.none { it.isFavorite }) return@collect
+                val updated = withContext(Dispatchers.Default) {
+                    cur.channels.map { it.copy(isFavorite = it.id in favs) }
+                }
+                val filtered = withContext(Dispatchers.Default) {
+                    filterChannels(updated, _uiState.value.selectedGroup)
+                }
                 _uiState.update { state ->
-                    if (favs.isEmpty() && state.channels.none { it.isFavorite }) state
-                    else {
-                        val updated = state.channels.map { it.copy(isFavorite = it.id in favs) }
-                        val sel = state.selectedChannel?.let { c -> updated.find { it.id == c.id } ?: c }
-                        state.copy(channels = updated, selectedChannel = sel)
-                    }
+                    val sel = state.selectedChannel?.let { c -> updated.find { it.id == c.id } ?: c }
+                    state.copy(channels = updated, filteredChannels = filtered, selectedChannel = sel)
                 }
             }
         }
@@ -129,13 +131,17 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 activeTab = tab,
                 selectedVodItem = null,
+                isLoadingEpisodes = false,
                 isPlayerFullscreen = false
             )
         }
     }
 
     fun selectGroup(group: String) {
-        _uiState.update { it.copy(selectedGroup = group) }
+        val current = _uiState.value
+        if (current.selectedGroup == group) return
+        val filtered = filterChannels(current.channels, group)
+        _uiState.update { it.copy(selectedGroup = group, filteredChannels = filtered) }
     }
 
     fun selectChannel(channel: Channel) {
@@ -188,13 +194,18 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleFavorite(channel: Channel) {
         viewModelScope.launch {
-            val updated = _uiState.value.channels.map {
-                if (it.id == channel.id) it.copy(isFavorite = !it.isFavorite) else it
+            val stateSnap = _uiState.value
+            val (updated, filtered, favIds) = withContext(Dispatchers.Default) {
+                val upd = stateSnap.channels.map {
+                    if (it.id == channel.id) it.copy(isFavorite = !it.isFavorite) else it
+                }
+                val filt = filterChannels(upd, stateSnap.selectedGroup)
+                val ids = upd.filter { it.isFavorite }.map { it.id }.toSet()
+                Triple(upd, filt, ids)
             }
-            val favIds = updated.filter { it.isFavorite }.map { it.id }.toSet()
             _uiState.update { state ->
                 val sel = state.selectedChannel?.let { c -> updated.find { it.id == c.id } ?: c }
-                state.copy(channels = updated, selectedChannel = sel)
+                state.copy(channels = updated, filteredChannels = filtered, selectedChannel = sel)
             }
             prefs.setFavorites(favIds)
         }
@@ -205,24 +216,28 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openVodDetail(item: VodItem) {
-        _uiState.update { it.copy(selectedVodItem = item) }
         val config = _uiState.value.playlistConfig
-        if (item.type == VodType.SERIES && item.episodes.isEmpty() && config.type == PlaylistType.XTREAM && item.id.startsWith("ser_")) {
+        val needsEpisodes = item.type == VodType.SERIES && item.episodes.isEmpty() && config.type == PlaylistType.XTREAM && item.id.startsWith("ser_")
+        _uiState.update { it.copy(selectedVodItem = item, isLoadingEpisodes = needsEpisodes) }
+        if (needsEpisodes) {
             viewModelScope.launch {
-                runCatching {
-                    val eps = xtream.loadSeriesEpisodes(config, item.id.removePrefix("ser_"))
-                    _uiState.update { state ->
-                        if (state.selectedVodItem?.id == item.id) {
-                            state.copy(selectedVodItem = state.selectedVodItem.copy(episodes = eps))
-                        } else state
-                    }
+                val eps = runCatching {
+                    xtream.loadSeriesEpisodes(config, item.id.removePrefix("ser_"))
+                }.getOrDefault(emptyList())
+                _uiState.update { state ->
+                    if (state.selectedVodItem?.id == item.id) {
+                        state.copy(
+                            selectedVodItem = state.selectedVodItem.copy(episodes = eps),
+                            isLoadingEpisodes = false
+                        )
+                    } else state
                 }
             }
         }
     }
 
     fun closeVodDetail() {
-        _uiState.update { it.copy(selectedVodItem = null) }
+        _uiState.update { it.copy(selectedVodItem = null, isLoadingEpisodes = false) }
     }
 
     fun playVod(item: VodItem, episode: Episode? = null) {
@@ -302,7 +317,8 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
      * Lädt beim Anlegen, Bearbeiten oder Synchronisieren IMMER die gesamte Playlist ohne Limit.
      */
     fun loadPlaylist(config: PlaylistConfig, persist: Boolean = true) {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isLoading = true,
@@ -326,6 +342,7 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
                             it.copy(
                                 playlistConfig = updatedConfig,
                                 channels = demoCh,
+                                filteredChannels = filterChannels(demoCh, "Deutschland"),
                                 groups = buildGroups(demoCh),
                                 epgPrograms = demoEpg,
                                 epgByChannel = indexEpg(demoEpg),
@@ -344,13 +361,15 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
                         if (url.isBlank()) throw IllegalArgumentException("Bitte gib eine gültige M3U-URL ein.")
                         _uiState.update { it.copy(loadingProgress = "Lade komplette M3U-Wiedergabeliste…") }
                         val parseResult = xtream.loadM3uPlaylist(url)
-                        val parsed = parseResult.channels.map { it.copy(isFavorite = it.id in favIds) }
+                        val parsed = withContext(Dispatchers.Default) {
+                            parseResult.channels.map { it.copy(isFavorite = it.id in favIds) }
+                        }
                         if (parsed.isEmpty()) throw IllegalStateException("Keine Sender in der M3U gefunden.")
 
                         val effectiveEpgUrl = config.epgUrl.trim().ifBlank { parseResult.detectedEpgUrl.orEmpty() }
                         val epg = if (config.loadEpg && effectiveEpgUrl.isNotBlank()) {
                             _uiState.update { it.copy(loadingProgress = "${parsed.size} Sender geladen • Lade EPG…") }
-                            val keys = buildChannelKeySet(parsed)
+                            val keys = withContext(Dispatchers.Default) { buildChannelKeySet(parsed) }
                             runCatching { xtream.loadXmltvEpg(effectiveEpgUrl, keys) }.getOrDefault(emptyList())
                         } else emptyList()
 
@@ -363,16 +382,18 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
                         val indexedEpg = withContext(Dispatchers.Default) { indexEpg(epg) }
                         val prevGroup = _uiState.value.selectedGroup
                         val nextGroup = if (prevGroup in newGroups) prevGroup else (parsed.firstOrNull()?.group ?: "Alle Kanäle")
+                        val filtered = withContext(Dispatchers.Default) { filterChannels(parsed, nextGroup) }
 
                         _uiState.update {
                             it.copy(
                                 playlistConfig = finalConfig,
                                 channels = parsed,
+                                filteredChannels = filtered,
                                 groups = newGroups,
                                 epgPrograms = epg,
                                 epgByChannel = indexedEpg,
                                 selectedGroup = nextGroup,
-                                selectedChannel = parsed.firstOrNull { ch -> ch.group == nextGroup } ?: parsed.firstOrNull(),
+                                selectedChannel = filtered.firstOrNull() ?: parsed.firstOrNull(),
                                 isLoading = false,
                                 loadingProgress = null,
                                 statusMessage = "${parsed.size} Sender in ${newGroups.size - 2} Gruppen" +
@@ -386,7 +407,9 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
                             throw IllegalArgumentException("Bitte Server-URL, Benutzername und Passwort eingeben.")
                         }
                         _uiState.update { it.copy(loadingProgress = "Lade alle Live-Sender (Xtream)…") }
-                        val live = xtream.loadLiveChannels(config).map { it.copy(isFavorite = it.id in favIds) }
+                        val live = withContext(Dispatchers.Default) {
+                            xtream.loadLiveChannels(config).map { it.copy(isFavorite = it.id in favIds) }
+                        }
                         if (live.isEmpty()) throw IllegalStateException("Keine Live-Sender vom Xtream-Server erhalten (Login prüfen).")
 
                         _uiState.update { it.copy(loadingProgress = "${live.size} Sender geladen • Lade alle Filme…") }
@@ -395,12 +418,14 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.update { it.copy(loadingProgress = "${live.size} Sender, ${movies.size} Filme • Lade alle Serien…") }
                         val series = runCatching { xtream.loadSeries(config) }.getOrDefault(emptyList())
 
-                        val allVod = (movies + series).map { it.copy(isInWatchlist = it.id in watchIds) }
+                        val allVod = withContext(Dispatchers.Default) {
+                            (movies + series).map { it.copy(isInWatchlist = it.id in watchIds) }
+                        }
 
                         val epgUrl = config.epgUrl.trim().ifBlank { xtream.xtreamXmltvUrl(config) }
                         val epg = if (config.loadEpg && epgUrl.isNotBlank()) {
                             _uiState.update { it.copy(loadingProgress = "${live.size} Sender, ${allVod.size} VOD • Lade EPG…") }
-                            val keys = buildChannelKeySet(live)
+                            val keys = withContext(Dispatchers.Default) { buildChannelKeySet(live) }
                             runCatching { xtream.loadXmltvEpg(epgUrl, keys) }.getOrDefault(emptyList())
                         } else emptyList()
 
@@ -408,17 +433,19 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
                         val indexedEpg = withContext(Dispatchers.Default) { indexEpg(epg) }
                         val prevGroup = _uiState.value.selectedGroup
                         val nextGroup = if (prevGroup in newGroups) prevGroup else (live.firstOrNull()?.group ?: "Alle Kanäle")
+                        val filtered = withContext(Dispatchers.Default) { filterChannels(live, nextGroup) }
 
                         _uiState.update {
                             it.copy(
                                 playlistConfig = updatedConfig,
                                 channels = live,
+                                filteredChannels = filtered,
                                 groups = newGroups,
                                 epgPrograms = epg,
                                 epgByChannel = indexedEpg,
                                 vodItems = allVod,
                                 selectedGroup = nextGroup,
-                                selectedChannel = live.firstOrNull { ch -> ch.group == nextGroup } ?: live.firstOrNull(),
+                                selectedChannel = filtered.firstOrNull() ?: live.firstOrNull(),
                                 isLoading = false,
                                 loadingProgress = null,
                                 statusMessage = "${live.size} Sender, ${movies.size} Filme, ${series.size} Serien" +
@@ -428,6 +455,7 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -462,6 +490,12 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        private fun filterChannels(channels: List<Channel>, group: String): List<Channel> = when (group) {
+            "Favoriten" -> channels.filter { it.isFavorite }
+            "Alle Kanäle", "Alle Sender" -> channels
+            else -> channels.filter { it.group == group }
+        }
+
         private fun buildGroups(channels: List<Channel>): List<String> {
             val base = listOf("Favoriten", "Alle Kanäle")
             val dynamic = LinkedHashSet<String>()
