@@ -65,14 +65,21 @@ export function clearWatchHistory(): WatchHistoryState {
 }
 
 const BACKUP_KEYS = [
+  'tivi_playlist',
+  'tivi_favs',
+  'tivi_watchlist',
+  'tivi_design',
+  'tivi_settings',
+  'tivi_remote',
+  'tivi_last_channel',
+  'tivi_history_v1',
   'tivi_playlist_v1',
   'tivi_favorites_v1',
   'tivi_watchlist_v1',
   'tivi_design_v1',
   'tivi_settings_v1',
   'tivi_bindings_v1',
-  'tivi_last_channel_v1',
-  'tivi_history_v1'
+  'tivi_last_channel_v1'
 ];
 
 export function buildBackupPayload(): string {
@@ -88,7 +95,7 @@ export function buildBackupPayload(): string {
   return JSON.stringify(
     {
       app: 'TiVi',
-      version: '1.5.0',
+      version: '1.7.0',
       exportedAt: new Date().toISOString(),
       data
     },

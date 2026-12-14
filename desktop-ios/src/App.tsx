@@ -161,11 +161,21 @@ export function App() {
   const [vodItems, setVodItems] = useState<VodItem[]>(DEMO_VOD);
   const [group, setGroup] = useState<string>('Deutschland');
   const [selectedChannel, setSelectedChannel] = useState<Channel | null>(DEMO_CHANNELS[0]);
-  const [playerState, setPlayerState] = useState<{ open: boolean; url: string; title: string; subtitle: string }>({
+  const [playerState, setPlayerState] = useState<{
+    open: boolean;
+    url: string;
+    title: string;
+    subtitle: string;
+    live?: boolean;
+    itemId?: string;
+    episodeId?: string;
+    startPosition?: number;
+  }>({
     open: false,
     url: '',
     title: '',
-    subtitle: ''
+    subtitle: '',
+    live: true
   });
   const [favorites, setFavorites] = useState<Set<string>>(() => {
     try {
@@ -634,12 +644,73 @@ export function App() {
         groups={groups}
         selectedGroup={group}
         channels={filteredChannels}
-        activeChannel={selectedChannel}
+        activeChannel={playerState.live === false ? null : selectedChannel}
         recentChannels={recentChannels}
         epgByChannel={epgByChannel}
         overlayDesign={design.playerOverlay}
         favorites={favorites}
         showReminder={showReminder}
+        startPosition={playerState.startPosition ?? 0}
+        onProgress={(pct) => {
+          if (playerState.live === false && playerState.itemId) {
+            const id = playerState.itemId;
+            setWatchHistory((prev) => {
+              const clamped = Math.max(0, Math.min(1, pct));
+              const itemProgress = { ...(prev.itemProgress || {}), [id]: clamped };
+              const recent = prev.recent.map((r) => (r.id === id ? { ...r, progress: clamped } : r));
+              const next = { ...prev, itemProgress, recent };
+              try {
+                localStorage.setItem('tivi_history_v1', JSON.stringify(next));
+              } catch {}
+              return next;
+            });
+          }
+        }}
+        onEnded={() => {
+          if (playerState.live !== false) return;
+          const curEpId = playerState.episodeId;
+          if (curEpId) {
+            setWatchHistory((prev) => {
+              const watchedEpisodes = { ...(prev.watchedEpisodes || {}), [curEpId]: true };
+              const next = { ...prev, watchedEpisodes };
+              try {
+                localStorage.setItem('tivi_history_v1', JSON.stringify(next));
+              } catch {}
+              return next;
+            });
+          }
+          if (settings.autoPlayNextEpisode && vodDetail?.type === 'series' && vodDetail.episodes?.length && curEpId) {
+            const idx = vodDetail.episodes.findIndex((e) => e.id === curEpId);
+            const nextEp = idx >= 0 ? vodDetail.episodes[idx + 1] : undefined;
+            if (nextEp?.streamUrl) {
+              setDetailSeason(nextEp.season);
+              setWatchHistory((prev) =>
+                recordWatchEntry(prev, {
+                  id: vodDetail.id,
+                  kind: 'series',
+                  title: vodDetail.title,
+                  subtitle: vodDetail.genre,
+                  genre: vodDetail.genre,
+                  progress: 0.05,
+                  episodeId: nextEp.id,
+                  episodeLabel: `S${nextEp.season} E${nextEp.number} · ${nextEp.title}`
+                })
+              );
+              setPlayerState({
+                open: true,
+                url: nextEp.streamUrl,
+                title: vodDetail.title,
+                subtitle: `S${nextEp.season} E${nextEp.number} • ${nextEp.title}`,
+                live: false,
+                itemId: vodDetail.id,
+                episodeId: nextEp.id,
+                startPosition: 0
+              });
+              return;
+            }
+          }
+          setPlayerState((p) => ({ ...p, open: false }));
+        }}
         onSelectGroup={setGroup}
         onSelectChannel={openChannel}
         onZap={zapChannel}
@@ -801,7 +872,11 @@ export function App() {
                                 open: true,
                                 url,
                                 title: vodDetail.title,
-                                subtitle: epToPlay ? `S${epToPlay.season} E${epToPlay.number} • ${epToPlay.title}` : vodDetail.genre
+                                subtitle: epToPlay ? `S${epToPlay.season} E${epToPlay.number} • ${epToPlay.title}` : vodDetail.genre,
+                                live: false,
+                                itemId: vodDetail.id,
+                                episodeId: epToPlay?.id,
+                                startPosition: isResume ? savedProg : 0
                               });
                             }
                           }}
@@ -828,7 +903,7 @@ export function App() {
                                     title: vodDetail.title,
                                     subtitle: vodDetail.genre,
                                     genre: vodDetail.genre,
-                                    progress: 0.15,
+                                    progress: 0.05,
                                     episodeId: nextUnwatched.id,
                                     episodeLabel: `S${nextUnwatched.season} E${nextUnwatched.number} · ${nextUnwatched.title}`
                                   })
@@ -837,7 +912,11 @@ export function App() {
                                   open: true,
                                   url: nextUnwatched.streamUrl,
                                   title: vodDetail.title,
-                                  subtitle: `S${nextUnwatched.season} E${nextUnwatched.number} • ${nextUnwatched.title}`
+                                  subtitle: `S${nextUnwatched.season} E${nextUnwatched.number} • ${nextUnwatched.title}`,
+                                  live: false,
+                                  itemId: vodDetail.id,
+                                  episodeId: nextUnwatched.id,
+                                  startPosition: 0
                                 });
                               }
                             }}
@@ -931,7 +1010,7 @@ export function App() {
                                     title: vodDetail.title,
                                     subtitle: vodDetail.genre,
                                     genre: vodDetail.genre,
-                                    progress: ep.progress > 0 && ep.progress < 0.95 ? ep.progress : 0.4,
+                                    progress: ep.progress > 0 && ep.progress < 0.95 ? ep.progress : 0.05,
                                     episodeId: ep.id,
                                     episodeLabel: `S${ep.season} E${ep.number} · ${ep.title}`
                                   })
@@ -940,7 +1019,11 @@ export function App() {
                                   open: true,
                                   url: ep.streamUrl,
                                   title: vodDetail.title,
-                                  subtitle: `S${ep.season} E${ep.number} • ${ep.title}`
+                                  subtitle: `S${ep.season} E${ep.number} • ${ep.title}`,
+                                  live: false,
+                                  itemId: vodDetail.id,
+                                  episodeId: ep.id,
+                                  startPosition: ep.progress > 0.02 && ep.progress < 0.94 ? ep.progress : 0
                                 });
                               }}
                               className={`relative aspect-video w-full bg-gradient-to-br ${vodDetail.gradient} flex items-end p-2.5 text-left cursor-pointer`}
@@ -1971,12 +2054,12 @@ export function App() {
 
               {settingsSection === 'about' && (
                 <div className="space-y-3 max-w-2xl">
-                  <h2 className="text-2xl font-semibold">Informationen und Updates (v1.6.0)</h2>
+                  <h2 className="text-2xl font-semibold">Informationen und Updates (v1.7.0)</h2>
                   <p className="text-sm text-white/75 leading-relaxed">
-                    TiVi läuft auf <strong>Android TV &amp; Fire TV</strong>, <strong>Windows</strong>, <strong>macOS</strong> und <strong>iPhone / iPad (iOS)</strong>. Neu in <strong>v1.6.0</strong>: nativer <strong>MobileVLCKit-Vollbildplayer</strong> direkt in der iOS-App für alle Filme &amp; Serien (MKV, AVI, MP4, H.265, AC3, DTS, Tonspur- &amp; Untertitelwahl) sowie automatische Fortschrittsspeicherung.
+                    TiVi läuft mit einheitlicher Ausstattung auf <strong>Android TV &amp; Fire TV</strong>, <strong>Windows</strong>, <strong>macOS</strong> und <strong>iPhone / iPad (iOS)</strong>. Neu in <strong>v1.7.0</strong>: vollständige plattformübergreifende VOD- &amp; Player-Parität (MKV/AVI/MP4/H.265, VLC-Header, ±10s-Sprung, Timeline-Scrubber, Tonspur- &amp; Untertitelwahl, Zoom/Einpassen, direkte VLC/IINA-Übergabe, Auto-Next &amp; JSON-Backup).
                   </p>
                   <div className="glass rounded-2xl p-4 text-xs text-white/70 space-y-1">
-                    <div>Installierte Version: <strong className="text-white">v1.6.0 (Build 160)</strong></div>
+                    <div>Installierte Version: <strong className="text-white">v1.7.0 (Build 170)</strong></div>
                     <div>Releases: <span className="underline">github.com/YakupKurmus/TiVi/releases</span></div>
                   </div>
                 </div>

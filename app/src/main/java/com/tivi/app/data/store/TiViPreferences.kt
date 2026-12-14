@@ -18,7 +18,10 @@ import com.tivi.app.data.model.RemoteAction
 import com.tivi.app.data.model.RemoteButton
 import com.tivi.app.data.model.RemoteContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.tiviDataStore by preferencesDataStore(name = "tivi_settings")
 
@@ -41,9 +44,16 @@ class TiViPreferences(private val context: Context) {
         val PLAYER_OVERLAY = stringPreferencesKey("player_overlay")
         val COLOR_THEME = stringPreferencesKey("color_theme")
         val LIVE_PREVIEW_EPG = booleanPreferencesKey("live_preview_epg")
+        val AUTO_START_LAST_CH = booleanPreferencesKey("auto_start_last_channel")
+        val AUTO_PLAY_NEXT_EP = booleanPreferencesKey("auto_play_next_episode")
 
         val FAVORITE_CHANNELS = stringSetPreferencesKey("favorite_channels")
         val WATCHLIST_IDS = stringSetPreferencesKey("watchlist_ids")
+        val WATCHED_EPISODES = stringSetPreferencesKey("watched_episodes")
+        val LAST_CHANNEL_ID = stringPreferencesKey("last_channel_id")
+        val RECENT_CHANNELS_CSV = stringPreferencesKey("recent_channels_csv")
+        val RECENT_VOD_CSV = stringPreferencesKey("recent_vod_csv")
+        val VOD_PROGRESS_JSON = stringPreferencesKey("vod_progress_json")
         val REMOTE_PREFIX = "remote_"
     }
 
@@ -80,7 +90,9 @@ class TiViPreferences(private val context: Context) {
             epgDesign = epgDesign,
             playerOverlay = playerOverlay,
             colorTheme = colorTheme,
-            livePreviewInEpg = prefs[Keys.LIVE_PREVIEW_EPG] ?: true
+            livePreviewInEpg = prefs[Keys.LIVE_PREVIEW_EPG] ?: true,
+            autoStartLastChannel = prefs[Keys.AUTO_START_LAST_CH] ?: false,
+            autoPlayNextEpisode = prefs[Keys.AUTO_PLAY_NEXT_EP] ?: true
         )
     }
 
@@ -90,6 +102,26 @@ class TiViPreferences(private val context: Context) {
 
     val watchlistFlow: Flow<Set<String>> = context.tiviDataStore.data.map { prefs ->
         prefs[Keys.WATCHLIST_IDS] ?: emptySet()
+    }
+
+    val watchedEpisodesFlow: Flow<Set<String>> = context.tiviDataStore.data.map { prefs ->
+        prefs[Keys.WATCHED_EPISODES] ?: emptySet()
+    }
+
+    val lastChannelIdFlow: Flow<String> = context.tiviDataStore.data.map { prefs ->
+        prefs[Keys.LAST_CHANNEL_ID].orEmpty()
+    }
+
+    val recentChannelIdsFlow: Flow<List<String>> = context.tiviDataStore.data.map { prefs ->
+        prefs[Keys.RECENT_CHANNELS_CSV].orEmpty().split(',').filter { it.isNotBlank() }
+    }
+
+    val recentVodIdsFlow: Flow<List<String>> = context.tiviDataStore.data.map { prefs ->
+        prefs[Keys.RECENT_VOD_CSV].orEmpty().split(',').filter { it.isNotBlank() }
+    }
+
+    val vodProgressFlow: Flow<Map<String, Float>> = context.tiviDataStore.data.map { prefs ->
+        parseProgressJson(prefs[Keys.VOD_PROGRESS_JSON].orEmpty())
     }
 
     val remoteMappingsFlow: Flow<Map<RemoteContext, Map<RemoteButton, RemoteAction>>> =
@@ -126,6 +158,8 @@ class TiViPreferences(private val context: Context) {
             prefs[Keys.PLAYER_OVERLAY] = config.playerOverlay.name
             prefs[Keys.COLOR_THEME] = config.colorTheme.name
             prefs[Keys.LIVE_PREVIEW_EPG] = config.livePreviewInEpg
+            prefs[Keys.AUTO_START_LAST_CH] = config.autoStartLastChannel
+            prefs[Keys.AUTO_PLAY_NEXT_EP] = config.autoPlayNextEpisode
         }
     }
 
@@ -135,6 +169,48 @@ class TiViPreferences(private val context: Context) {
 
     suspend fun setWatchlist(ids: Set<String>) {
         context.tiviDataStore.edit { it[Keys.WATCHLIST_IDS] = ids }
+    }
+
+    suspend fun recordChannelWatched(channelId: String) {
+        if (channelId.isBlank()) return
+        context.tiviDataStore.edit { prefs ->
+            prefs[Keys.LAST_CHANNEL_ID] = channelId
+            val prev = prefs[Keys.RECENT_CHANNELS_CSV].orEmpty().split(',').filter { it.isNotBlank() && it != channelId }
+            prefs[Keys.RECENT_CHANNELS_CSV] = (listOf(channelId) + prev).take(16).joinToString(",")
+        }
+    }
+
+    suspend fun recordVodWatched(vodId: String) {
+        if (vodId.isBlank()) return
+        context.tiviDataStore.edit { prefs ->
+            val prev = prefs[Keys.RECENT_VOD_CSV].orEmpty().split(',').filter { it.isNotBlank() && it != vodId }
+            prefs[Keys.RECENT_VOD_CSV] = (listOf(vodId) + prev).take(24).joinToString(",")
+        }
+    }
+
+    suspend fun saveVodProgress(itemId: String, progress: Float) {
+        if (itemId.isBlank()) return
+        val clamped = progress.coerceIn(0f, 1f)
+        context.tiviDataStore.edit { prefs ->
+            val map = parseProgressJson(prefs[Keys.VOD_PROGRESS_JSON].orEmpty()).toMutableMap()
+            map[itemId] = clamped
+            val obj = JSONObject()
+            map.entries.take(500).forEach { (k, v) -> obj.put(k, v.toDouble()) }
+            prefs[Keys.VOD_PROGRESS_JSON] = obj.toString()
+        }
+    }
+
+    suspend fun setWatchedEpisodes(ids: Set<String>) {
+        context.tiviDataStore.edit { it[Keys.WATCHED_EPISODES] = ids }
+    }
+
+    suspend fun clearWatchHistory() {
+        context.tiviDataStore.edit { prefs ->
+            prefs.remove(Keys.RECENT_CHANNELS_CSV)
+            prefs.remove(Keys.RECENT_VOD_CSV)
+            prefs.remove(Keys.VOD_PROGRESS_JSON)
+            prefs.remove(Keys.WATCHED_EPISODES)
+        }
     }
 
     suspend fun saveRemoteBinding(ctx: RemoteContext, button: RemoteButton, action: RemoteAction) {
@@ -147,6 +223,148 @@ class TiViPreferences(private val context: Context) {
             RemoteButton.entries.forEach { btn ->
                 prefs.remove(stringPreferencesKey("${Keys.REMOTE_PREFIX}${ctx.name}_${btn.name}"))
             }
+        }
+    }
+
+    suspend fun exportBackupJson(): String {
+        val pl = playlistConfigFlow.first()
+        val ds = designConfigFlow.first()
+        val favs = favoritesFlow.first()
+        val wl = watchlistFlow.first()
+        val watched = watchedEpisodesFlow.first()
+        val prog = vodProgressFlow.first()
+        val lastCh = lastChannelIdFlow.first()
+
+        val root = JSONObject()
+        root.put("app", "TiVi")
+        root.put("version", "1.7.0")
+        root.put("platform", "android-tv")
+        root.put("exportedAt", System.currentTimeMillis())
+
+        val playlistObj = JSONObject().apply {
+            put("type", pl.type.name.lowercase())
+            put("name", pl.name)
+            put("m3uUrl", pl.m3uUrl)
+            put("epgUrl", pl.epgUrl)
+            put("xtreamHost", pl.xtreamHost)
+            put("xtreamUser", pl.xtreamUsername)
+            put("xtreamPass", pl.xtreamPassword)
+            put("xtreamFormat", pl.xtreamFormat)
+            put("autoSyncOnStart", pl.autoSyncOnStart)
+            put("loadEpg", pl.loadEpg)
+        }
+        val designObj = JSONObject().apply {
+            put("epgDesign", ds.epgDesign.name)
+            put("playerOverlay", ds.playerOverlay.name)
+            put("colorTheme", ds.colorTheme.name)
+            put("livePreviewInEpg", ds.livePreviewInEpg)
+            put("autoStartLastChannel", ds.autoStartLastChannel)
+            put("autoPlayNextEpisode", ds.autoPlayNextEpisode)
+        }
+        val progObj = JSONObject()
+        prog.forEach { (k, v) -> progObj.put(k, v.toDouble()) }
+
+        root.put("androidTv", JSONObject().apply {
+            put("playlist", playlistObj)
+            put("design", designObj)
+            put("favorites", JSONArray(favs.toList()))
+            put("watchlist", JSONArray(wl.toList()))
+            put("watchedEpisodes", JSONArray(watched.toList()))
+            put("vodProgress", progObj)
+            put("lastChannelId", lastCh)
+        })
+
+        // Also write Desktop/iOS-compatible `data` block so backups work cross-platform
+        root.put("data", JSONObject().apply {
+            put("tivi_playlist", playlistObj.toString())
+            put("tivi_favs", JSONArray(favs.toList()).toString())
+            put("tivi_watchlist", JSONArray(wl.toList()).toString())
+            put("tivi_last_channel", lastCh)
+        })
+        return root.toString(2)
+    }
+
+    suspend fun importBackupJson(rawJson: String): Boolean {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return false
+        val tv = root.optJSONObject("androidTv")
+        val webData = root.optJSONObject("data")
+
+        if (tv == null && webData == null) return false
+
+        context.tiviDataStore.edit { prefs ->
+            val plObj = tv?.optJSONObject("playlist")
+                ?: webData?.optString("tivi_playlist")?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
+            if (plObj != null) {
+                val typeRaw = plObj.optString("type", "demo").uppercase()
+                val pType = runCatching { PlaylistType.valueOf(typeRaw) }.getOrDefault(PlaylistType.DEMO)
+                prefs[Keys.PLAYLIST_TYPE] = pType.name
+                prefs[Keys.PLAYLIST_NAME] = plObj.optString("name", "TiVi Playlist")
+                prefs[Keys.M3U_URL] = plObj.optString("m3uUrl", "")
+                prefs[Keys.EPG_URL] = plObj.optString("epgUrl", "")
+                prefs[Keys.XTREAM_HOST] = plObj.optString("xtreamHost", "")
+                prefs[Keys.XTREAM_USER] = plObj.optString("xtreamUser", plObj.optString("xtreamUsername", ""))
+                prefs[Keys.XTREAM_PASS] = plObj.optString("xtreamPass", plObj.optString("xtreamPassword", ""))
+                prefs[Keys.XTREAM_FORMAT] = plObj.optString("xtreamFormat", "m3u8")
+                prefs[Keys.AUTO_SYNC] = plObj.optBoolean("autoSyncOnStart", true)
+                prefs[Keys.LOAD_EPG] = plObj.optBoolean("loadEpg", true)
+            }
+
+            tv?.optJSONObject("design")?.let { ds ->
+                runCatching { EpgDesignMode.valueOf(ds.optString("epgDesign")) }.getOrNull()?.let { prefs[Keys.EPG_DESIGN] = it.name }
+                runCatching { PlayerOverlayDesign.valueOf(ds.optString("playerOverlay")) }.getOrNull()?.let { prefs[Keys.PLAYER_OVERLAY] = it.name }
+                runCatching { AppColorTheme.valueOf(ds.optString("colorTheme")) }.getOrNull()?.let { prefs[Keys.COLOR_THEME] = it.name }
+                prefs[Keys.LIVE_PREVIEW_EPG] = ds.optBoolean("livePreviewInEpg", true)
+                prefs[Keys.AUTO_START_LAST_CH] = ds.optBoolean("autoStartLastChannel", false)
+                prefs[Keys.AUTO_PLAY_NEXT_EP] = ds.optBoolean("autoPlayNextEpisode", true)
+            }
+
+            val favArr = tv?.optJSONArray("favorites")
+                ?: webData?.optString("tivi_favs")?.takeIf { it.isNotBlank() }?.let { runCatching { JSONArray(it) }.getOrNull() }
+            if (favArr != null) {
+                prefs[Keys.FAVORITE_CHANNELS] = jsonArrayToSet(favArr)
+            }
+
+            val wlArr = tv?.optJSONArray("watchlist")
+                ?: webData?.optString("tivi_watchlist")?.takeIf { it.isNotBlank() }?.let { runCatching { JSONArray(it) }.getOrNull() }
+            if (wlArr != null) {
+                prefs[Keys.WATCHLIST_IDS] = jsonArrayToSet(wlArr)
+            }
+
+            tv?.optJSONArray("watchedEpisodes")?.let {
+                prefs[Keys.WATCHED_EPISODES] = jsonArrayToSet(it)
+            }
+            tv?.optJSONObject("vodProgress")?.let {
+                prefs[Keys.VOD_PROGRESS_JSON] = it.toString()
+            }
+            val lastCh = tv?.optString("lastChannelId").orEmpty().ifBlank { webData?.optString("tivi_last_channel").orEmpty() }
+            if (lastCh.isNotBlank()) prefs[Keys.LAST_CHANNEL_ID] = lastCh
+        }
+        return true
+    }
+
+    companion object {
+        private fun parseProgressJson(raw: String): Map<String, Float> {
+            if (raw.isBlank()) return emptyMap()
+            return runCatching {
+                val obj = JSONObject(raw)
+                val map = HashMap<String, Float>()
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optDouble(k, 0.0).toFloat()
+                    if (v > 0f) map[k] = v.coerceIn(0f, 1f)
+                }
+                map
+            }.getOrDefault(emptyMap())
+        }
+
+        private fun jsonArrayToSet(arr: JSONArray): Set<String> {
+            val set = LinkedHashSet<String>()
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i)
+                if (s.isNotBlank()) set.add(s)
+            }
+            return set
         }
     }
 }

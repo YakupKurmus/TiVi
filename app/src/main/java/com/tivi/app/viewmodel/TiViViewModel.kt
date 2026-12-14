@@ -17,6 +17,7 @@ import com.tivi.app.data.model.RemoteAction
 import com.tivi.app.data.model.RemoteButton
 import com.tivi.app.data.model.RemoteContext
 import com.tivi.app.data.model.VodItem
+import com.tivi.app.data.model.VodSortOrder
 import com.tivi.app.data.model.VodType
 import com.tivi.app.data.network.XtreamClient
 import com.tivi.app.data.store.TiViPreferences
@@ -29,11 +30,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 data class TiViUiState(
     val activeTab: AppTab = AppTab.HOME,
     val channels: List<Channel> = emptyList(),
     val filteredChannels: List<Channel> = emptyList(),
+    val recentChannels: List<Channel> = emptyList(),
     val groups: List<String> = listOf("Favoriten", "Alle Kanäle"),
     val epgPrograms: List<EpgProgram> = emptyList(),
     val epgByChannel: Map<String, List<EpgProgram>> = emptyMap(),
@@ -41,11 +44,19 @@ data class TiViUiState(
     val selectedChannel: Channel? = null,
     val previousChannel: Channel? = null,
     val isPlayerFullscreen: Boolean = false,
+    val isCurrentPlaybackVod: Boolean = false,
+    val playingVodItem: VodItem? = null,
+    val playingEpisode: Episode? = null,
+    val playerStartPosition: Float = 0f,
     val playerStreamUrl: String? = null,
     val playerTitle: String = "",
     val playerSubtitle: String = "",
     val vodItems: List<VodItem> = emptyList(),
+    val recentVodItems: List<VodItem> = emptyList(),
+    val vodProgressMap: Map<String, Float> = emptyMap(),
+    val watchedEpisodeIds: Set<String> = emptySet(),
     val selectedVodGenre: String = "Alle",
+    val vodSortOrder: VodSortOrder = VodSortOrder.DEFAULT,
     val selectedVodItem: VodItem? = null,
     val isLoadingEpisodes: Boolean = false,
     val searchQuery: String = "",
@@ -55,6 +66,7 @@ data class TiViUiState(
         RemoteContext.entries.associateWith { DefaultRemoteMappings.defaultsFor(it) },
     val activeReminder: ReminderItem? = null,
     val statusMessage: String? = null,
+    val backupMessage: String? = null,
     val loadingProgress: String? = null,
     val isLoading: Boolean = false
 )
@@ -64,6 +76,7 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = TiViPreferences(application)
     private val xtream = XtreamClient()
     private var loadJob: Job? = null
+    private var autoStartHandled = false
 
     private val initialChannels = SampleData.demoChannels
     private val initialEpg = SampleData.demoEpg()
@@ -110,18 +123,80 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             prefs.watchlistFlow.collect { watchIds ->
-                if (watchIds.isNotEmpty()) {
-                    _uiState.update { state ->
-                        state.copy(vodItems = state.vodItems.map { it.copy(isInWatchlist = it.id in watchIds) })
+                _uiState.update { state ->
+                    val updated = state.vodItems.map { it.copy(isInWatchlist = it.id in watchIds) }
+                    state.copy(
+                        vodItems = updated,
+                        selectedVodItem = state.selectedVodItem?.let { sel -> sel.copy(isInWatchlist = sel.id in watchIds) }
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            prefs.vodProgressFlow.collect { progMap ->
+                _uiState.update { state ->
+                    val updated = state.vodItems.map { item ->
+                        item.copy(
+                            progress = progMap[item.id] ?: item.progress,
+                            episodes = item.episodes.map { ep ->
+                                val epProg = progMap["ep_${ep.id}"] ?: ep.progress
+                                ep.copy(progress = epProg)
+                            }
+                        )
                     }
+                    val sel = state.selectedVodItem?.let { s ->
+                        s.copy(
+                            progress = progMap[s.id] ?: s.progress,
+                            episodes = s.episodes.map { ep ->
+                                ep.copy(progress = progMap["ep_${ep.id}"] ?: ep.progress)
+                            }
+                        )
+                    }
+                    state.copy(vodProgressMap = progMap, vodItems = updated, selectedVodItem = sel)
+                }
+            }
+        }
+        viewModelScope.launch {
+            prefs.watchedEpisodesFlow.collect { watchedIds ->
+                _uiState.update { state ->
+                    val updated = state.vodItems.map { item ->
+                        if (item.episodes.isEmpty()) item
+                        else item.copy(episodes = item.episodes.map { ep -> ep.copy(isWatched = ep.id in watchedIds) })
+                    }
+                    val sel = state.selectedVodItem?.let { s ->
+                        s.copy(episodes = s.episodes.map { ep -> ep.copy(isWatched = ep.id in watchedIds) })
+                    }
+                    state.copy(watchedEpisodeIds = watchedIds, vodItems = updated, selectedVodItem = sel)
+                }
+            }
+        }
+        viewModelScope.launch {
+            prefs.recentChannelIdsFlow.collect { ids ->
+                _uiState.update { state ->
+                    val byId = state.channels.associateBy { it.id }
+                    state.copy(recentChannels = ids.mapNotNull { byId[it] })
+                }
+            }
+        }
+        viewModelScope.launch {
+            prefs.recentVodIdsFlow.collect { ids ->
+                _uiState.update { state ->
+                    val byId = state.vodItems.associateBy { it.id }
+                    state.copy(recentVodItems = ids.mapNotNull { byId[it] })
                 }
             }
         }
         viewModelScope.launch {
             val saved = prefs.playlistConfigFlow.first()
-            _uiState.update { it.copy(playlistConfig = saved) }
+            val design = prefs.designConfigFlow.first()
+            val lastChId = prefs.lastChannelIdFlow.first()
+            _uiState.update { it.copy(playlistConfig = saved, designConfig = design) }
             if (saved.type != PlaylistType.DEMO && saved.autoSyncOnStart) {
                 loadPlaylist(saved, persist = false)
+            } else if (design.autoStartLastChannel && !autoStartHandled) {
+                autoStartHandled = true
+                val target = _uiState.value.channels.firstOrNull { it.id == lastChId } ?: _uiState.value.channels.firstOrNull()
+                if (target != null) playChannel(target, fullscreen = true)
             }
         }
     }
@@ -154,14 +229,23 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
     fun playChannel(channel: Channel, fullscreen: Boolean = true) {
         _uiState.update { state ->
             val currentProg = currentProgramFor(channel, state.epgByChannel)
+            val updatedRecent = (listOf(channel) + state.recentChannels.filter { it.id != channel.id }).take(14)
             state.copy(
                 previousChannel = if (state.selectedChannel?.id != channel.id) state.selectedChannel else state.previousChannel,
                 selectedChannel = channel,
+                recentChannels = updatedRecent,
                 isPlayerFullscreen = fullscreen,
+                isCurrentPlaybackVod = false,
+                playingVodItem = null,
+                playingEpisode = null,
+                playerStartPosition = 0f,
                 playerStreamUrl = channel.streamUrl,
                 playerTitle = channel.name,
                 playerSubtitle = currentProg?.title ?: channel.group
             )
+        }
+        viewModelScope.launch {
+            prefs.recordChannelWatched(channel.id)
         }
     }
 
@@ -189,7 +273,15 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeFullscreenPlayer() {
-        _uiState.update { it.copy(isPlayerFullscreen = false) }
+        _uiState.update {
+            it.copy(
+                isPlayerFullscreen = false,
+                isCurrentPlaybackVod = false,
+                playingVodItem = null,
+                playingEpisode = null,
+                playerStartPosition = 0f
+            )
+        }
     }
 
     fun toggleFavorite(channel: Channel) {
@@ -215,17 +307,38 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedVodGenre = genre) }
     }
 
+    fun selectVodSortOrder(order: VodSortOrder) {
+        _uiState.update { it.copy(vodSortOrder = order) }
+    }
+
     fun openVodDetail(item: VodItem) {
-        val config = _uiState.value.playlistConfig
-        val needsEpisodes = item.type == VodType.SERIES && item.episodes.isEmpty() && config.type == PlaylistType.XTREAM && item.id.startsWith("ser_")
-        _uiState.update { it.copy(selectedVodItem = item, isLoadingEpisodes = needsEpisodes) }
+        val stateNow = _uiState.value
+        val config = stateNow.playlistConfig
+        val watched = stateNow.watchedEpisodeIds
+        val progMap = stateNow.vodProgressMap
+        val hydrated = item.copy(
+            progress = progMap[item.id] ?: item.progress,
+            episodes = item.episodes.map { ep ->
+                ep.copy(
+                    isWatched = ep.id in watched || ep.isWatched,
+                    progress = progMap["ep_${ep.id}"] ?: ep.progress
+                )
+            }
+        )
+        val needsEpisodes = hydrated.type == VodType.SERIES && hydrated.episodes.isEmpty() && config.type == PlaylistType.XTREAM && hydrated.id.startsWith("ser_")
+        _uiState.update { it.copy(selectedVodItem = hydrated, isLoadingEpisodes = needsEpisodes) }
         if (needsEpisodes) {
             viewModelScope.launch {
                 val eps = runCatching {
-                    xtream.loadSeriesEpisodes(config, item.id.removePrefix("ser_"))
-                }.getOrDefault(emptyList())
+                    xtream.loadSeriesEpisodes(config, hydrated.id.removePrefix("ser_"))
+                }.getOrDefault(emptyList()).map { ep ->
+                    ep.copy(
+                        isWatched = ep.id in _uiState.value.watchedEpisodeIds,
+                        progress = _uiState.value.vodProgressMap["ep_${ep.id}"] ?: 0f
+                    )
+                }
                 _uiState.update { state ->
-                    if (state.selectedVodItem?.id == item.id) {
+                    if (state.selectedVodItem?.id == hydrated.id) {
                         state.copy(
                             selectedVodItem = state.selectedVodItem.copy(episodes = eps),
                             isLoadingEpisodes = false
@@ -243,13 +356,159 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
     fun playVod(item: VodItem, episode: Episode? = null) {
         val url = episode?.streamUrl?.ifBlank { item.streamUrl } ?: item.streamUrl
         if (url.isBlank()) return
+        val progMap = _uiState.value.vodProgressMap
+        val savedProg = if (episode != null) {
+            progMap["ep_${episode.id}"] ?: episode.progress
+        } else {
+            progMap[item.id] ?: item.progress
+        }
+        val resumePos = if (savedProg in 0.02f..0.94f) savedProg else 0f
         val subtitle = if (episode != null) "S${episode.season} E${episode.number} • ${episode.title}" else "${item.year} • ${item.genre}"
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            val updatedRecentVod = (listOf(item) + state.recentVodItems.filter { it.id != item.id }).take(20)
+            state.copy(
                 isPlayerFullscreen = true,
+                isCurrentPlaybackVod = true,
+                playingVodItem = item,
+                playingEpisode = episode,
+                playerStartPosition = resumePos,
+                recentVodItems = updatedRecentVod,
                 playerStreamUrl = url,
                 playerTitle = item.title,
                 playerSubtitle = subtitle
+            )
+        }
+        viewModelScope.launch {
+            prefs.recordVodWatched(item.id)
+        }
+    }
+
+    fun updateVodProgress(progress: Float) {
+        val state = _uiState.value
+        val item = state.playingVodItem ?: return
+        val ep = state.playingEpisode
+        val clamped = progress.coerceIn(0f, 1f)
+        viewModelScope.launch {
+            prefs.saveVodProgress(item.id, clamped)
+            if (ep != null) {
+                prefs.saveVodProgress("ep_${ep.id}", clamped)
+                if (clamped >= 0.95f && ep.id !in state.watchedEpisodeIds) {
+                    prefs.setWatchedEpisodes(state.watchedEpisodeIds + ep.id)
+                }
+            }
+        }
+    }
+
+    fun onVodPlaybackEnded() {
+        val state = _uiState.value
+        val item = state.playingVodItem ?: return
+        val ep = state.playingEpisode
+        viewModelScope.launch {
+            prefs.saveVodProgress(item.id, 1f)
+            if (ep != null) {
+                prefs.saveVodProgress("ep_${ep.id}", 1f)
+                if (ep.id !in state.watchedEpisodeIds) {
+                    prefs.setWatchedEpisodes(state.watchedEpisodeIds + ep.id)
+                }
+            }
+        }
+        if (ep != null && state.designConfig.autoPlayNextEpisode) {
+            val allEps = (state.selectedVodItem?.takeIf { it.id == item.id }?.episodes ?: item.episodes)
+            val idx = allEps.indexOfFirst { it.id == ep.id }
+            val nextEp = if (idx >= 0 && idx + 1 < allEps.size) allEps[idx + 1] else null
+            if (nextEp != null) {
+                playVod(state.selectedVodItem?.takeIf { it.id == item.id } ?: item, nextEp)
+                return
+            }
+        }
+    }
+
+    fun toggleEpisodeWatched(episodeId: String) {
+        if (episodeId.isBlank()) return
+        val current = _uiState.value.watchedEpisodeIds
+        val next = if (episodeId in current) current - episodeId else current + episodeId
+        viewModelScope.launch {
+            prefs.setWatchedEpisodes(next)
+        }
+    }
+
+    fun clearWatchHistory() {
+        viewModelScope.launch {
+            prefs.clearWatchHistory()
+            _uiState.update {
+                it.copy(
+                    recentChannels = emptyList(),
+                    recentVodItems = emptyList(),
+                    vodProgressMap = emptyMap(),
+                    watchedEpisodeIds = emptySet(),
+                    backupMessage = "Wiedergabeverlauf & Fortschritte gelöscht."
+                )
+            }
+        }
+    }
+
+    fun clearAllFavorites() {
+        viewModelScope.launch {
+            prefs.setFavorites(emptySet())
+            prefs.setWatchlist(emptySet())
+            _uiState.update { state ->
+                val ch = state.channels.map { it.copy(isFavorite = false) }
+                val vod = state.vodItems.map { it.copy(isInWatchlist = false) }
+                state.copy(
+                    channels = ch,
+                    filteredChannels = filterChannels(ch, state.selectedGroup),
+                    vodItems = vod,
+                    backupMessage = "Favoriten & Merkliste zurückgesetzt."
+                )
+            }
+        }
+    }
+
+    private fun backupFile(): File {
+        val dir = getApplication<Application>().getExternalFilesDir(null) ?: getApplication<Application>().filesDir
+        return File(dir, "tivi-backup.json")
+    }
+
+    fun exportBackupToFile() {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val json = prefs.exportBackupJson()
+                    val file = backupFile()
+                    file.writeText(json, Charsets.UTF_8)
+                    file.absolutePath
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    backupMessage = result.fold(
+                        onSuccess = { path -> "JSON-Backup gespeichert: $path" },
+                        onFailure = { e -> "Backup fehlgeschlagen: ${e.message}" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun importBackupFromFile() {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = backupFile()
+                    if (!file.exists()) throw IllegalStateException("Keine Backup-Datei unter ${file.absolutePath} gefunden.")
+                    val raw = file.readText(Charsets.UTF_8)
+                    if (!prefs.importBackupJson(raw)) throw IllegalStateException("Ungültiges JSON-Backup.")
+                    prefs.playlistConfigFlow.first()
+                }
+            }
+            result.fold(
+                onSuccess = { cfg ->
+                    _uiState.update { it.copy(playlistConfig = cfg, backupMessage = "Backup erfolgreich importiert – lade Playlist…") }
+                    loadPlaylist(cfg, persist = false)
+                },
+                onFailure = { e ->
+                    _uiState.update { it.copy(backupMessage = "Import: ${e.message}") }
+                }
             )
         }
     }
@@ -418,8 +677,14 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.update { it.copy(loadingProgress = "${live.size} Sender, ${movies.size} Filme • Lade alle Serien…") }
                         val series = runCatching { xtream.loadSeries(config) }.getOrDefault(emptyList())
 
+                        val progMap = _uiState.value.vodProgressMap
                         val allVod = withContext(Dispatchers.Default) {
-                            (movies + series).map { it.copy(isInWatchlist = it.id in watchIds) }
+                            (movies + series).map {
+                                it.copy(
+                                    isInWatchlist = it.id in watchIds,
+                                    progress = progMap[it.id] ?: 0f
+                                )
+                            }
                         }
 
                         val epgUrl = config.epgUrl.trim().ifBlank { xtream.xtreamXmltvUrl(config) }
@@ -453,6 +718,12 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                     }
+                }
+                if (!persist && !autoStartHandled && _uiState.value.designConfig.autoStartLastChannel) {
+                    autoStartHandled = true
+                    val lastId = prefs.lastChannelIdFlow.first()
+                    val target = _uiState.value.channels.firstOrNull { it.id == lastId } ?: _uiState.value.channels.firstOrNull()
+                    if (target != null) playChannel(target, fullscreen = true)
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e

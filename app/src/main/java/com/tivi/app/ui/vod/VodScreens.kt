@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -67,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.tivi.app.data.model.Episode
 import com.tivi.app.data.model.VodItem
+import com.tivi.app.data.model.VodSortOrder
 import com.tivi.app.data.model.VodType
 import com.tivi.app.ui.components.GlassBadge
 import com.tivi.app.ui.components.GlassPanel
@@ -80,35 +82,46 @@ import kotlinx.coroutines.delay
  * Apple TV-inspired Movies & Series showcase matching IMG_5048, IMG_5049, IMG_5050, IMG_5051:
  * - Full-bleed Hero Banner carousel (Badge, big Title, Metadata, Synopsis, CTA Pill + circular '+', dots)
  * - Horizontal shelves: "Highlights >", "Top 10 Filme/Serien >" (with bold rank numbers), "Neu >"
- * - Genre filter pills switching cleanly into a 5-column poster grid or Watchlist empty-state.
+ * - Genre filter & D-Pad Sort pills switching cleanly into a 5-column poster grid or Watchlist empty-state.
  */
 @Composable
 fun VodCatalogScreen(
     vodType: VodType,
     allItems: List<VodItem>,
     selectedGenre: String,
+    sortOrder: VodSortOrder = VodSortOrder.DEFAULT,
     onSelectGenre: (String) -> Unit,
+    onSelectSortOrder: (VodSortOrder) -> Unit = {},
     onOpenDetail: (VodItem) -> Unit,
     onToggleWatchlist: (VodItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val typeItems = remember(allItems, vodType) { allItems.filter { it.type == vodType } }
     val genres = remember(typeItems) {
-        listOf("Alle", "Merkliste") + typeItems.map { it.genre }.distinct()
+        val core = listOf("Action", "Komödie", "Drama", "Thriller", "Dokumentation")
+        val present = typeItems.map { it.genre }.filter { it.isNotBlank() }.distinct()
+        val extras = core.filter { c -> present.none { it.equals(c, ignoreCase = true) } }
+        listOf("Alle", "Merkliste") + present + extras
     }
-    val filtered = remember(typeItems, selectedGenre) {
-        when (selectedGenre) {
+    val filtered = remember(typeItems, selectedGenre, sortOrder) {
+        val base = when (selectedGenre) {
             "Alle" -> typeItems
             "Merkliste" -> typeItems.filter { it.isInWatchlist }
-            else -> typeItems.filter { it.genre == selectedGenre }
+            else -> typeItems.filter { it.genre.contains(selectedGenre, ignoreCase = true) }
+        }
+        when (sortOrder) {
+            VodSortOrder.DEFAULT -> base
+            VodSortOrder.TITLE -> base.sortedBy { it.title.lowercase() }
+            VodSortOrder.YEAR, VodSortOrder.RECENT -> base.sortedByDescending { it.year.toIntOrNull() ?: 0 }
+            VodSortOrder.RATING -> base.sortedByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
         }
     }
 
     val heroItems = remember(typeItems) { typeItems.take(6) }
     var heroIndex by remember(vodType) { mutableIntStateOf(0) }
 
-    LaunchedEffect(heroItems.size, selectedGenre) {
-        if (selectedGenre == "Alle" && heroItems.size > 1) {
+    LaunchedEffect(heroItems.size, selectedGenre, sortOrder) {
+        if (selectedGenre == "Alle" && sortOrder == VodSortOrder.DEFAULT && heroItems.size > 1) {
             while (true) {
                 delay(7_500L)
                 heroIndex = (heroIndex + 1) % heroItems.size
@@ -127,11 +140,11 @@ fun VodCatalogScreen(
     val typePlural = if (vodType == VodType.SERIES) "Serien" else "Filme"
     val typeLabel = if (vodType == VodType.SERIES) "Serie" else "Film"
 
-    if (selectedGenre != "Alle") {
-        // Genre or Merkliste (Watchlist) View — mirrors IMG_5051 clean empty state
+    if (selectedGenre != "Alle" || sortOrder != VodSortOrder.DEFAULT) {
+        // Genre, Sorted, or Merkliste (Watchlist) Grid View
         Column(
             modifier = modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -142,6 +155,19 @@ fun VodCatalogScreen(
                         text = genre,
                         selected = genre == selectedGenre,
                         onClick = { onSelectGenre(genre) },
+                        shape = CircleShape
+                    )
+                }
+            }
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(vertical = 2.dp)
+            ) {
+                items(VodSortOrder.entries) { order ->
+                    TvGlassPillItem(
+                        text = "Sort: ${order.label}",
+                        selected = order == sortOrder,
+                        onClick = { onSelectSortOrder(order) },
                         shape = CircleShape
                     )
                 }
@@ -193,7 +219,7 @@ fun VodCatalogScreen(
         // Apple TV Showcase View (IMG_5048, IMG_5049, IMG_5050)
         LazyColumn(
             modifier = modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(22.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
             contentPadding = PaddingValues(bottom = 28.dp)
         ) {
             // 1. Full-Bleed Hero Showcase Banner with Carousel Dots
@@ -214,19 +240,34 @@ fun VodCatalogScreen(
                 }
             }
 
-            // 2. Compact Genre Pills Row
+            // 2. Compact Genre & Sort Pills Rows
             item(key = "genres") {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp)
-                ) {
-                    items(genres) { genre ->
-                        TvGlassPillItem(
-                            text = genre,
-                            selected = genre == selectedGenre,
-                            onClick = { onSelectGenre(genre) },
-                            shape = CircleShape
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
+                        items(genres) { genre ->
+                            TvGlassPillItem(
+                                text = genre,
+                                selected = genre == selectedGenre,
+                                onClick = { onSelectGenre(genre) },
+                                shape = CircleShape
+                            )
+                        }
+                    }
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
+                        items(VodSortOrder.entries) { order ->
+                            TvGlassPillItem(
+                                text = "Sortierung: ${order.label}",
+                                selected = order == sortOrder,
+                                onClick = { onSelectSortOrder(order) },
+                                shape = CircleShape
+                            )
+                        }
                     }
                 }
             }
@@ -708,6 +749,16 @@ fun VodPosterCard(
                     )
                 }
             }
+            val effectiveProgress = if (item.progress > 0f) item.progress else (item.episodes.firstOrNull { it.progress > 0f }?.progress ?: 0f)
+            if (effectiveProgress > 0.01f) {
+                GlassProgressBar(
+                    progress = effectiveProgress.coerceIn(0f, 1f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+            }
         }
 
         Spacer(Modifier.height(7.dp))
@@ -744,6 +795,9 @@ fun VodPosterCard(
 fun VodDetailScreen(
     item: VodItem,
     isLoadingEpisodes: Boolean = false,
+    autoPlayNextEpisode: Boolean = true,
+    onToggleAutoNext: () -> Unit = {},
+    onToggleEpisodeWatched: (Episode) -> Unit = {},
     onBack: () -> Unit,
     onPlay: (Episode?) -> Unit,
     onToggleWatchlist: () -> Unit,
@@ -807,10 +861,13 @@ fun VodDetailScreen(
                 )
                 GlassBadge(if (item.type == VodType.SERIES) "SERIE" else "FILM")
                 GlassBadge(item.quality)
+                if (item.progress in 0.02f..0.94f) {
+                    GlassBadge("${(item.progress * 100).toInt()} % gesehen")
+                }
             }
 
             Column(
-                modifier = Modifier.fillMaxWidth(0.72f),
+                modifier = Modifier.fillMaxWidth(0.78f),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
@@ -834,12 +891,18 @@ fun VodDetailScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val firstUnfinished = item.episodes.firstOrNull { it.progress in 0.01f..0.99f }
+                    val firstUnfinished = item.episodes.firstOrNull { !it.isWatched && it.progress < 0.95f }
                         ?: seasonEpisodes.firstOrNull()
                         ?: item.episodes.firstOrNull()
                     val playLabel = when {
                         item.type == VodType.SERIES && firstUnfinished != null ->
-                            "S${firstUnfinished.season} E${firstUnfinished.number} starten"
+                            if (firstUnfinished.progress in 0.02f..0.94f) {
+                                "S${firstUnfinished.season} E${firstUnfinished.number} fortsetzen"
+                            } else {
+                                "S${firstUnfinished.season} E${firstUnfinished.number} starten"
+                            }
+                        item.progress in 0.02f..0.94f ->
+                            "Fortsetzen (${(item.progress * 100).toInt()} %)"
                         else -> "Wiedergeben"
                     }
                     TvActionButton(
@@ -849,6 +912,17 @@ fun VodDetailScreen(
                         modifier = Modifier.focusRequester(playFocus),
                         onClick = { onPlay(firstUnfinished) }
                     )
+                    if (item.type == VodType.SERIES && item.episodes.size > 1 && firstUnfinished != null) {
+                        val curIdx = item.episodes.indexOfFirst { it.id == firstUnfinished.id }
+                        val following = item.episodes.getOrNull((curIdx + 1) % item.episodes.size)
+                        if (following != null) {
+                            TvActionButton(
+                                text = "Nächste Folge (S${following.season}E${following.number})",
+                                icon = Icons.Rounded.SkipNext,
+                                onClick = { onPlay(following) }
+                            )
+                        }
+                    }
                     TvActionButton(
                         text = if (item.isInWatchlist) "Auf Merkliste" else "Merkliste",
                         icon = if (item.isInWatchlist) Icons.Rounded.Check else Icons.Rounded.Add,
@@ -868,23 +942,38 @@ fun VodDetailScreen(
                     }
                     seasonEpisodes.isNotEmpty() -> {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (seasons.size > 1) {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(seasons) { s ->
-                                        TvGlassPillItem(
-                                            text = "Staffel $s",
-                                            selected = s == selectedSeason,
-                                            onClick = { selectedSeason = s },
-                                            shape = CircleShape
-                                        )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (seasons.size > 1) {
+                                    LazyRow(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        items(seasons) { s ->
+                                            TvGlassPillItem(
+                                                text = "Staffel $s",
+                                                selected = s == selectedSeason,
+                                                onClick = { selectedSeason = s },
+                                                shape = CircleShape
+                                            )
+                                        }
                                     }
+                                } else {
+                                    Text(
+                                        text = "Staffel ${seasons.firstOrNull() ?: 1}  •  ● Rot / ≡ = Gesehen umschalten",
+                                        color = TiViColors.TextPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
-                            } else {
-                                Text(
-                                    text = "Staffel ${seasons.firstOrNull() ?: 1}",
-                                    color = TiViColors.TextPrimary,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                TvGlassPillItem(
+                                    text = "Auto-Next: ${if (autoPlayNextEpisode) "An" else "Aus"}",
+                                    selected = autoPlayNextEpisode,
+                                    onClick = onToggleAutoNext,
+                                    shape = CircleShape
                                 )
                             }
                             LazyRow(
@@ -892,7 +981,11 @@ fun VodDetailScreen(
                                 contentPadding = PaddingValues(vertical = 4.dp)
                             ) {
                                 items(seasonEpisodes, key = { it.id }) { ep ->
-                                    EpisodeGlassCard(episode = ep, onClick = { onPlay(ep) })
+                                    EpisodeGlassCard(
+                                        episode = ep,
+                                        onClick = { onPlay(ep) },
+                                        onToggleWatched = { onToggleEpisodeWatched(ep) }
+                                    )
                                 }
                             }
                         }
@@ -915,7 +1008,8 @@ fun VodDetailScreen(
 @Composable
 private fun EpisodeGlassCard(
     episode: Episode,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onToggleWatched: () -> Unit = {}
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
@@ -923,8 +1017,17 @@ private fun EpisodeGlassCard(
 
     GlassPanel(
         modifier = Modifier
-            .width(235.dp)
+            .width(245.dp)
             .scale(scale)
+            .onPreviewKeyEvent { ev ->
+                val n = ev.nativeKeyEvent
+                if (n.action == KeyEvent.ACTION_DOWN &&
+                    (n.keyCode == KeyEvent.KEYCODE_PROG_RED || n.keyCode == KeyEvent.KEYCODE_BOOKMARK || n.keyCode == KeyEvent.KEYCODE_MENU)
+                ) {
+                    onToggleWatched()
+                    true
+                } else false
+            }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -936,6 +1039,7 @@ private fun EpisodeGlassCard(
     ) {
         val fg = if (focused) TiViColors.FocusDarkText else TiViColors.TextPrimary
         val sub = if (focused) Color(0xFF4A4A55) else TiViColors.TextMuted
+        val watched = episode.isWatched || episode.progress >= 0.95f
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -945,7 +1049,12 @@ private fun EpisodeGlassCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                GlassBadge(text = "S${episode.season} E${episode.number}", onLightSurface = focused)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    GlassBadge(text = "S${episode.season} E${episode.number}", onLightSurface = focused)
+                    if (watched) {
+                        GlassBadge(text = "✓ Gesehen", onLightSurface = focused)
+                    }
+                }
                 Text(episode.durationLabel, color = sub, fontSize = 11.sp)
             }
             Text(
@@ -956,9 +1065,10 @@ private fun EpisodeGlassCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (episode.progress > 0f) {
+            val barProg = if (watched) 1f else episode.progress
+            if (barProg > 0f) {
                 GlassProgressBar(
-                    progress = episode.progress,
+                    progress = barProg,
                     modifier = Modifier.fillMaxWidth(),
                     onLightSurface = focused
                 )

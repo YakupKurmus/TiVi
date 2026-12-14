@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Check, ChevronDown, ChevronLeft, List, Maximize, Pause, PictureInPicture2, Play, Star, Tv, X } from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, ChevronLeft, ExternalLink, FastForward, List, Maximize, Minimize2, Pause, PictureInPicture2, Play, Rewind, Star, Tv, X } from 'lucide-react';
 import { Channel } from '../types';
-import { useHlsVideo } from '../hooks';
+import { openInExternalVlc, useHlsVideo } from '../hooks';
 import { VirtualList } from './VirtualList';
 
 interface Props {
@@ -9,6 +9,7 @@ interface Props {
   title: string;
   subtitle: string;
   live: boolean;
+  startPosition?: number;
   groups: string[];
   group: string;
   channels: Channel[];
@@ -18,11 +19,13 @@ interface Props {
   onSelectChannel: (c: Channel) => void;
   onZap: (delta: number) => void;
   onToggleFav: (id: string) => void;
+  onProgress?: (progress: number) => void;
+  onEnded?: () => void;
   onClose: () => void;
 }
 
 const fmtTime = (s: number) => {
-  if (!isFinite(s)) return '0:00';
+  if (!isFinite(s) || s < 0) return '0:00';
   const m = Math.floor(s / 60);
   const sec = Math.floor(s % 60);
   return `${m}:${String(sec).padStart(2, '0')}`;
@@ -34,6 +37,7 @@ export const MobilePlayer: React.FC<Props> = (p) => {
   const [sheet, setSheet] = useState(false);
   const [showGroups, setShowGroups] = useState(false);
   const [playing, setPlaying] = useState(true);
+  const [zoomCover, setZoomCover] = useState(false);
   const [cur, setCur] = useState(0);
   const [dur, setDur] = useState(0);
   const [toast, setToast] = useState('');
@@ -41,8 +45,9 @@ export const MobilePlayer: React.FC<Props> = (p) => {
   const [reloadKey, setReloadKey] = useState(0);
   const touch = useRef<{ x: number; y: number; t: number } | null>(null);
   const hideTimer = useRef<number>();
+  const lastReportedPct = useRef(0);
 
-  useHlsVideo(videoRef, p.url, reloadKey, setStreamError);
+  useHlsVideo(videoRef, p.url, reloadKey, setStreamError, p.live ? 0 : p.startPosition || 0);
 
   const activeIndex = useMemo(
     () => Math.max(0, p.channels.findIndex((c) => c.id === p.active?.id)),
@@ -58,6 +63,7 @@ export const MobilePlayer: React.FC<Props> = (p) => {
   useEffect(() => {
     poke();
     setStreamError(null);
+    lastReportedPct.current = 0;
     setToast(p.title);
     const id = window.setTimeout(() => setToast(''), 1800);
     return () => {
@@ -69,21 +75,38 @@ export const MobilePlayer: React.FC<Props> = (p) => {
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
-    const onTime = () => setCur(v.currentTime);
+    const onTime = () => {
+      setCur(v.currentTime);
+      if (!p.live && Number.isFinite(v.duration) && v.duration > 0 && p.onProgress) {
+        const pct = Math.max(0, Math.min(1, v.currentTime / v.duration));
+        if (Math.abs(pct - lastReportedPct.current) >= 0.015) {
+          lastReportedPct.current = pct;
+          p.onProgress(pct);
+        }
+      }
+    };
     const onMeta = () => setDur(v.duration);
     const onPlay = () => setPlaying(true);
     const onPause = () => setPlaying(false);
+    const onEnd = () => {
+      if (!p.live) {
+        p.onProgress?.(1);
+        p.onEnded?.();
+      }
+    };
     v.addEventListener('timeupdate', onTime);
     v.addEventListener('loadedmetadata', onMeta);
     v.addEventListener('play', onPlay);
     v.addEventListener('pause', onPause);
+    v.addEventListener('ended', onEnd);
     return () => {
       v.removeEventListener('timeupdate', onTime);
       v.removeEventListener('loadedmetadata', onMeta);
       v.removeEventListener('play', onPlay);
       v.removeEventListener('pause', onPause);
+      v.removeEventListener('ended', onEnd);
     };
-  }, []);
+  }, [p.live, p.url]);
 
   const onTouchStart = (e: React.TouchEvent) => {
     const t = e.touches[0];
@@ -106,6 +129,14 @@ export const MobilePlayer: React.FC<Props> = (p) => {
     if (!v) return;
     if (v.paused) v.play().catch(() => {});
     else v.pause();
+    poke();
+  };
+
+  const seekBy = (delta: number) => {
+    const v = videoRef.current;
+    if (!v || p.live) return;
+    const maxDur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : Infinity;
+    v.currentTime = Math.max(0, Math.min(maxDur, v.currentTime + delta));
     poke();
   };
 
@@ -136,7 +167,7 @@ export const MobilePlayer: React.FC<Props> = (p) => {
     >
       <video
         ref={videoRef}
-        className="absolute inset-0 w-full h-full object-contain bg-black"
+        className={`absolute inset-0 w-full h-full ${zoomCover ? 'object-cover' : 'object-contain'} bg-black`}
         autoPlay
         playsInline
         {...({ 'webkit-playsinline': 'true' } as object)}
@@ -177,12 +208,12 @@ export const MobilePlayer: React.FC<Props> = (p) => {
                   Im nativen VLCKit-Player öffnen
                 </button>
               )}
-              <a
-                href={`vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(p.url)}`}
-                className="btn-pill w-full text-xs font-semibold text-center bg-orange-500/25 border border-orange-400/40 text-orange-100"
+              <button
+                onClick={() => openInExternalVlc(p.url, p.title)}
+                className="btn-pill w-full text-xs font-semibold text-center bg-orange-500/25 border border-orange-400/40 text-orange-100 flex items-center justify-center gap-1.5"
               >
-                In VLC öffnen
-              </a>
+                <ExternalLink className="w-3.5 h-3.5" /> In VLC öffnen
+              </button>
               <div className="flex gap-2">
                 {p.live && (
                   <button
@@ -226,6 +257,22 @@ export const MobilePlayer: React.FC<Props> = (p) => {
               </div>
               {p.subtitle && <div className="text-xs text-white/70 truncate">{p.subtitle}</div>}
             </div>
+            <button
+              onClick={() => setZoomCover((z) => !z)}
+              className={`btn-round ${zoomCover ? 'pill-active' : ''}`}
+              aria-label={zoomCover ? 'Einpassen' : 'Zoom'}
+              title={zoomCover ? 'Einpassen' : 'Zoom'}
+            >
+              <Minimize2 className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => openInExternalVlc(p.url, p.title)}
+              className="btn-round"
+              aria-label="In VLC öffnen"
+              title="In VLC öffnen"
+            >
+              <ExternalLink className="w-4 h-4" />
+            </button>
             <button onClick={pip} className="btn-round" aria-label="Bild-in-Bild">
               <PictureInPicture2 className="w-5 h-5" />
             </button>
@@ -234,9 +281,21 @@ export const MobilePlayer: React.FC<Props> = (p) => {
             </button>
           </div>
 
-          {/* center play/pause */}
+          {/* center play/pause (+ ±10s for VOD) */}
           {!streamError && (
-            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+            <div className="absolute inset-0 flex items-center justify-center gap-6 pointer-events-none">
+              {!p.live && (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    seekBy(-10);
+                  }}
+                  className="pointer-events-auto w-14 h-14 rounded-full glass-strong flex items-center justify-center active:scale-95 transition"
+                  aria-label="10 Sekunden zurück"
+                >
+                  <Rewind className="w-6 h-6" />
+                </button>
+              )}
               <button
                 onClick={(e) => {
                   e.stopPropagation();
@@ -247,6 +306,18 @@ export const MobilePlayer: React.FC<Props> = (p) => {
               >
                 {playing ? <Pause className="w-9 h-9 fill-white" /> : <Play className="w-9 h-9 fill-white ml-1" />}
               </button>
+              {!p.live && (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    seekBy(10);
+                  }}
+                  className="pointer-events-auto w-14 h-14 rounded-full glass-strong flex items-center justify-center active:scale-95 transition"
+                  aria-label="10 Sekunden vor"
+                >
+                  <FastForward className="w-6 h-6" />
+                </button>
+              )}
             </div>
           )}
 

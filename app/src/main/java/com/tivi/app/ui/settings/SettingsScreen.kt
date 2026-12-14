@@ -23,12 +23,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SettingsRemote
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -69,11 +73,12 @@ import java.util.Date
 import java.util.Locale
 
 private enum class SettingsSection(val label: String) {
-    PLAYLISTS("Wiedergabelisten"),
-    DESIGN("Design & Layout"),
-    REMOTE("Fernbedienung"),
-    STORAGE("Speicher & SMB"),
-    ABOUT("Über TiVi")
+    PLAYLISTS("1. Playlist & Verbindungen"),
+    PLAYBACK("2. Wiedergabe & Player"),
+    DESIGN("3. Erscheinungsbild & Designs"),
+    REMOTE("4. Fernbedienung & Tasten"),
+    STORAGE("5. Datenschutz & Speicher"),
+    ABOUT("6. Informationen & Updates")
 }
 
 @Composable
@@ -87,12 +92,17 @@ fun SettingsScreen(
     isLoading: Boolean,
     loadingProgress: String?,
     statusMessage: String?,
+    backupMessage: String? = null,
     remoteMappings: Map<RemoteContext, Map<RemoteButton, RemoteAction>>,
     onLoadPlaylist: (PlaylistConfig) -> Unit,
     onSyncPlaylist: () -> Unit,
     onUpdateDesign: ((DesignConfig) -> DesignConfig) -> Unit,
     onUpdateRemoteBinding: (RemoteContext, RemoteButton, RemoteAction) -> Unit,
     onResetRemoteContext: (RemoteContext) -> Unit,
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
+    onClearHistory: () -> Unit = {},
+    onClearFavorites: () -> Unit = {},
     onPreviewReminder: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -102,10 +112,10 @@ fun SettingsScreen(
         modifier = modifier.fillMaxSize(),
         horizontalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // Left frosted glass settings navigation
+        // Left frosted glass settings navigation (6 unified sections)
         GlassPanel(
             modifier = Modifier
-                .width(245.dp)
+                .width(275.dp)
                 .fillMaxHeight(),
             cornerRadius = 24.dp,
             backgroundColor = TiViColors.GlassSurfaceSubtle
@@ -124,6 +134,7 @@ fun SettingsScreen(
                 SettingsSection.entries.forEach { sec ->
                     val icon = when (sec) {
                         SettingsSection.PLAYLISTS -> Icons.AutoMirrored.Rounded.PlaylistPlay
+                        SettingsSection.PLAYBACK -> Icons.Rounded.PlayCircle
                         SettingsSection.DESIGN -> Icons.Rounded.Palette
                         SettingsSection.REMOTE -> Icons.Rounded.SettingsRemote
                         SettingsSection.STORAGE -> Icons.Rounded.Folder
@@ -161,6 +172,10 @@ fun SettingsScreen(
                     onSubmit = onLoadPlaylist,
                     onSyncNow = onSyncPlaylist
                 )
+                SettingsSection.PLAYBACK -> PlaybackSettingsPanel(
+                    design = designConfig,
+                    onUpdateDesign = onUpdateDesign
+                )
                 SettingsSection.DESIGN -> DesignSettingsPanel(
                     design = designConfig,
                     onUpdateDesign = onUpdateDesign
@@ -170,7 +185,14 @@ fun SettingsScreen(
                     onUpdateBinding = onUpdateRemoteBinding,
                     onResetContext = onResetRemoteContext
                 )
-                SettingsSection.STORAGE -> StorageSmbPanel(onPreviewReminder = onPreviewReminder)
+                SettingsSection.STORAGE -> StorageSmbPanel(
+                    backupMessage = backupMessage,
+                    onExportBackup = onExportBackup,
+                    onImportBackup = onImportBackup,
+                    onClearHistory = onClearHistory,
+                    onClearFavorites = onClearFavorites,
+                    onPreviewReminder = onPreviewReminder
+                )
                 SettingsSection.ABOUT -> AboutPanel()
             }
         }
@@ -561,23 +583,117 @@ private fun DesignSettingsPanel(
 }
 
 @Composable
-private fun StorageSmbPanel(onPreviewReminder: () -> Unit) {
+private fun PlaybackSettingsPanel(
+    design: DesignConfig,
+    onUpdateDesign: ((DesignConfig) -> DesignConfig) -> Unit
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Speicher, Backup & Overlays", color = TiViColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
-        SettingsInfoRow("Aufnahmeordner", "Vorbereitet für lokal / SMB-Netzlaufwerk")
-        SettingsInfoRow("Senderlogos-Ordner", "Automatisch über M3U / Xtream geladen & zwischengespeichert")
-        SettingsInfoRow("Backup & Wiederherstellen", "Playlist-Optionen, Design & Favoriten werden automatisch in DataStore gesichert")
-        Spacer(Modifier.height(6.dp))
-        TvActionButton(
-            text = "Erinnerungs-Overlay testen",
-            icon = Icons.Rounded.Notifications,
-            onClick = onPreviewReminder
+        Text("Wiedergabe & Player", color = TiViColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Konfiguriere TV-Autostart, Episoden-Automatik, Live-Vorschau und die MKV/H.265/VLC-Wiedergabe.",
+            color = TiViColors.TextSecondary,
+            fontSize = 13.sp
         )
+
+        TvGlassPillItem(
+            text = if (design.autoStartLastChannel) "✓ TV-Autostart beim Öffnen (letzten Sender sofort im Vollbild starten): Ein"
+            else "TV-Autostart beim Öffnen (letzten Sender sofort im Vollbild starten): Aus",
+            selected = design.autoStartLastChannel,
+            icon = if (design.autoStartLastChannel) Icons.Rounded.Check else null,
+            onClick = { onUpdateDesign { it.copy(autoStartLastChannel = !it.autoStartLastChannel) } },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        TvGlassPillItem(
+            text = if (design.autoPlayNextEpisode) "✓ Automatisch nächste Episode starten (Serien Auto-Next): Ein"
+            else "Automatisch nächste Episode starten (Serien Auto-Next): Aus",
+            selected = design.autoPlayNextEpisode,
+            icon = if (design.autoPlayNextEpisode) Icons.Rounded.Check else null,
+            onClick = { onUpdateDesign { it.copy(autoPlayNextEpisode = !it.autoPlayNextEpisode) } },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        TvGlassPillItem(
+            text = if (design.livePreviewInEpg) "✓ Live-Video im EPG-Vorschaufenster abspielen: Ein"
+            else "Live-Video im EPG-Vorschaufenster abspielen: Aus",
+            selected = design.livePreviewInEpg,
+            icon = if (design.livePreviewInEpg) Icons.Rounded.Check else null,
+            onClick = { onUpdateDesign { it.copy(livePreviewInEpg = !it.livePreviewInEpg) } },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        SettingsInfoRow(
+            "VOD- & Live-Engine (iOS VLCKit-Parität)",
+            "VLC/3.0.20 User-Agent • Media3 MKV/MP4/TS/HLS Hardware- & Software-Decoder-Fallback • Automatischer MP4-Fallback • Tonspur- & Untertitelwahl • Bildformat (Einpassen / Zoom / Strecken) • Direkte Übergabe an VLC für Android TV / Fire TV im Schnellmenü (OK lang / ≡)."
+        )
+    }
+}
+
+@Composable
+private fun StorageSmbPanel(
+    backupMessage: String?,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
+    onClearHistory: () -> Unit,
+    onClearFavorites: () -> Unit,
+    onPreviewReminder: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("Datenschutz, Backup & Speicher", color = TiViColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+        SettingsInfoRow(
+            "Plattformübergreifendes JSON-Backup",
+            "Sichert Playlist-Zugangsdaten, Favoriten, Merkliste, Wiedergabefortschritte, gesehene Episoden und Design-Einstellungen lokal als tivi-backup.json (kompatibel mit Windows, macOS & iOS)."
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TvActionButton(
+                text = "Backup exportieren (JSON)",
+                icon = Icons.Rounded.Download,
+                primary = true,
+                onClick = onExportBackup
+            )
+            TvActionButton(
+                text = "Backup importieren (JSON)",
+                icon = Icons.Rounded.Upload,
+                onClick = onImportBackup
+            )
+        }
+        if (!backupMessage.isNullOrBlank()) {
+            Text(backupMessage, color = TiViColors.Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        }
+
+        SettingsInfoRow(
+            "Verlauf & persönliche Daten",
+            "Zuletzt gesehene Sender, Filme/Serien-Fortschritte (Weiterschauen) sowie Favoriten & Merkliste verwalten."
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TvActionButton(
+                text = "Wiedergabeverlauf löschen",
+                icon = Icons.Rounded.Delete,
+                onClick = onClearHistory
+            )
+            TvActionButton(
+                text = "Favoriten & Merkliste leeren",
+                icon = Icons.Rounded.Delete,
+                onClick = onClearFavorites
+            )
+            TvActionButton(
+                text = "Erinnerungs-Overlay testen",
+                icon = Icons.Rounded.Notifications,
+                onClick = onPreviewReminder
+            )
+        }
     }
 }
 
@@ -592,22 +708,22 @@ private fun AboutPanel() {
     ) {
         Text("TiVi für Android TV & Fire TV", color = TiViColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlassBadge("Version 1.2.0")
+            GlassBadge("Version 1.7.0 (Build 170)")
             GlassBadge("100% Fernbedienung")
-            GlassBadge("Komplett-Playlist")
-            GlassBadge("Multi-Design UI")
+            GlassBadge("Multi-Plattform-Parität")
+            GlassBadge("MKV / H.265 / VLC")
         }
         Text(
-            "Optimiert für Android TV, Google TV und Amazon Fire TV (ohne Touch). Lädt komplette M3U- & Xtream-Playlists ohne Kanal-Limit inkl. XMLTV-EPG, bietet 4 TV-Guide-Designs, 2 Player-Overlays und 5 Farbschemata.",
+            "Optimiert für Android TV, Google TV und Amazon Fire TV (ohne Touch) – vollständig abgestimmt auf iOS, Windows und macOS. Unterstützt komplette M3U- & Xtream-Playlists ohne Kanal-Limit, MKV/AVI/MP4/TS-Wiedergabe mit Tonspur- & Untertitelwahl, Bildformat-Zoom, direkte VLC-Übergabe, Auto-Next und JSON-Backup.",
             color = TiViColors.TextSecondary,
             fontSize = 14.sp,
             lineHeight = 21.sp
         )
         Spacer(Modifier.height(4.dp))
-        SettingsInfoRow("Live-Player (Standard)", "1× ◀ = Sender & EPG-Overlay  •  2× ◀ = Gruppen-Overlay  •  OK = Senderliste  •  OK (lang) = Schnellmenü  •  ▲/▼ / CH± = Zappen  •  0–9 = Kanalnummer")
+        SettingsInfoRow("Live-Player (Fernbedienung)", "OK = Sender & EPG  •  1× ◀ = Senderliste ohne EPG  •  2× ◀ = Gruppen  •  ▶ = Info & letzte Sender  •  OK (lang) / ≡ = Schnellmenü  •  ▲/▼ = Zappen  •  0–9 = Kanalnummer")
+        SettingsInfoRow("Filme & Serien (VOD-Player)", "OK / Play = Pause  •  ◀/▶ = ±10 Sek.  •  RW/FF = ±30 Sek.  •  OK (lang) / ≡ = Tonspur, Untertitel, Bildformat (Zoom) & In VLC öffnen  •  ● Rot = Tonspur  •  ● Grün = Untertitel  •  ● Gelb = Zoom")
         SettingsInfoRow("TV-Guide (EPG)", "◀ = Gruppen / Menü öffnen  •  ▶ = EPG-Sendungen  •  OK = Vollbild starten  •  ● Rot = Favorit")
-        SettingsInfoRow("Filme & Serien (VOD)", "Play/Pause = Pause  •  ◀/▶ = ±10 Sek.  •  RW/FF = ±30 Sek.  •  Zurück = Beenden")
-        SettingsInfoRow("Fire TV & TV-Tasten", "Menü (≡) = Einstellungen/Schnellmenü  •  Rot = Favorit  •  Grün = Senderliste  •  Gelb = Vorheriger Sender  •  Blau = Bild-in-Bild")
+        SettingsInfoRow("Releases & Updates", "github.com/YakupKurmus/TiVi/releases  —  Installierte Version: v1.7.0 (Build 170)")
     }
 }
 

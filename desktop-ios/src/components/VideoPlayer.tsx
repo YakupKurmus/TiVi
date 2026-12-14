@@ -1,7 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Bell, PictureInPicture2, Play, RefreshCw, Star, Tv, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Bell,
+  ExternalLink,
+  FastForward,
+  Maximize2,
+  Minimize2,
+  Pause,
+  PictureInPicture2,
+  Play,
+  RefreshCw,
+  Rewind,
+  Star,
+  Subtitles,
+  Tv,
+  Volume2,
+  X
+} from 'lucide-react';
 import { Channel, EpgProgram, PlayerOverlayDesign, RemoteBinding } from '../types';
-import { useHlsVideo } from '../hooks';
+import { openInExternalVlc, useHlsVideo } from '../hooks';
 import { VirtualList } from './VirtualList';
 
 const BADGE_KEYS: Record<string, string[]> = {
@@ -31,6 +48,9 @@ interface VideoPlayerProps {
   overlayDesign?: PlayerOverlayDesign;
   favorites: Set<string>;
   showReminder: boolean;
+  startPosition?: number;
+  onProgress?: (progress: number) => void;
+  onEnded?: () => void;
   onSelectGroup: (group: string) => void;
   onSelectChannel: (channel: Channel) => void;
   onZap: (delta: number) => void;
@@ -47,6 +67,17 @@ interface VideoPlayerProps {
 const fmtTime = (ms: number) =>
   new Date(ms).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 
+const fmtDuration = (sec: number) => {
+  if (!Number.isFinite(sec) || sec <= 0) return '00:00';
+  const total = Math.floor(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+};
+
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   streamUrl,
   title,
@@ -60,6 +91,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   overlayDesign = 'tivimate_split',
   favorites,
   showReminder,
+  startPosition = 0,
+  onProgress,
+  onEnded,
   onSelectGroup,
   onSelectChannel,
   onZap,
@@ -75,6 +109,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const osdTimerRef = useRef<number>();
   const digitTimerRef = useRef<number>();
+  const lastSavedPctRef = useRef<number>(0);
+  const onProgressRef = useRef(onProgress);
+  onProgressRef.current = onProgress;
+  const onEndedRef = useRef(onEnded);
+  onEndedRef.current = onEnded;
+
+  const isVod = !activeChannel;
   const [stage, setStage] = useState<OverlayStage>('none');
   const [digitBuffer, setDigitBuffer] = useState('');
   const [previewChannel, setPreviewChannel] = useState<Channel | null>(activeChannel);
@@ -82,11 +123,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [showInfo, setShowInfo] = useState(true);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [curSec, setCurSec] = useState(0);
+  const [durSec, setDurSec] = useState(0);
+  const [zoomed, setZoomed] = useState(false);
+  const [audioTracks, setAudioTracks] = useState<{ id: number; label: string }[]>([]);
+  const [activeAudio, setActiveAudio] = useState<number>(0);
+  const [subTracks, setSubTracks] = useState<{ id: number; label: string }[]>([]);
+  const [activeSub, setActiveSub] = useState<number>(-1);
   const [nowText, setNowText] = useState(() =>
     new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
   );
 
-  useHlsVideo(videoRef, streamUrl, reloadKey, setStreamError);
+  const hlsRef = useHlsVideo(videoRef, streamUrl, reloadKey, setStreamError, isVod ? startPosition : 0);
 
   const showOsdTemporarily = () => {
     setShowInfo(true);
@@ -99,8 +148,90 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   useEffect(() => {
     showOsdTemporarily();
     setStreamError(null);
+    setCurSec(0);
+    setDurSec(0);
+    lastSavedPctRef.current = 0;
     return () => window.clearTimeout(osdTimerRef.current);
   }, [streamUrl]);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    const syncTracks = () => {
+      const hls = hlsRef.current;
+      if (hls && hls.audioTracks && hls.audioTracks.length > 0) {
+        setAudioTracks(hls.audioTracks.map((t, idx) => ({ id: idx, label: t.name || t.lang || `Tonspur ${idx + 1}` })));
+        setActiveAudio(hls.audioTrack >= 0 ? hls.audioTrack : 0);
+      } else if ((v as any).audioTracks && (v as any).audioTracks.length > 0) {
+        const list = (v as any).audioTracks;
+        const arr: { id: number; label: string }[] = [];
+        let sel = 0;
+        for (let i = 0; i < list.length; i++) {
+          arr.push({ id: i, label: list[i].label || list[i].language || `Tonspur ${i + 1}` });
+          if (list[i].enabled) sel = i;
+        }
+        setAudioTracks(arr);
+        setActiveAudio(sel);
+      } else {
+        setAudioTracks([]);
+      }
+
+      if (hls && hls.subtitleTracks && hls.subtitleTracks.length > 0) {
+        setSubTracks(hls.subtitleTracks.map((t, idx) => ({ id: idx, label: t.name || t.lang || `Untertitel ${idx + 1}` })));
+        setActiveSub(hls.subtitleTrack);
+      } else if (v.textTracks && v.textTracks.length > 0) {
+        const arr: { id: number; label: string }[] = [];
+        let sel = -1;
+        for (let i = 0; i < v.textTracks.length; i++) {
+          arr.push({ id: i, label: v.textTracks[i].label || v.textTracks[i].language || `Untertitel ${i + 1}` });
+          if (v.textTracks[i].mode === 'showing') sel = i;
+        }
+        setSubTracks(arr);
+        setActiveSub(sel);
+      } else {
+        setSubTracks([]);
+      }
+    };
+
+    const onTime = () => {
+      setCurSec(v.currentTime || 0);
+      if (Number.isFinite(v.duration) && v.duration > 0) {
+        setDurSec(v.duration);
+        const pct = Math.max(0, Math.min(1, v.currentTime / v.duration));
+        if (Math.abs(pct - lastSavedPctRef.current) >= 0.02) {
+          lastSavedPctRef.current = pct;
+          onProgressRef.current?.(pct);
+        }
+      }
+    };
+    const onMeta = () => {
+      if (Number.isFinite(v.duration) && v.duration > 0) setDurSec(v.duration);
+      syncTracks();
+    };
+    const onPlay = () => {
+      setIsPlaying(true);
+      syncTracks();
+    };
+    const onPause = () => setIsPlaying(false);
+    const onEnd = () => {
+      setIsPlaying(false);
+      onProgressRef.current?.(1);
+      onEndedRef.current?.();
+    };
+
+    v.addEventListener('timeupdate', onTime);
+    v.addEventListener('loadedmetadata', onMeta);
+    v.addEventListener('play', onPlay);
+    v.addEventListener('pause', onPause);
+    v.addEventListener('ended', onEnd);
+    return () => {
+      v.removeEventListener('timeupdate', onTime);
+      v.removeEventListener('loadedmetadata', onMeta);
+      v.removeEventListener('play', onPlay);
+      v.removeEventListener('pause', onPause);
+      v.removeEventListener('ended', onEnd);
+    };
+  }, [streamUrl, reloadKey]);
 
   useEffect(() => {
     setPreviewChannel(activeChannel || channels[0] || null);
@@ -217,6 +348,48 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (t && ['INPUT', 'TEXTAREA'].includes(t.tagName)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
+      // VOD (Movies & Series) dedicated keyboard controls matching iOS NativePlayerViewController
+      if (isVod) {
+        if (e.key === ' ' || e.key === 'k') {
+          e.preventDefault();
+          const v = videoRef.current;
+          if (v) v.paused ? v.play().catch(() => {}) : v.pause();
+          showOsdTemporarily();
+          return;
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          const v = videoRef.current;
+          if (v) v.currentTime = Math.max(0, (v.currentTime || 0) - 10);
+          showOsdTemporarily();
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          const v = videoRef.current;
+          if (v) v.currentTime = Math.min(v.duration || Infinity, (v.currentTime || 0) + 10);
+          showOsdTemporarily();
+          return;
+        }
+        if (e.key === 'Escape' || e.key === 'Backspace') {
+          e.preventDefault();
+          onClose();
+          return;
+        }
+        if (e.key.toLowerCase() === 'p') {
+          e.preventDefault();
+          togglePipRef.current();
+          return;
+        }
+        if (e.key.toLowerCase() === 'z') {
+          e.preventDefault();
+          setZoomed((z) => !z);
+          showOsdTemporarily();
+          return;
+        }
+        return;
+      }
+
       // Dedicated hardware channel keys always zap immediately (TiviMate behavior)
       if (e.key === 'ChannelUp' || e.key === 'PageUp') {
         e.preventDefault();
@@ -321,7 +494,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       window.removeEventListener('keydown', handler);
       window.clearTimeout(digitTimerRef.current);
     };
-  }, [stage, digitBuffer, overlayDesign, activeChannel, bindings, onClose, onZap, onJumpToNumber, onJumpPreviousChannel, onToggleFavorite, onOpenSettings]);
+  }, [isVod, stage, digitBuffer, overlayDesign, activeChannel, bindings, onClose, onZap, onJumpToNumber, onJumpPreviousChannel, onToggleFavorite, onOpenSettings]);
 
   const togglePipRef = useRef<() => void>(() => {});
   const togglePip = async () => {
@@ -336,21 +509,75 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
   togglePipRef.current = togglePip;
 
+  const togglePlayPause = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) v.play().catch(() => {});
+    else v.pause();
+    showOsdTemporarily();
+  };
+
+  const seekBy = (deltaSec: number) => {
+    const v = videoRef.current;
+    if (!v) return;
+    const target = Math.max(0, Math.min(v.duration || Infinity, (v.currentTime || 0) + deltaSec));
+    v.currentTime = target;
+    setCurSec(target);
+    showOsdTemporarily();
+  };
+
+  const selectAudioTrack = (id: number) => {
+    const hls = hlsRef.current;
+    const v = videoRef.current as any;
+    if (hls && hls.audioTracks && hls.audioTracks.length > id) {
+      hls.audioTrack = id;
+    } else if (v?.audioTracks) {
+      for (let i = 0; i < v.audioTracks.length; i++) {
+        v.audioTracks[i].enabled = i === id;
+      }
+    }
+    setActiveAudio(id);
+    showOsdTemporarily();
+  };
+
+  const selectSubTrack = (id: number) => {
+    const hls = hlsRef.current;
+    const v = videoRef.current;
+    if (hls && hls.subtitleTracks && hls.subtitleTracks.length > 0) {
+      hls.subtitleTrack = id;
+    } else if (v?.textTracks) {
+      for (let i = 0; i < v.textTracks.length; i++) {
+        v.textTracks[i].mode = i === id ? 'showing' : 'disabled';
+      }
+    }
+    setActiveSub(id);
+    showOsdTemporarily();
+  };
+
   const mountedAt = useRef(Date.now());
-  const showList = stage !== 'none';
+  const showList = !isVod && stage !== 'none';
 
   return (
-    <div className="fixed inset-0 z-50 bg-black flex flex-col justify-between overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 bg-black flex flex-col justify-between overflow-hidden"
+      onMouseMove={() => {
+        if (isVod) showOsdTemporarily();
+      }}
+    >
       <video
         ref={videoRef}
-        className="absolute inset-0 w-full h-full object-contain bg-black cursor-pointer"
+        className={`absolute inset-0 w-full h-full ${zoomed ? 'object-cover' : 'object-contain'} bg-black cursor-pointer`}
         autoPlay
         playsInline
         controls={false}
         onClick={() => {
           if (Date.now() - mountedAt.current < 300) return;
-          setStage((s) => (s === 'none' ? 'channels_epg' : 'none'));
-          showOsdTemporarily();
+          if (isVod) {
+            togglePlayPause();
+          } else {
+            setStage((s) => (s === 'none' ? 'channels_epg' : 'none'));
+            showOsdTemporarily();
+          }
         }}
       />
 
@@ -371,12 +598,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               >
                 Erneut versuchen
               </button>
-              <a
-                href={`vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}`}
-                className="px-4 py-1.5 rounded-full bg-orange-500/25 border border-orange-400/40 text-orange-100 text-xs font-semibold cursor-pointer"
+              <button
+                onClick={() => openInExternalVlc(streamUrl, title)}
+                className="px-4 py-1.5 rounded-full bg-orange-500/25 border border-orange-400/40 text-orange-100 text-xs font-semibold flex items-center gap-1 cursor-pointer"
               >
-                In VLC öffnen
-              </a>
+                <ExternalLink className="w-3.5 h-3.5" /> In VLC öffnen
+              </button>
               {activeChannel && (
                 <button
                   onClick={() => onZap(1)}
@@ -761,8 +988,143 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
+      {/* VOD Full Control Bar (Movies & Series — matches iOS NativePlayerViewController) */}
+      {isVod && (showInfo || !isPlaying) && !streamError && (
+        <div className="relative z-10 mt-auto p-5 safe-pad flex items-end justify-center pointer-events-none osd-animate">
+          <div className="glass-strong rounded-3xl px-5 py-4 w-full max-w-3xl pointer-events-auto space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="font-bold text-lg leading-tight truncate">{title}</div>
+                {subtitle && <div className="text-xs text-white/70 truncate mt-0.5">{subtitle}</div>}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {audioTracks.length > 1 && (
+                  <label className="px-2.5 py-1.5 rounded-full bg-white/15 text-[11px] font-semibold flex items-center gap-1 cursor-pointer">
+                    <Volume2 className="w-3.5 h-3.5" />
+                    <select
+                      value={activeAudio}
+                      onChange={(e) => selectAudioTrack(Number(e.target.value))}
+                      className="bg-transparent outline-none cursor-pointer"
+                      aria-label="Tonspur wählen"
+                    >
+                      {audioTracks.map((t) => (
+                        <option key={t.id} value={t.id} className="text-black">
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {subTracks.length > 0 && (
+                  <label className="px-2.5 py-1.5 rounded-full bg-white/15 text-[11px] font-semibold flex items-center gap-1 cursor-pointer">
+                    <Subtitles className="w-3.5 h-3.5" />
+                    <select
+                      value={activeSub}
+                      onChange={(e) => selectSubTrack(Number(e.target.value))}
+                      className="bg-transparent outline-none cursor-pointer"
+                      aria-label="Untertitel wählen"
+                    >
+                      <option value={-1} className="text-black">Untertitel: Aus</option>
+                      {subTracks.map((t) => (
+                        <option key={t.id} value={t.id} className="text-black">
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <button
+                  onClick={() => {
+                    setZoomed((z) => !z);
+                    showOsdTemporarily();
+                  }}
+                  className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer"
+                  title="Bildformat wechseln (Z)"
+                >
+                  {zoomed ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                  {zoomed ? 'Einpassen' : 'Zoom'}
+                </button>
+                <button
+                  onClick={togglePip}
+                  className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer"
+                >
+                  <PictureInPicture2 className="w-3.5 h-3.5" /> PiP
+                </button>
+                <button
+                  onClick={() => openInExternalVlc(streamUrl, title)}
+                  className="px-3 py-1.5 rounded-full bg-orange-500/25 border border-orange-400/40 text-orange-100 hover:bg-orange-500/40 text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer"
+                  title="Stream direkt in VLC / IINA öffnen (ideal für MKV, AC3, DTS)"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" /> VLC
+                </button>
+                <button
+                  onClick={onClose}
+                  className="px-3.5 py-1.5 rounded-full bg-white text-black hover:opacity-90 text-[11px] font-semibold transition cursor-pointer"
+                >
+                  Zurück
+                </button>
+              </div>
+            </div>
+
+            {/* Scrubber timeline */}
+            <div className="flex items-center gap-3">
+              <span className="text-xs font-semibold tabular-nums text-white/85 w-14">{fmtDuration(curSec)}</span>
+              <input
+                type="range"
+                min={0}
+                max={durSec > 0 ? durSec : 100}
+                step={1}
+                value={durSec > 0 ? Math.min(curSec, durSec) : 0}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  const v = videoRef.current;
+                  if (v && durSec > 0) {
+                    v.currentTime = val;
+                    setCurSec(val);
+                  }
+                  showOsdTemporarily();
+                }}
+                className="flex-1 accent-white cursor-pointer h-1.5"
+                aria-label="Zeitposition"
+              />
+              <span className="text-xs font-semibold tabular-nums text-white/65 w-14 text-right">
+                {durSec > 0 ? `-${fmtDuration(Math.max(0, durSec - curSec))}` : '--:--'}
+              </span>
+            </div>
+
+            {/* Playback transport buttons */}
+            <div className="flex items-center justify-between pt-1 border-t border-white/10">
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => seekBy(-10)}
+                  className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-xs font-semibold transition flex items-center gap-1 cursor-pointer"
+                >
+                  <Rewind className="w-3.5 h-3.5" /> -10s
+                </button>
+                <button
+                  onClick={togglePlayPause}
+                  className="px-4 py-1.5 rounded-full bg-white text-black hover:opacity-90 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  {isPlaying ? <Pause className="w-3.5 h-3.5 fill-black" /> : <Play className="w-3.5 h-3.5 fill-black" />}
+                  {isPlaying ? 'Pause' : 'Wiedergeben'}
+                </button>
+                <button
+                  onClick={() => seekBy(10)}
+                  className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-xs font-semibold transition flex items-center gap-1 cursor-pointer"
+                >
+                  <FastForward className="w-3.5 h-3.5" /> +10s
+                </button>
+              </div>
+              <span className="text-[11px] text-white/50 hidden sm:inline">
+                Leertaste Pause • ◀ ▶ ±10s • Z Zoom • Esc Zurück
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* TiviMate Mini-OSD Banner (auto-shows for 5s on Zap / Channel+/Channel- / Arrow Up/Down) */}
-      {showInfo && !showList && (
+      {!isVod && showInfo && !showList && (
         <div className="relative z-10 mt-auto p-5 safe-pad flex items-end justify-between gap-4 pointer-events-none osd-animate">
           <div className="glass-strong rounded-3xl px-5 py-4 w-full max-w-2xl pointer-events-auto space-y-2.5">
             <div className="flex items-center gap-3.5">
@@ -900,6 +1262,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     ↩ Letzter
                   </button>
                 )}
+                <button
+                  onClick={() => {
+                    setZoomed((z) => !z);
+                    showOsdTemporarily();
+                  }}
+                  className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer"
+                >
+                  {zoomed ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+                  {zoomed ? 'Fit' : 'Zoom'}
+                </button>
+                <button
+                  onClick={() => openInExternalVlc(streamUrl, title)}
+                  className="px-3 py-1.5 rounded-full bg-orange-500/25 border border-orange-400/40 text-orange-100 text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer"
+                >
+                  <ExternalLink className="w-3 h-3" /> VLC
+                </button>
                 {onSyncPlaylist && (
                   <button
                     onClick={onSyncPlaylist}

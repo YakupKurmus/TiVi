@@ -44,7 +44,7 @@ class XtreamClient(
     private fun buildRequest(url: String): Request =
         Request.Builder()
             .url(normalizeUrl(url))
-            .header("User-Agent", "TiVi/1.2 (Android TV)")
+            .header("User-Agent", "VLC/3.0.20 LibVLC/3.0.20")
             .header("Accept", "*/*")
             .build()
 
@@ -200,7 +200,7 @@ class XtreamClient(
                         when (reader.nextName()) {
                             "stream_id" -> id = readSafeInt(reader, idx)
                             "name" -> name = readSafeString(reader)
-                            "container_extension" -> ext = readSafeString(reader).ifBlank { "mp4" }
+                            "container_extension" -> ext = readSafeString(reader).trim().trimStart('.').ifBlank { "mp4" }
                             "category_id" -> catId = readSafeString(reader)
                             "year" -> year = readSafeString(reader)
                             "rating" -> rating = readSafeString(reader)
@@ -318,7 +318,7 @@ class XtreamClient(
                 for (j in 0 until seasonArr.length()) {
                     val ep = seasonArr.optJSONObject(j) ?: continue
                     val epId = ep.optString("id", "${seasonNum}_${j + 1}")
-                    val ext = ep.optString("container_extension", "mp4").ifBlank { "mp4" }
+                    val ext = ep.optString("container_extension", "mp4").trim().trimStart('.').ifBlank { "mp4" }
                     list.add(
                         Episode(
                             id = epId,

@@ -1,4 +1,4 @@
-import { RefObject, useEffect, useRef, useState } from 'react';
+import { MutableRefObject, RefObject, useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 
 export function useIsMobile(breakpoint = 820): boolean {
@@ -23,15 +23,30 @@ export function useClock(): string {
   return t;
 }
 
-/** Attaches HLS.js (Chrome/Electron) or native HLS (Safari/iOS) or plain MP4 to a <video>. */
+/** Launches native VLC / IINA on Windows & macOS Electron, or vlc-x-callback:// on iOS/mobile. */
+export function openInExternalVlc(url: string, title = 'TiVi'): void {
+  if (!url) return;
+  const electronApi = (window as any).electronAPI;
+  if (electronApi && typeof electronApi.openExternalPlayer === 'function') {
+    electronApi.openExternalPlayer(url, title).catch(() => {});
+    return;
+  }
+  window.location.href = `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(url)}`;
+}
+
+/** Attaches HLS.js (Chrome/Electron) or native HLS (Safari/iOS) or plain MP4/MKV to a <video>. */
 export function useHlsVideo(
   ref: RefObject<HTMLVideoElement>,
   url: string,
   reloadKey = 0,
-  onError?: (msg: string | null) => void
-) {
+  onError?: (msg: string | null) => void,
+  startPosition = 0
+): MutableRefObject<Hls | null> {
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const startPosRef = useRef(startPosition);
+  startPosRef.current = startPosition;
+  const hlsRef = useRef<Hls | null>(null);
 
   useEffect(() => {
     const video = ref.current;
@@ -39,15 +54,30 @@ export function useHlsVideo(
     onErrorRef.current?.(null);
 
     let hls: Hls | null = null;
+    hlsRef.current = null;
     let recoveredNetwork = false;
     let recoveredMedia = false;
     let triedMp4Fallback = false;
+    let appliedInitialSeek = false;
     const isHls = /\.m3u8($|\?)/i.test(url);
     const nonNativeExtMatch = url.match(/\.(mkv|avi|flv|wmv|ts)(\?.*)?$/i);
 
+    const applyStartSeekIfNeeded = () => {
+      if (appliedInitialSeek) return;
+      const pos = startPosRef.current;
+      if (pos > 0.02 && pos < 0.94 && Number.isFinite(video.duration) && video.duration > 5) {
+        appliedInitialSeek = true;
+        try {
+          video.currentTime = video.duration * pos;
+        } catch {
+          // ignore
+        }
+      }
+    };
+
     const handleNativeError = () => {
       const code = video.error?.code;
-      // On iOS/Safari, .mkv/.avi/.flv often fail natively; automatically try .mp4 once
+      // If .mkv/.avi/.flv/.ts fails natively, automatically try .mp4 once
       if (!triedMp4Fallback && !isHls && nonNativeExtMatch) {
         triedMp4Fallback = true;
         const mp4Url = url.replace(/\.(mkv|avi|flv|wmv|ts)(\?.*)?$/i, '.mp4$2');
@@ -59,8 +89,8 @@ export function useHlsVideo(
       if (code === 4) {
         onErrorRef.current?.(
           extLabel
-            ? `Format .${extLabel} wird im integrierten Player nicht unterstützt – bitte in VLC öffnen.`
-            : 'Stream-Format wird vom Player nicht unterstützt – bitte in VLC öffnen.'
+            ? `Format .${extLabel} (z. B. AC3/DTS/HEVC) wird im integrierten Player nicht unterstützt – mit einem Klick in VLC öffnen.`
+            : 'Stream-Format wird vom integrierten Player nicht unterstützt – bitte in VLC öffnen.'
         );
       } else if (code === 2) {
         onErrorRef.current?.('Netzwerkfehler beim Laden des Streams. Verbindung oder Server prüfen.');
@@ -74,18 +104,19 @@ export function useHlsVideo(
         onErrorRef.current?.('Stream konnte nicht wiedergegeben werden');
       }
     };
+
     const handleCanPlay = () => {
       onErrorRef.current?.(null);
+      applyStartSeekIfNeeded();
     };
 
     video.addEventListener('error', handleNativeError);
+    video.addEventListener('loadedmetadata', applyStartSeekIfNeeded);
     video.addEventListener('playing', handleCanPlay);
 
-    if (isHls && video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = url;
-      video.play().catch(() => {});
-    } else if (isHls && Hls.isSupported()) {
+    if (isHls && Hls.isSupported()) {
       hls = new Hls({ enableWorker: true });
+      hlsRef.current = hls;
       hls.loadSource(url);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}));
@@ -101,8 +132,12 @@ export function useHlsVideo(
           onErrorRef.current?.('Stream nicht erreichbar oder Format nicht unterstützt');
           hls.destroy();
           hls = null;
+          hlsRef.current = null;
         }
       });
+    } else if (isHls && video.canPlayType('application/vnd.apple.mpegurl')) {
+      video.src = url;
+      video.play().catch(() => {});
     } else {
       video.src = url;
       video.play().catch(() => {});
@@ -110,8 +145,10 @@ export function useHlsVideo(
 
     return () => {
       video.removeEventListener('error', handleNativeError);
+      video.removeEventListener('loadedmetadata', applyStartSeekIfNeeded);
       video.removeEventListener('playing', handleCanPlay);
       if (hls) hls.destroy();
+      hlsRef.current = null;
       try {
         video.pause();
         video.removeAttribute('src');
@@ -121,5 +158,6 @@ export function useHlsVideo(
       }
     };
   }, [url, ref, reloadKey]);
-}
 
+  return hlsRef;
+}

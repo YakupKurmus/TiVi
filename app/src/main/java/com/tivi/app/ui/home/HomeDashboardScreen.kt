@@ -60,6 +60,8 @@ import com.tivi.app.ui.theme.TiViColors
 fun HomeDashboardScreen(
     channels: List<Channel>,
     vodItems: List<VodItem>,
+    recentChannels: List<Channel> = emptyList(),
+    recentVodItems: List<VodItem> = emptyList(),
     currentProgramFor: (Channel) -> EpgProgram?,
     onPlayChannel: (Channel) -> Unit,
     onOpenVod: (VodItem) -> Unit,
@@ -70,8 +72,9 @@ fun HomeDashboardScreen(
         vodItems.maxByOrNull { it.rating.toFloatOrNull() ?: 0f } ?: vodItems.firstOrNull()
     }
     val continueItems = remember(vodItems) {
-        vodItems.filter { item -> item.episodes.any { it.progress in 0.01f..0.94f } }
-            .ifEmpty { vodItems.take(4) }
+        vodItems.filter { item ->
+            item.progress in 0.01f..0.94f || item.episodes.any { it.progress in 0.01f..0.94f }
+        }.ifEmpty { vodItems.take(4) }
     }
     val favoriteChannels = remember(channels) { channels.filter { it.isFavorite }.ifEmpty { channels.take(6) } }
     val watchlistItems = remember(vodItems) { vodItems.filter { it.isInWatchlist } }
@@ -181,10 +184,38 @@ fun HomeDashboardScreen(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(continueItems, key = { "cw_${it.id}" }) { item ->
                         val partialEp = item.episodes.firstOrNull { it.progress in 0.01f..0.94f }
+                        val prog = partialEp?.progress ?: item.progress.takeIf { it > 0f } ?: 0.35f
                         HomeLandscapeCard(
                             item = item,
                             subtitle = partialEp?.let { "S${it.season} E${it.number} • ${it.title}" } ?: item.genre,
-                            progress = partialEp?.progress ?: 0.35f,
+                            progress = prog,
+                            onClick = { onOpenVod(item) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // === ZULETZT ANGESEHEN (Chronological Live & VOD history) ===
+        if (recentChannels.isNotEmpty() || recentVodItems.isNotEmpty()) {
+            item(key = "home_recent") {
+                HomeShelfTitle("Zuletzt angesehen", "Chronologische Übersicht deiner letzten Wiedergaben")
+                Spacer(Modifier.height(10.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    items(recentChannels.take(8), key = { "rc_${it.id}" }) { ch ->
+                        val prog = currentProgramFor(ch)
+                        HomeChannelCard(
+                            channel = ch,
+                            showTitle = prog?.title ?: ch.group,
+                            progress = prog?.progressAt(System.currentTimeMillis()) ?: 0.5f,
+                            onClick = { onPlayChannel(ch) }
+                        )
+                    }
+                    items(recentVodItems.take(8), key = { "rv_${it.id}" }) { item ->
+                        HomeLandscapeCard(
+                            item = item,
+                            subtitle = "${item.year} • ${item.genre}",
+                            progress = item.progress.takeIf { it > 0f } ?: 0.1f,
                             onClick = { onOpenVod(item) }
                         )
                     }

@@ -195,21 +195,21 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
           cat > release-notes.md <<EOF
-          ## TiVi ${TAG} — Nativer MobileVLCKit-Player für iOS (alle Filme & Serien)
+          ## TiVi ${TAG} — Vollständige Multi-Plattform-Parität (iOS, Android TV, Fire TV, macOS & Windows)
 
           ### Neu in ${TAG}
-          - **iOS nativer MobileVLCKit-Vollbildplayer**: Filme & Serien (\`.mkv\`, \`.avi\`, \`.mp4\`, \`.ts\`, H.265/HEVC, AC3, EAC3, DTS) sowie MPEG-TS Live-Streams laufen jetzt direkt nativ in der TiVi iOS-App – inklusive Fortschritts-Speicherung, ±10s-Sprung, Zeitleiste, Tonspur- & Untertitelwahl
-          - **Intelligentes Apple-TV-Start-Dashboard**: Hero-Bereich, Weiterschauen, Zuletzt angesehen, Favoriten, Merkliste, Empfehlungen & Top 10
-          - **Vereinfachte Live-TV-Steuerung**: \`OK\` Senderliste, \`1× ◀\` ohne EPG, \`2× ◀\` Gruppen, \`▶\` Senderinfo, \`0–9\` Direkteingabe, Letzte Sender & Schnellwechsel
-          - **Filme & Serien erweitert**: Genre-Kategorien, Sortierung (Titel, Jahr, Neu, Bewertung), Gesehen-Status & Auto-Next
-          - **6 klare Einstellungsbereiche** inkl. **JSON-Backup Export & Import**
+          - **Einheitliche VOD- & MKV/H.265-Wiedergabe auf allen Plattformen**: VLC/3.0.20 User-Agent, Container-Bereinigung (\`.mkv\`, \`.avi\`, \`.mp4\`, \`.ts\`), automatischer \`.mp4\`-Fallback, Hardware-/Software-Decoder-Fallback sowie direkte Übergabe an **VLC / IINA** auf Windows, macOS, Android TV, Fire TV & iOS
+          - **Vollständige Player-Steuerung wie unter iOS**: ±10s-Sprung, Timeline-Scrubber, **Tonspur-Auswahl**, **Untertitel-Auswahl (+ Aus)**, **Bildformat / Zoom (Einpassen & Vollbild)** und automatische Fortsetzung ab letzter Position
+          - **Filme & Serien auf allen Geräten**: Genre-Kategorien, Sortierung (Standard, Titel A–Z, Jahr, Neu, Bewertung), Fortschrittsbalken, Gesehen-Markierung, Nächste-Folge-Button & **Auto-Next**
+          - **6 einheitliche Einstellungsbereiche & plattformübergreifendes JSON-Backup** (Export & Import kompatibel zwischen Android TV, Windows, macOS & iOS)
+          - **iOS nativer MobileVLCKit-Vollbildplayer**: Spielt alle Filme, Serien & MPEG-TS Live-Streams direkt nativ in der iOS-App ab
 
           ### Plattform-Optimierung
           | Plattform | Optimierung |
           |---|---|
-          | **Android TV & Fire TV** | Große Karten, 100 % Fernbedienung, kontrastreiche Fokusrahmen, ExoPlayer |
-          | **iOS (iPhone & iPad)** | Nativer **MobileVLCKit-Player** für alle VOD/MKV/TS-Formate, Touch-Navigation & 5-Tab-Leiste |
-          | **macOS & Windows** | Apple-TV-Milchglas-Top-Leiste, flexible Fenstergröße, Maus, Tastatur (\`Strg/⌘+1..6\`) & 2D-D-Pad |
+          | **Android TV & Fire TV** | 100 % Fernbedienung, Media3 MKV/HLS + Decoder-Fallback, Tonspur/UT/Zoom im Schnellmenü, VLC-Intent |
+          | **iOS (iPhone & iPad)** | Nativer **MobileVLCKit-Player** für alle VOD/MKV/TS-Formate, Sortierung, Auto-Next & JSON-Backup |
+          | **macOS & Windows** | Chromium HEVC-Support, VLC-Header, vollständiges VOD-HUD (Tonspur, UT, Zoom, ±10s) & nativer VLC/IINA-Start |
 
           ### Downloads & Installation
 

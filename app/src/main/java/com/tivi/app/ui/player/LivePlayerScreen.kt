@@ -1,6 +1,10 @@
 package com.tivi.app.ui.player
 
 import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -35,11 +39,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.ChildCare
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Movie
@@ -52,6 +61,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SportsSoccer
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -59,9 +69,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,7 +85,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import android.os.Build
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
@@ -82,14 +94,19 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.tivi.app.data.model.Channel
 import com.tivi.app.data.model.DefaultRemoteMappings
@@ -111,13 +128,45 @@ import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 private enum class OverlayStage {
     NONE,
-    /** IMG_5037: 1x D-Pad LEFT -> Channels + EPG Schedule + Top-right Program Detail Card over Live TV */
+    /** 1x D-Pad LEFT -> Compact Channel List without EPG over Live TV */
+    CHANNELS_ONLY,
+    /** OK / Expand -> Channels + EPG Schedule + Top-right Program Detail Card (IMG_5037) */
     CHANNELS_EPG,
-    /** IMG_5038: 2x D-Pad LEFT -> Groups + Channels over Live TV */
+    /** 2x D-Pad LEFT -> Groups + Channels over Live TV (IMG_5038) */
     GROUPS_CHANNELS
+}
+
+private data class TrackOption(
+    val label: String,
+    val group: Tracks.Group?,
+    val trackIndex: Int
+)
+
+private fun openExternalVlcPlayer(context: Context, url: String, title: String): Boolean {
+    return runCatching {
+        val uri = Uri.parse(url)
+        val vlcIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "video/*")
+            setPackage("org.videolan.vlc")
+            putExtra("title", title)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (vlcIntent.resolveActivity(context.packageManager) != null) {
+            context.startActivity(vlcIntent)
+        } else {
+            val generic = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "video/*")
+                putExtra("title", title)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(generic)
+        }
+        true
+    }.getOrDefault(false)
 }
 
 @OptIn(UnstableApi::class)
@@ -126,9 +175,12 @@ fun LivePlayerScreen(
     streamUrl: String,
     title: String,
     subtitle: String,
+    isVod: Boolean = false,
+    startPosition: Float = 0f,
     groups: List<String>,
     selectedGroup: String,
     channels: List<Channel>,
+    recentChannels: List<Channel> = emptyList(),
     selectedChannel: Channel?,
     overlayDesign: PlayerOverlayDesign,
     currentProgramFor: (Channel?) -> EpgProgram?,
@@ -141,6 +193,8 @@ fun LivePlayerScreen(
     onZapChannel: (Int) -> Unit,
     onPreviousChannel: () -> Unit,
     onToggleFavorite: (Channel) -> Unit,
+    onVodProgress: (Float) -> Unit = {},
+    onVodEnded: () -> Unit = {},
     onSyncPlaylist: () -> Unit,
     onOpenSettings: () -> Unit,
     onEnterPip: () -> Unit,
@@ -149,6 +203,11 @@ fun LivePlayerScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentStreamUrlState by rememberUpdatedState(streamUrl)
+    val currentIsVodState by rememberUpdatedState(isVod)
+    val currentOnVodEnded by rememberUpdatedState(onVodEnded)
+    val currentOnVodProgress by rememberUpdatedState(onVodProgress)
+
     var overlayStage by remember { mutableStateOf(OverlayStage.NONE) }
     var showInfoBar by remember { mutableStateOf(true) }
     var showQuickMenu by remember { mutableStateOf(false) }
@@ -156,10 +215,19 @@ fun LivePlayerScreen(
     var playerError by remember { mutableStateOf<String?>(null) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
-    var isVodSeekable by remember { mutableStateOf(false) }
+    var isVodSeekable by remember { mutableStateOf(isVod) }
     var digitBuffer by remember { mutableStateOf("") }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var wasPlayingBeforeStop by remember { mutableStateOf(true) }
+    var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+    var triedMp4Fallback by remember(streamUrl) { mutableStateOf(false) }
+    var didSeekToStart by remember(streamUrl) { mutableStateOf(false) }
+    var lastReportedPct by remember(streamUrl) { mutableFloatStateOf(0f) }
+
+    var audioOptions by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
+    var activeAudioLabel by remember { mutableStateOf("Standard") }
+    var subtitleOptions by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
+    var activeSubtitleLabel by remember { mutableStateOf("Aus") }
 
     // Long-press OK tracking for Android TV & Fire TV remotes
     var okDownTime by remember { mutableLongStateOf(0L) }
@@ -173,16 +241,120 @@ fun LivePlayerScreen(
     val exoPlayer = remember {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(20_000)
-            .setUserAgent("TiVi/1.2 (Android TV)")
+            .setConnectTimeoutMs(20_000)
+            .setReadTimeoutMs(30_000)
+            .setUserAgent("VLC/3.0.20 LibVLC/3.0.20")
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
-        ExoPlayer.Builder(context)
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+        ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
             .apply {
                 playWhenReady = true
             }
+    }
+
+    fun refreshTracks(tracks: Tracks) {
+        val aud = mutableListOf<TrackOption>()
+        var selAud = "Standard"
+        val subs = mutableListOf(TrackOption("Aus", null, -1))
+        var selSub = "Aus"
+        val textDisabled = exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+
+        for (group in tracks.groups) {
+            if (group.type == C.TRACK_TYPE_AUDIO) {
+                for (i in 0 until group.length) {
+                    val fmt = group.getTrackFormat(i)
+                    val lbl = listOfNotNull(
+                        fmt.label?.takeIf { it.isNotBlank() },
+                        fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase(),
+                        fmt.sampleMimeType?.substringAfter('/')?.uppercase()
+                    ).distinct().joinToString(" · ").ifBlank { "Spur ${aud.size + 1}" }
+                    aud.add(TrackOption(lbl, group, i))
+                    if (group.isTrackSelected(i)) selAud = lbl
+                }
+            } else if (group.type == C.TRACK_TYPE_TEXT) {
+                for (i in 0 until group.length) {
+                    val fmt = group.getTrackFormat(i)
+                    val lbl = listOfNotNull(
+                        fmt.label?.takeIf { it.isNotBlank() },
+                        fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase()
+                    ).distinct().joinToString(" · ").ifBlank { "Untertitel ${subs.size}" }
+                    subs.add(TrackOption(lbl, group, i))
+                    if (!textDisabled && group.isTrackSelected(i)) selSub = lbl
+                }
+            }
+        }
+        audioOptions = aud
+        activeAudioLabel = selAud
+        subtitleOptions = subs
+        activeSubtitleLabel = if (textDisabled) "Aus" else selSub
+    }
+
+    fun cycleAudioTrack() {
+        if (audioOptions.size <= 1) {
+            statusBanner = "Tonspur: $activeAudioLabel"
+            return
+        }
+        val curIdx = audioOptions.indexOfFirst { it.label == activeAudioLabel }.coerceAtLeast(0)
+        val next = audioOptions[(curIdx + 1) % audioOptions.size]
+        val grp = next.group ?: return
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .addOverride(TrackSelectionOverride(grp.mediaTrackGroup, next.trackIndex))
+            .build()
+        activeAudioLabel = next.label
+        statusBanner = "Tonspur: ${next.label}"
+    }
+
+    fun cycleSubtitleTrack() {
+        if (subtitleOptions.size <= 1) {
+            statusBanner = "Keine Untertitel im Stream gefunden"
+            return
+        }
+        val curIdx = subtitleOptions.indexOfFirst { it.label == activeSubtitleLabel }.coerceAtLeast(0)
+        val next = subtitleOptions[(curIdx + 1) % subtitleOptions.size]
+        if (next.group == null) {
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
+            activeSubtitleLabel = "Aus"
+            statusBanner = "Untertitel: Aus"
+        } else {
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .addOverride(TrackSelectionOverride(next.group.mediaTrackGroup, next.trackIndex))
+                .build()
+            activeSubtitleLabel = next.label
+            statusBanner = "Untertitel: ${next.label}"
+        }
+    }
+
+    fun cycleResizeMode() {
+        resizeMode = when (resizeMode) {
+            AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        val label = when (resizeMode) {
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom (Vollbild)"
+            AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Strecken (16:9)"
+            else -> "Einpassen (Original)"
+        }
+        statusBanner = "Bildformat: $label"
+    }
+
+    val resizeLabel = when (resizeMode) {
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
+        AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Strecken"
+        else -> "Einpassen"
     }
 
     DisposableEffect(exoPlayer) {
@@ -192,7 +364,33 @@ fun LivePlayerScreen(
                 if (playing) playerError = null
             }
 
+            override fun onTracksChanged(tracks: Tracks) {
+                refreshTracks(tracks)
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && currentIsVodState) {
+                    currentOnVodEnded()
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
+                val rawUrl = currentStreamUrlState
+                val canFallbackToMp4 = !triedMp4Fallback &&
+                    Regex("""\.(mkv|avi|flv|wmv|ts)(\?.*)?$""", RegexOption.IGNORE_CASE).containsMatchIn(rawUrl)
+                if (canFallbackToMp4) {
+                    triedMp4Fallback = true
+                    val mp4Url = rawUrl.replace(
+                        Regex("""\.(mkv|avi|flv|wmv|ts)(\?.*)?$""", RegexOption.IGNORE_CASE),
+                        ".mp4$2"
+                    )
+                    statusBanner = "Wechsle Container auf MP4…"
+                    playerError = null
+                    exoPlayer.setMediaItem(MediaItem.fromUri(mp4Url))
+                    exoPlayer.prepare()
+                    exoPlayer.play()
+                    return
+                }
                 isPlaying = false
                 playerError = error.localizedMessage?.take(120) ?: "Stream konnte nicht geladen werden (${error.errorCodeName})"
             }
@@ -237,17 +435,31 @@ fun LivePlayerScreen(
 
     LaunchedEffect(streamUrl) {
         playerError = null
+        triedMp4Fallback = false
+        didSeekToStart = false
+        lastReportedPct = 0f
         exoPlayer.setMediaItem(MediaItem.fromUri(streamUrl))
         exoPlayer.prepare()
         exoPlayer.play()
         showInfoBar = true
     }
 
-    LaunchedEffect(exoPlayer, showInfoBar, isPlaying) {
+    LaunchedEffect(exoPlayer, streamUrl, startPosition, isVod) {
         while (true) {
-            isVodSeekable = exoPlayer.isCurrentMediaItemSeekable && !exoPlayer.isCurrentMediaItemLive
+            isVodSeekable = isVod || (exoPlayer.isCurrentMediaItemSeekable && !exoPlayer.isCurrentMediaItemLive)
             positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
+            if (isVod && !didSeekToStart && startPosition in 0.02f..0.94f && durationMs > 5_000L) {
+                didSeekToStart = true
+                exoPlayer.seekTo((durationMs * startPosition).toLong())
+            }
+            if (isVod && durationMs > 5_000L && positionMs > 0L) {
+                val pct = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                if (abs(pct - lastReportedPct) >= 0.02f) {
+                    lastReportedPct = pct
+                    currentOnVodProgress(pct)
+                }
+            }
             delay(500L)
         }
     }
@@ -267,7 +479,7 @@ fun LivePlayerScreen(
     }
 
     LaunchedEffect(digitBuffer) {
-        if (digitBuffer.isNotEmpty()) {
+        if (digitBuffer.isNotEmpty() && !isVod) {
             delay(1_400L)
             val num = digitBuffer.toIntOrNull()
             digitBuffer = ""
@@ -277,7 +489,7 @@ fun LivePlayerScreen(
         }
     }
 
-    val showChannelList = overlayStage != OverlayStage.NONE
+    val showChannelList = !isVod && overlayStage != OverlayStage.NONE
     val hasInteractiveOverlay = showChannelList || showQuickMenu || activeReminder != null || playerError != null
 
     LaunchedEffect(overlayStage, showQuickMenu, activeReminder, playerError) {
@@ -291,6 +503,21 @@ fun LivePlayerScreen(
     }
 
     fun executeAction(action: RemoteAction) {
+        if (isVod) {
+            when (action) {
+                RemoteAction.OPEN_CHANNEL_LIST -> {
+                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                    showInfoBar = true
+                }
+                RemoteAction.OPEN_QUICK_MENU -> showQuickMenu = !showQuickMenu
+                RemoteAction.SHOW_INFO_BAR -> showInfoBar = !showInfoBar
+                RemoteAction.OPEN_TV_GUIDE -> onClose()
+                RemoteAction.OPEN_SETTINGS -> onOpenSettings()
+                RemoteAction.TOGGLE_PIP -> onEnterPip()
+                else -> showInfoBar = true
+            }
+            return
+        }
         when (action) {
             RemoteAction.OPEN_CHANNEL_LIST -> {
                 overlayStage = if (overlayStage == OverlayStage.NONE) OverlayStage.CHANNELS_EPG else OverlayStage.NONE
@@ -324,10 +551,11 @@ fun LivePlayerScreen(
 
     fun handleBackPress() {
         when {
-            overlayStage == OverlayStage.GROUPS_CHANNELS -> overlayStage = OverlayStage.CHANNELS_EPG
-            overlayStage == OverlayStage.CHANNELS_EPG -> overlayStage = OverlayStage.NONE
+            overlayStage == OverlayStage.GROUPS_CHANNELS -> overlayStage = OverlayStage.CHANNELS_ONLY
+            overlayStage == OverlayStage.CHANNELS_EPG || overlayStage == OverlayStage.CHANNELS_ONLY -> overlayStage = OverlayStage.NONE
             showQuickMenu -> showQuickMenu = false
             activeReminder != null -> onDismissReminder()
+            isVod -> onClose()
             else -> executeAction(effectiveMap[RemoteButton.BACK] ?: RemoteAction.OPEN_TV_GUIDE)
         }
     }
@@ -392,7 +620,7 @@ fun LivePlayerScreen(
                         }
                         KeyEvent.ACTION_UP -> {
                             if (!okLongHandled) {
-                                if (digitBuffer.isNotEmpty()) {
+                                if (!isVod && digitBuffer.isNotEmpty()) {
                                     val num = digitBuffer.toIntOrNull()
                                     digitBuffer = ""
                                     if (num != null && !onPlayChannelNumber(num)) {
@@ -410,14 +638,16 @@ fun LivePlayerScreen(
 
                 if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
 
-                digitFromKeyCode(code)?.let { d ->
-                    if (digitBuffer.length < 4) digitBuffer += d
-                    return@onPreviewKeyEvent true
+                if (!isVod) {
+                    digitFromKeyCode(code)?.let { d ->
+                        if (digitBuffer.length < 4) digitBuffer += d
+                        return@onPreviewKeyEvent true
+                    }
                 }
 
                 when (code) {
                     KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> {
-                        if (isVodSeekable && code == KeyEvent.KEYCODE_DPAD_UP) {
+                        if (isVodSeekable) {
                             showInfoBar = true
                         } else {
                             onZapChannel(-1)
@@ -425,7 +655,7 @@ fun LivePlayerScreen(
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> {
-                        if (isVodSeekable && code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                        if (isVodSeekable) {
                             showInfoBar = true
                         } else {
                             onZapChannel(1)
@@ -437,10 +667,10 @@ fun LivePlayerScreen(
                             exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
                             showInfoBar = true
                         } else {
-                            // 1x D-Pad LEFT opens IMG_5037 (Channels + EPG overlay); respects custom remote remapping
+                            // 1x D-Pad LEFT opens compact channel list without EPG (2x LEFT opens Groups)
                             val leftAction = effectiveMap[RemoteButton.LEFT] ?: RemoteAction.OPEN_CHANNEL_LIST
                             if (leftAction == RemoteAction.OPEN_CHANNEL_LIST) {
-                                overlayStage = OverlayStage.CHANNELS_EPG
+                                overlayStage = OverlayStage.CHANNELS_ONLY
                                 showQuickMenu = false
                             } else {
                                 executeAction(leftAction)
@@ -476,6 +706,14 @@ fun LivePlayerScreen(
                         showInfoBar = true
                         true
                     }
+                    KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK -> {
+                        cycleAudioTrack()
+                        true
+                    }
+                    KeyEvent.KEYCODE_CAPTIONS -> {
+                        cycleSubtitleTrack()
+                        true
+                    }
                     KeyEvent.KEYCODE_INFO -> {
                         showInfoBar = !showInfoBar
                         true
@@ -485,23 +723,25 @@ fun LivePlayerScreen(
                         true
                     }
                     KeyEvent.KEYCODE_LAST_CHANNEL -> {
-                        onPreviousChannel()
+                        if (!isVod) onPreviousChannel()
                         true
                     }
                     KeyEvent.KEYCODE_MENU -> {
-                        executeAction(effectiveMap[RemoteButton.MENU] ?: RemoteAction.OPEN_QUICK_MENU)
+                        showQuickMenu = !showQuickMenu
+                        overlayStage = OverlayStage.NONE
                         true
                     }
                     KeyEvent.KEYCODE_PROG_RED, KeyEvent.KEYCODE_BOOKMARK -> {
-                        executeAction(effectiveMap[RemoteButton.COLOR_RED] ?: RemoteAction.TOGGLE_FAVORITE)
+                        if (!isVod) executeAction(effectiveMap[RemoteButton.COLOR_RED] ?: RemoteAction.TOGGLE_FAVORITE)
+                        else cycleAudioTrack()
                         true
                     }
                     KeyEvent.KEYCODE_PROG_GREEN -> {
-                        overlayStage = OverlayStage.CHANNELS_EPG
+                        if (!isVod) overlayStage = OverlayStage.CHANNELS_EPG else cycleSubtitleTrack()
                         true
                     }
                     KeyEvent.KEYCODE_PROG_YELLOW -> {
-                        onPreviousChannel()
+                        if (!isVod) onPreviousChannel() else cycleResizeMode()
                         true
                     }
                     KeyEvent.KEYCODE_PROG_BLUE -> {
@@ -516,25 +756,31 @@ fun LivePlayerScreen(
                 }
             }
     ) {
-        // Full-screen Media3 Video Surface
+        // Full-screen Media3 Video Surface with dynamic resizeMode (Fit / Zoom / Fill)
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     player = exoPlayer
                     useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                     isFocusable = false
                     isFocusableInTouchMode = false
+                }
+            },
+            update = { view ->
+                if (view.resizeMode != resizeMode) {
+                    view.resizeMode = resizeMode
                 }
             },
             modifier = Modifier.fillMaxSize()
         )
 
-        // Stream playback error banner with TV remote recovery actions
+        // Stream playback error banner with TV remote recovery + External VLC launch
         if (playerError != null && !showChannelList && !showQuickMenu) {
             GlassPanel(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .width(440.dp),
+                    .width(520.dp),
                 cornerRadius = 24.dp,
                 backgroundColor = TiViColors.GlassOverlay,
                 borderColor = TiViColors.GlassBorderStrong
@@ -566,18 +812,30 @@ fun LivePlayerScreen(
                             modifier = Modifier.focusRequester(errorRetryFocus),
                             onClick = {
                                 playerError = null
+                                triedMp4Fallback = false
                                 exoPlayer.setMediaItem(MediaItem.fromUri(streamUrl))
                                 exoPlayer.prepare()
                                 exoPlayer.play()
                             }
                         )
                         TvActionButton(
-                            text = "Nächster",
+                            text = "In VLC öffnen",
+                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
                             onClick = {
-                                playerError = null
-                                onZapChannel(1)
+                                if (!openExternalVlcPlayer(context, streamUrl, title)) {
+                                    statusBanner = "Kein externer Video-Player (VLC) installiert"
+                                }
                             }
                         )
+                        if (!isVod) {
+                            TvActionButton(
+                                text = "Nächster",
+                                onClick = {
+                                    playerError = null
+                                    onZapChannel(1)
+                                }
+                            )
+                        }
                         TvActionButton(
                             text = "Zurück",
                             onClick = onClose
@@ -587,62 +845,64 @@ fun LivePlayerScreen(
             }
         }
 
-        // Overlay Designs: TiviMate Split (IMG_5037 on 1x LEFT & IMG_5038 on 2x LEFT) or Apple TV Compact
-        if (overlayDesign == PlayerOverlayDesign.TIVIMATE_SPLIT) {
-            AnimatedVisibility(
-                visible = overlayStage != OverlayStage.NONE,
-                enter = fadeIn(tween(170)) + slideInHorizontally { -it / 5 },
-                exit = fadeOut(tween(150)) + slideOutHorizontally { -it / 5 },
-                modifier = Modifier.fillMaxSize()
-            ) {
-                TiviMatePlayerOverlay(
-                    stage = overlayStage,
-                    groups = groups,
-                    selectedGroup = selectedGroup,
-                    channels = channels,
-                    activeChannel = selectedChannel,
-                    currentProgramFor = currentProgramFor,
-                    programsForChannel = programsForChannel,
-                    onStageChange = { overlayStage = it },
-                    onSelectGroup = onSelectGroup,
-                    onSelectChannel = { ch ->
-                        if (ch.id == selectedChannel?.id) {
-                            overlayStage = OverlayStage.NONE
-                        } else {
-                            onPlayChannel(ch)
+        // Overlay Designs: TiviMate Split (1x LEFT = Channels only, OK = Channels+EPG, 2x LEFT = Groups) or Apple TV Compact
+        if (!isVod) {
+            if (overlayDesign == PlayerOverlayDesign.TIVIMATE_SPLIT) {
+                AnimatedVisibility(
+                    visible = overlayStage != OverlayStage.NONE,
+                    enter = fadeIn(tween(170)) + slideInHorizontally { -it / 5 },
+                    exit = fadeOut(tween(150)) + slideOutHorizontally { -it / 5 },
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    TiviMatePlayerOverlay(
+                        stage = overlayStage,
+                        groups = groups,
+                        selectedGroup = selectedGroup,
+                        channels = channels,
+                        activeChannel = selectedChannel,
+                        currentProgramFor = currentProgramFor,
+                        programsForChannel = programsForChannel,
+                        onStageChange = { overlayStage = it },
+                        onSelectGroup = onSelectGroup,
+                        onSelectChannel = { ch ->
+                            if (ch.id == selectedChannel?.id) {
+                                overlayStage = OverlayStage.NONE
+                            } else {
+                                onPlayChannel(ch)
+                            }
+                        },
+                        onToggleFavorite = { ch ->
+                            onToggleFavorite(ch)
+                            statusBanner = if (ch.isFavorite) "Aus Favoriten entfernt" else "Zu Favoriten hinzugefügt"
                         }
-                    },
-                    onToggleFavorite = { ch ->
-                        onToggleFavorite(ch)
-                        statusBanner = if (ch.isFavorite) "Aus Favoriten entfernt" else "Zu Favoriten hinzugefügt"
-                    }
-                )
-            }
-        } else {
-            AnimatedVisibility(
-                visible = overlayStage != OverlayStage.NONE,
-                enter = fadeIn(tween(180)) + slideInHorizontally { -it / 3 },
-                exit = fadeOut(tween(160)) + slideOutHorizontally { -it / 3 },
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 42.dp, top = 27.dp, bottom = 27.dp)
-            ) {
-                PlayerChannelListGlassOverlay(
-                    groups = groups,
-                    selectedGroup = selectedGroup,
-                    channels = channels,
-                    activeChannel = selectedChannel,
-                    currentProgramFor = currentProgramFor,
-                    onSelectGroup = onSelectGroup,
-                    onSelectChannel = { ch ->
-                        onPlayChannel(ch)
-                        overlayStage = OverlayStage.NONE
-                    }
-                )
+                    )
+                }
+            } else {
+                AnimatedVisibility(
+                    visible = overlayStage != OverlayStage.NONE,
+                    enter = fadeIn(tween(180)) + slideInHorizontally { -it / 3 },
+                    exit = fadeOut(tween(160)) + slideOutHorizontally { -it / 3 },
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 42.dp, top = 27.dp, bottom = 27.dp)
+                ) {
+                    PlayerChannelListGlassOverlay(
+                        groups = groups,
+                        selectedGroup = selectedGroup,
+                        channels = channels,
+                        activeChannel = selectedChannel,
+                        currentProgramFor = currentProgramFor,
+                        onSelectGroup = onSelectGroup,
+                        onSelectChannel = { ch ->
+                            onPlayChannel(ch)
+                            overlayStage = OverlayStage.NONE
+                        }
+                    )
+                }
             }
         }
 
-        // Bottom minimal floating info bar (overscan-safe, pure remote hints)
+        // Bottom minimal floating info bar (overscan-safe, pure remote hints + VOD timeline / Live recent channels)
         AnimatedVisibility(
             visible = (showInfoBar || !isPlaying) && !showChannelList && !showQuickMenu,
             enter = fadeIn(tween(180)),
@@ -652,7 +912,7 @@ fun LivePlayerScreen(
                 .padding(horizontal = 48.dp, vertical = 27.dp)
         ) {
             GlassPanel(
-                modifier = Modifier.fillMaxWidth(0.80f),
+                modifier = Modifier.fillMaxWidth(0.84f),
                 cornerRadius = 22.dp,
                 backgroundColor = TiViColors.GlassOverlay
             ) {
@@ -686,9 +946,14 @@ fun LivePlayerScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                selectedChannel?.let {
-                                    GlassBadge("#${it.number}")
-                                    GlassBadge(it.badge)
+                                if (!isVod) {
+                                    selectedChannel?.let {
+                                        GlassBadge("#${it.number}")
+                                        GlassBadge(it.badge)
+                                    }
+                                } else {
+                                    GlassBadge("VOD")
+                                    GlassBadge(resizeLabel)
                                 }
                                 if (!isPlaying) {
                                     GlassBadge("PAUSIERT")
@@ -721,32 +986,53 @@ fun LivePlayerScreen(
                             progress = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
                             modifier = Modifier.fillMaxWidth()
                         )
+                    } else if (!isVod && selectedChannel != null) {
+                        val liveProg = currentProgramFor(selectedChannel)
+                        if (liveProg != null) {
+                            GlassProgressBar(
+                                progress = liveProg.progressAt(System.currentTimeMillis()),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    if (!isVod && recentChannels.size > 1) {
+                        val prevNames = recentChannels.filter { it.id != selectedChannel?.id }.take(4).joinToString("  •  ") { it.name }
+                        if (prevNames.isNotBlank()) {
+                            Text(
+                                text = "Zuletzt gesehen: $prevNames",
+                                color = TiViColors.TextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (isVodSeekable) {
+                            RemoteHintChip("OK", if (isPlaying) "Pause" else "Weiter")
                             RemoteHintChip("◀ ▶", "±10 Sek.")
                             RemoteHintChip("RW / FF", "±30 Sek.")
-                            RemoteHintChip("Play/Pause", if (isPlaying) "Pause" else "Weiter")
-                            RemoteHintChip("OK lang", "Menü")
+                            RemoteHintChip("OK lang / ≡", "Ton, UT & Zoom")
                             RemoteHintChip("↩", "Beenden")
                         } else {
-                            RemoteHintChip("1× ◀", "Sender & EPG")
+                            RemoteHintChip("OK", "Sender & EPG")
+                            RemoteHintChip("1× ◀", "Senderliste")
                             RemoteHintChip("2× ◀", "Gruppen")
+                            RemoteHintChip("▶", "Info")
                             RemoteHintChip("▲ ▼", "Sender")
                             RemoteHintChip("OK lang", "Menü")
-                            RemoteHintChip("● Rot", "Favorit")
-                            RemoteHintChip("↩", "TV-Guide")
                         }
                     }
                 }
             }
         }
 
-        // Quick menu overlay (D-Pad focusable, overscan-safe)
+        // Quick menu overlay (D-Pad focusable, overscan-safe, includes Audio, Subtitles, Zoom & VLC!)
         AnimatedVisibility(
             visible = showQuickMenu,
             enter = fadeIn(tween(150)),
@@ -756,72 +1042,105 @@ fun LivePlayerScreen(
                 .padding(horizontal = 48.dp, vertical = 27.dp)
         ) {
             GlassPanel(
-                modifier = Modifier.width(290.dp),
+                modifier = Modifier.width(325.dp),
                 cornerRadius = 22.dp,
                 backgroundColor = TiViColors.GlassOverlay,
                 borderColor = TiViColors.GlassBorderStrong
             ) {
                 Column(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "SCHNELLMENÜ",
+                        text = if (isVod) "VOD-PLAYER MENÜ" else "SCHNELLMENÜ",
                         color = TiViColors.TextMuted,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                     TvActionButton(
-                        text = "Senderliste & EPG (1× ◀)",
-                        icon = Icons.AutoMirrored.Rounded.List,
+                        text = if (isPlaying) "Pausieren" else "Fortsetzen",
+                        icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(quickMenuFocus),
-                        onClick = {
-                            showQuickMenu = false
-                            overlayStage = OverlayStage.CHANNELS_EPG
-                        }
-                    )
-                    TvActionButton(
-                        text = "Gruppen (2× ◀)",
-                        icon = Icons.Rounded.Apps,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            showQuickMenu = false
-                            overlayStage = OverlayStage.GROUPS_CHANNELS
-                        }
-                    )
-                    TvActionButton(
-                        text = if (isPlaying) "Pausieren" else "Fortsetzen",
-                        icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                             showQuickMenu = false
                         }
                     )
-                    if (selectedChannel != null) {
-                        TvActionButton(
-                            text = if (selectedChannel.isFavorite) "Favorit entfernen" else "Zu Favoriten",
-                            icon = Icons.Rounded.Star,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                onToggleFavorite(selectedChannel)
-                                showQuickMenu = false
-                            }
-                        )
-                    }
                     TvActionButton(
-                        text = "Playlist synchronisieren",
-                        icon = Icons.Rounded.Refresh,
+                        text = "Tonspur: $activeAudioLabel",
+                        icon = Icons.Rounded.Audiotrack,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { cycleAudioTrack() }
+                    )
+                    TvActionButton(
+                        text = "Untertitel: $activeSubtitleLabel",
+                        icon = Icons.Rounded.Subtitles,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { cycleSubtitleTrack() }
+                    )
+                    TvActionButton(
+                        text = "Bildformat: $resizeLabel",
+                        icon = Icons.Rounded.AspectRatio,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { cycleResizeMode() }
+                    )
+                    TvActionButton(
+                        text = "In VLC / Extern öffnen",
+                        icon = Icons.AutoMirrored.Rounded.OpenInNew,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             showQuickMenu = false
-                            statusBanner = "Synchronisiere komplette Playlist…"
-                            onSyncPlaylist()
+                            if (!openExternalVlcPlayer(context, streamUrl, title)) {
+                                statusBanner = "Kein externer Player (VLC) installiert"
+                            }
                         }
                     )
+                    if (!isVod) {
+                        TvActionButton(
+                            text = "Senderliste & EPG (OK)",
+                            icon = Icons.AutoMirrored.Rounded.List,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                showQuickMenu = false
+                                overlayStage = OverlayStage.CHANNELS_EPG
+                            }
+                        )
+                        TvActionButton(
+                            text = "Gruppen (2× ◀)",
+                            icon = Icons.Rounded.Apps,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                showQuickMenu = false
+                                overlayStage = OverlayStage.GROUPS_CHANNELS
+                            }
+                        )
+                        if (selectedChannel != null) {
+                            TvActionButton(
+                                text = if (selectedChannel.isFavorite) "Favorit entfernen" else "Zu Favoriten",
+                                icon = Icons.Rounded.Star,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    onToggleFavorite(selectedChannel)
+                                    showQuickMenu = false
+                                }
+                            )
+                        }
+                        TvActionButton(
+                            text = "Playlist synchronisieren",
+                            icon = Icons.Rounded.Refresh,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                showQuickMenu = false
+                                statusBanner = "Synchronisiere komplette Playlist…"
+                                onSyncPlaylist()
+                            }
+                        )
+                    }
                     TvActionButton(
                         text = "Bild-in-Bild",
                         icon = Icons.Rounded.PictureInPictureAlt,
@@ -841,7 +1160,7 @@ fun LivePlayerScreen(
                         }
                     )
                     TvActionButton(
-                        text = "TV-Guide / Beenden",
+                        text = if (isVod) "Wiedergabe beenden" else "TV-Guide / Beenden",
                         icon = Icons.Rounded.Close,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
@@ -854,7 +1173,7 @@ fun LivePlayerScreen(
         }
 
         // Numeric channel-entry OSD
-        if (digitBuffer.isNotEmpty()) {
+        if (!isVod && digitBuffer.isNotEmpty()) {
             GlassPanel(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -1017,7 +1336,7 @@ private fun TiviMatePlayerOverlay(
     val epgFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(stage, selectedGroup) {
-        if (stage == OverlayStage.CHANNELS_EPG) {
+        if (stage == OverlayStage.CHANNELS_EPG || stage == OverlayStage.CHANNELS_ONLY) {
             if (channels.isNotEmpty()) {
                 val idx = channels.indexOfFirst { it.id == (previewChannel?.id ?: activeChannel?.id) }.coerceAtLeast(0)
                 channelListState.scrollToItem(idx)
@@ -1040,14 +1359,18 @@ private fun TiviMatePlayerOverlay(
             .fillMaxSize()
             .background(
                 Brush.horizontalGradient(
-                    colorStops = if (stage == OverlayStage.GROUPS_CHANNELS) {
-                        arrayOf(
+                    colorStops = when (stage) {
+                        OverlayStage.GROUPS_CHANNELS -> arrayOf(
                             0.0f to TiViColors.ObsidianBg.copy(alpha = 0.94f),
                             0.55f to TiViColors.ObsidianBg.copy(alpha = 0.80f),
                             0.62f to Color.Transparent
                         )
-                    } else {
-                        arrayOf(
+                        OverlayStage.CHANNELS_ONLY -> arrayOf(
+                            0.0f to TiViColors.ObsidianBg.copy(alpha = 0.90f),
+                            0.32f to TiViColors.ObsidianBg.copy(alpha = 0.72f),
+                            0.42f to Color.Transparent
+                        )
+                        else -> arrayOf(
                             0.0f to TiViColors.ObsidianBg.copy(alpha = 0.90f),
                             0.36f to TiViColors.ObsidianBg.copy(alpha = 0.80f),
                             0.68f to TiViColors.ObsidianBg.copy(alpha = 0.42f),
@@ -1112,7 +1435,7 @@ private fun TiviMatePlayerOverlay(
                                             when (n.keyCode) {
                                                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
                                                     onSelectGroup(grp)
-                                                    onStageChange(OverlayStage.CHANNELS_EPG)
+                                                    onStageChange(OverlayStage.CHANNELS_ONLY)
                                                     true
                                                 }
                                                 KeyEvent.KEYCODE_DPAD_LEFT -> {
@@ -1128,7 +1451,7 @@ private fun TiviMatePlayerOverlay(
                                         indication = null
                                     ) {
                                         onSelectGroup(grp)
-                                        onStageChange(OverlayStage.CHANNELS_EPG)
+                                        onStageChange(OverlayStage.CHANNELS_ONLY)
                                     }
                                     .padding(horizontal = 14.dp, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -1147,7 +1470,7 @@ private fun TiviMatePlayerOverlay(
                 }
             }
 
-            // === Channel List Column (shown in BOTH IMG_5037 and IMG_5038) ===
+            // === Channel List Column (shown in CHANNELS_ONLY, CHANNELS_EPG and GROUPS_CHANNELS) ===
             Column(
                 modifier = Modifier
                     .width(310.dp)
@@ -1194,7 +1517,11 @@ private fun TiviMatePlayerOverlay(
                             text = "Gruppen öffnen",
                             icon = Icons.Rounded.Apps,
                             modifier = Modifier
-                                .then(if (stage == OverlayStage.CHANNELS_EPG) Modifier.focusRequester(channelFocusRequester) else Modifier)
+                                .then(
+                                    if (stage == OverlayStage.CHANNELS_EPG || stage == OverlayStage.CHANNELS_ONLY) {
+                                        Modifier.focusRequester(channelFocusRequester)
+                                    } else Modifier
+                                )
                                 .onPreviewKeyEvent { ev ->
                                     val n = ev.nativeKeyEvent
                                     if (n.action == KeyEvent.ACTION_DOWN && n.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
@@ -1246,7 +1573,7 @@ private fun TiviMatePlayerOverlay(
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(bg)
                                     .then(
-                                        if (stage == OverlayStage.CHANNELS_EPG && idx == focusTargetIdx) {
+                                        if ((stage == OverlayStage.CHANNELS_EPG || stage == OverlayStage.CHANNELS_ONLY) && idx == focusTargetIdx) {
                                             Modifier.focusRequester(channelFocusRequester)
                                         } else Modifier
                                     )
@@ -1260,7 +1587,10 @@ private fun TiviMatePlayerOverlay(
                                                     true
                                                 }
                                                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                                    if (stage == OverlayStage.CHANNELS_EPG && previewPrograms.isNotEmpty()) {
+                                                    if (stage == OverlayStage.CHANNELS_ONLY) {
+                                                        onStageChange(OverlayStage.CHANNELS_EPG)
+                                                        true
+                                                    } else if (stage == OverlayStage.CHANNELS_EPG && previewPrograms.isNotEmpty()) {
                                                         runCatching { epgFocusRequester.requestFocus() }
                                                         true
                                                     } else false
@@ -1279,7 +1609,7 @@ private fun TiviMatePlayerOverlay(
                                     ) {
                                         if (stage == OverlayStage.GROUPS_CHANNELS) {
                                             previewChannel = ch
-                                            onStageChange(OverlayStage.CHANNELS_EPG)
+                                            onStageChange(OverlayStage.CHANNELS_ONLY)
                                         } else {
                                             onSelectChannel(ch)
                                         }

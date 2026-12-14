@@ -56,10 +56,13 @@ class MainActivity : ComponentActivity() {
                         streamUrl = activeStreamUrl,
                         title = state.playerTitle,
                         subtitle = state.playerSubtitle,
+                        isVod = state.isCurrentPlaybackVod,
+                        startPosition = state.playerStartPosition,
                         groups = state.groups,
                         selectedGroup = state.selectedGroup,
                         channels = state.filteredChannels,
-                        selectedChannel = state.selectedChannel,
+                        recentChannels = state.recentChannels,
+                        selectedChannel = if (state.isCurrentPlaybackVod) null else state.selectedChannel,
                         overlayDesign = state.designConfig.playerOverlay,
                         currentProgramFor = { viewModel.currentProgramFor(it, state.epgByChannel) },
                         programsForChannel = { viewModel.programsFor(it, state.epgByChannel) },
@@ -71,6 +74,8 @@ class MainActivity : ComponentActivity() {
                         onZapChannel = viewModel::zapChannel,
                         onPreviousChannel = viewModel::switchToPreviousChannel,
                         onToggleFavorite = viewModel::toggleFavorite,
+                        onVodProgress = viewModel::updateVodProgress,
+                        onVodEnded = viewModel::onVodPlaybackEnded,
                         onSyncPlaylist = viewModel::syncPlaylist,
                         onOpenSettings = { viewModel.selectTab(AppTab.SETTINGS) },
                         onEnterPip = ::enterPipMode,
@@ -158,6 +163,11 @@ class MainActivity : ComponentActivity() {
                                     VodDetailScreen(
                                         item = currentVod,
                                         isLoadingEpisodes = state.isLoadingEpisodes,
+                                        autoPlayNextEpisode = state.designConfig.autoPlayNextEpisode,
+                                        onToggleAutoNext = {
+                                            viewModel.updateDesignConfig { it.copy(autoPlayNextEpisode = !it.autoPlayNextEpisode) }
+                                        },
+                                        onToggleEpisodeWatched = { ep -> viewModel.toggleEpisodeWatched(ep.id) },
                                         onBack = viewModel::closeVodDetail,
                                         onPlay = { ep -> viewModel.playVod(currentVod, ep) },
                                         onToggleWatchlist = { viewModel.toggleWatchlist(currentVod) }
@@ -167,6 +177,8 @@ class MainActivity : ComponentActivity() {
                                         AppTab.HOME -> HomeDashboardScreen(
                                             channels = state.channels,
                                             vodItems = state.vodItems,
+                                            recentChannels = state.recentChannels,
+                                            recentVodItems = state.recentVodItems,
                                             currentProgramFor = { viewModel.currentProgramFor(it, state.epgByChannel) },
                                             onPlayChannel = { viewModel.playChannel(it, fullscreen = true) },
                                             onOpenVod = viewModel::openVodDetail,
@@ -191,7 +203,9 @@ class MainActivity : ComponentActivity() {
                                             vodType = VodType.MOVIE,
                                             allItems = state.vodItems,
                                             selectedGenre = state.selectedVodGenre,
+                                            sortOrder = state.vodSortOrder,
                                             onSelectGenre = viewModel::selectVodGenre,
+                                            onSelectSortOrder = viewModel::selectVodSortOrder,
                                             onOpenDetail = viewModel::openVodDetail,
                                             onToggleWatchlist = viewModel::toggleWatchlist
                                         )
@@ -199,7 +213,9 @@ class MainActivity : ComponentActivity() {
                                             vodType = VodType.SERIES,
                                             allItems = state.vodItems,
                                             selectedGenre = state.selectedVodGenre,
+                                            sortOrder = state.vodSortOrder,
                                             onSelectGenre = viewModel::selectVodGenre,
+                                            onSelectSortOrder = viewModel::selectVodSortOrder,
                                             onOpenDetail = viewModel::openVodDetail,
                                             onToggleWatchlist = viewModel::toggleWatchlist
                                         )
@@ -221,12 +237,17 @@ class MainActivity : ComponentActivity() {
                                             isLoading = state.isLoading,
                                             loadingProgress = state.loadingProgress,
                                             statusMessage = state.statusMessage,
+                                            backupMessage = state.backupMessage,
                                             remoteMappings = state.remoteMappings,
                                             onLoadPlaylist = viewModel::loadPlaylist,
                                             onSyncPlaylist = viewModel::syncPlaylist,
                                             onUpdateDesign = viewModel::updateDesignConfig,
                                             onUpdateRemoteBinding = viewModel::updateRemoteBinding,
                                             onResetRemoteContext = viewModel::resetRemoteContext,
+                                            onExportBackup = viewModel::exportBackupToFile,
+                                            onImportBackup = viewModel::importBackupFromFile,
+                                            onClearHistory = viewModel::clearWatchHistory,
+                                            onClearFavorites = viewModel::clearAllFavorites,
                                             onPreviewReminder = {
                                                 viewModel.setReminderPreview()
                                                 state.selectedChannel?.let {

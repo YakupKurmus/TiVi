@@ -86,7 +86,9 @@ data class DesignConfig(
     val epgDesign: EpgDesignMode = EpgDesignMode.EPG_GROUPS,
     val playerOverlay: PlayerOverlayDesign = PlayerOverlayDesign.TIVIMATE_SPLIT,
     val colorTheme: AppColorTheme = AppColorTheme.TIVIMATE_MIDNIGHT,
-    val livePreviewInEpg: Boolean = true
+    val livePreviewInEpg: Boolean = true,
+    val autoStartLastChannel: Boolean = false,
+    val autoPlayNextEpisode: Boolean = true
 )
 
 data class Channel(
@@ -123,6 +125,14 @@ data class EpgProgram(
 
 enum class VodType { MOVIE, SERIES }
 
+enum class VodSortOrder(val label: String) {
+    DEFAULT("Standard"),
+    TITLE("Titel A–Z"),
+    YEAR("Jahr"),
+    RECENT("Neu"),
+    RATING("Bewertung")
+}
+
 data class VodItem(
     val id: String,
     val title: String,
@@ -138,6 +148,7 @@ data class VodItem(
     val streamUrl: String = "",
     val accentHex: Long = 0xFF2B2D38,
     val isInWatchlist: Boolean = false,
+    val progress: Float = 0f,
     val episodes: List<Episode> = emptyList()
 )
 
@@ -148,7 +159,8 @@ data class Episode(
     val title: String,
     val durationLabel: String,
     val streamUrl: String = "",
-    val progress: Float = 0f
+    val progress: Float = 0f,
+    val isWatched: Boolean = false
 )
 
 data class ReminderItem(
