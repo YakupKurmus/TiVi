@@ -708,7 +708,7 @@ private fun AboutPanel() {
     ) {
         Text("TiVi für Android TV & Fire TV", color = TiViColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlassBadge("Version 1.8.1 (Build 181)")
+            GlassBadge("Version 1.9.0 (Build 190)")
             GlassBadge("100% Fernbedienung")
             GlassBadge("Multi-Plattform-Parität")
             GlassBadge("MKV / H.265 / VLC")
@@ -723,7 +723,7 @@ private fun AboutPanel() {
         SettingsInfoRow("Live-Player (Fernbedienung)", "OK = Sender & EPG  •  1× ◀ = Senderliste ohne EPG  •  2× ◀ = Gruppen  •  ▶ = Info & letzte Sender  •  OK (lang) / ≡ = Schnellmenü (inkl. Play/Pause, Vorh./Nächst., Stumm)  •  ▲/▼ = Zappen  •  0–9 = Kanalnummer")
         SettingsInfoRow("Filme & Serien (VOD-Player)", "▲/▼ = Komplette Player-Button-Leiste einblenden (Vorherige, -30s, -10s, Play/Pause, +10s, +30s, Nächste, Stumm, Speed, Menü)  •  OK / Play = Pause  •  ◀/▶ = ±10 Sek.  •  OK (lang) / ≡ = Tonspur, Untertitel, Zoom & VLC")
         SettingsInfoRow("TV-Guide (EPG)", "◀ = Gruppen / Menü öffnen  •  ▶ = EPG-Sendungen  •  OK = Vollbild starten  •  ● Rot = Favorit")
-        SettingsInfoRow("Releases & Updates", "github.com/YakupKurmus/TiVi/releases  —  Installierte Version: v1.8.1 (Build 181)")
+        SettingsInfoRow("Releases & Updates", "github.com/YakupKurmus/TiVi/releases  —  Installierte Version: v1.9.0 (Build 190)")
     }
 }
 

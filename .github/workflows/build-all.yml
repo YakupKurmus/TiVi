@@ -195,12 +195,13 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
           cat > release-notes.md <<EOF
-          ## TiVi ${TAG} — AirPods-Steuerung & Hintergrundwiedergabe (iOS)
+          ## TiVi ${TAG} — iOS: neuer KSPlayer-Engine (FFmpeg + Metal)
 
           ### Neu in ${TAG}
+          - **iOS: KSPlayer (Metal-Renderer, FFmpeg-Decoder) statt MobileVLCKit** für Live-TV, Filme und Serien (MKV, HEVC, AC3/DTS, HLS, Untertitel); alle Buttons, AirPods-Steuerung und Hintergrundwiedergabe bleiben erhalten. Hinweis: KSPlayer ist GPL-3.0-lizenziert.
           - **iOS: AirPods- & Sperrbildschirm-Steuerung**: Play/Pause (1× tippen), Nächste (2×), Vorherige (3×), ±Skip, Positions-Schieber und Now-Playing-Anzeige; Pause bei Herausnehmen der AirPods, automatisches Fortsetzen nach Anrufen
           - **iOS: Wiedergabe läuft im Hintergrund weiter** (Hintergrundmodus in Info.plist war fehlerhaft und ist repariert)
-          - **Komplette Player-Steuerung im nativen iOS MobileVLCKit-Player**: **Play / Pause**, **Vor / Zurück** (\`±10s\` & \`±30s\`), **Vorherige / Nächste** (\`⏮\` / \`⏭\` für Sender, Serienfolgen & Filme), **Sender-/Episodenliste** direkt im Player, **Ton / Stumm**, **Tonspur-Auswahl**, **Untertitel-Auswahl (+ Aus)**, **Wiedergabegeschwindigkeit** (\`0.5×\`–\`2.0×\`), **Bildformat / Zoom**, **AirPlay** und **Touch-Sperre**
+          - **Komplette Player-Steuerung im nativen iOS KSPlayer-Player (Metal)**: **Play / Pause**, **Vor / Zurück** (\`±10s\` & \`±30s\`), **Vorherige / Nächste** (\`⏮\` / \`⏭\` für Sender, Serienfolgen & Filme), **Sender-/Episodenliste** direkt im Player, **Ton / Stumm**, **Tonspur-Auswahl**, **Untertitel-Auswahl (+ Aus)**, **Wiedergabegeschwindigkeit** (\`0.5×\`–\`2.0×\`), **Bildformat / Zoom**, **AirPlay** und **Touch-Sperre**
           - **Touch-Fix für MobileVLCKit**: Dedizierte Hintergrund-Touch-Ebene & deaktivierte Video-Surface-Interaktion verhindern zuverlässig, dass die OpenGL/Metal-Oberfläche von VLCKit Buttons blockiert oder beim Tippen ausblendet
           - **Plattformübergreifende Player-Buttons (Windows, macOS, Android TV & Fire TV)**: \`⏮ Vorherige\`, \`⏪ -30s\`, \`⏪ -10s\`, \`⏯ Play/Pause\`, \`⏩ +10s\`, \`⏩ +30s\`, \`⏭ Nächste\`, \`🔊 Stumm/Ton\` und \`Geschwindigkeit\` im Desktop-Player sowie als 100 % fernbedienbare Steuerleiste (\`▲ / ▼\`) und im Schnellmenü auf Android TV & Fire TV
           - **Volle MKV/AVI/MP4/H.265-Wiedergabe, Auto-Next & plattformübergreifendes JSON-Backup**
@@ -208,7 +209,7 @@ jobs:
           ### Plattform-Optimierung
           | Plattform | Optimierung |
           |---|---|
-          | **iOS (iPhone & iPad)** | Nativer **MobileVLCKit-Player** mit allen Transport-Buttons (\`⏮\`, \`-30s\`, \`-10s\`, \`⏯\`, \`+10s\`, \`+30s\`, \`⏭\`), Episoden-/Senderliste, Stumm, Tonspur, UT, Speed, Zoom, AirPlay & Touch-Sperre |
+          | **iOS (iPhone & iPad)** | Nativer **KSPlayer-Player (Metal)** mit allen Transport-Buttons (\`⏮\`, \`-30s\`, \`-10s\`, \`⏯\`, \`+10s\`, \`+30s\`, \`⏭\`), Episoden-/Senderliste, Stumm, Tonspur, UT, Speed, Zoom, AirPlay & Touch-Sperre |
           | **Android TV & Fire TV** | 100 % Fernbedienung, D-Pad-Steuerleiste (\`▲ / ▼\`) mit allen Player-Buttons, Media3 MKV/HLS + Decoder-Fallback & VLC-Intent |
           | **macOS & Windows** | Vollständiges VOD- & Live-HUD (\`Vorherige\`, \`±30s\`, \`±10s\`, \`Play/Pause\`, \`Nächste\`, \`Stumm\`, \`Speed\`, \`Tonspur\`, \`UT\`, \`Zoom\`) & nativer VLC/IINA-Start |
 
