@@ -708,22 +708,22 @@ private fun AboutPanel() {
     ) {
         Text("TiVi für Android TV & Fire TV", color = TiViColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlassBadge("Version 1.7.0 (Build 170)")
+            GlassBadge("Version 1.8.0 (Build 180)")
             GlassBadge("100% Fernbedienung")
             GlassBadge("Multi-Plattform-Parität")
             GlassBadge("MKV / H.265 / VLC")
         }
         Text(
-            "Optimiert für Android TV, Google TV und Amazon Fire TV (ohne Touch) – vollständig abgestimmt auf iOS, Windows und macOS. Unterstützt komplette M3U- & Xtream-Playlists ohne Kanal-Limit, MKV/AVI/MP4/TS-Wiedergabe mit Tonspur- & Untertitelwahl, Bildformat-Zoom, direkte VLC-Übergabe, Auto-Next und JSON-Backup.",
+            "Optimiert für Android TV, Google TV und Amazon Fire TV (ohne Touch) – vollständig abgestimmt auf iOS, Windows und macOS. Unterstützt komplette M3U- & Xtream-Playlists ohne Kanal-Limit, MKV/AVI/MP4/TS-Wiedergabe mit kompletter Player-Steuerleiste (Play/Pause, ±10s/±30s, Vorherige/Nächste, Stumm, Geschwindigkeit, Tonspur, Untertitel, Zoom & VLC), Auto-Next und JSON-Backup.",
             color = TiViColors.TextSecondary,
             fontSize = 14.sp,
             lineHeight = 21.sp
         )
         Spacer(Modifier.height(4.dp))
-        SettingsInfoRow("Live-Player (Fernbedienung)", "OK = Sender & EPG  •  1× ◀ = Senderliste ohne EPG  •  2× ◀ = Gruppen  •  ▶ = Info & letzte Sender  •  OK (lang) / ≡ = Schnellmenü  •  ▲/▼ = Zappen  •  0–9 = Kanalnummer")
-        SettingsInfoRow("Filme & Serien (VOD-Player)", "OK / Play = Pause  •  ◀/▶ = ±10 Sek.  •  RW/FF = ±30 Sek.  •  OK (lang) / ≡ = Tonspur, Untertitel, Bildformat (Zoom) & In VLC öffnen  •  ● Rot = Tonspur  •  ● Grün = Untertitel  •  ● Gelb = Zoom")
+        SettingsInfoRow("Live-Player (Fernbedienung)", "OK = Sender & EPG  •  1× ◀ = Senderliste ohne EPG  •  2× ◀ = Gruppen  •  ▶ = Info & letzte Sender  •  OK (lang) / ≡ = Schnellmenü (inkl. Play/Pause, Vorh./Nächst., Stumm)  •  ▲/▼ = Zappen  •  0–9 = Kanalnummer")
+        SettingsInfoRow("Filme & Serien (VOD-Player)", "▲/▼ = Komplette Player-Button-Leiste einblenden (Vorherige, -30s, -10s, Play/Pause, +10s, +30s, Nächste, Stumm, Speed, Menü)  •  OK / Play = Pause  •  ◀/▶ = ±10 Sek.  •  OK (lang) / ≡ = Tonspur, Untertitel, Zoom & VLC")
         SettingsInfoRow("TV-Guide (EPG)", "◀ = Gruppen / Menü öffnen  •  ▶ = EPG-Sendungen  •  OK = Vollbild starten  •  ● Rot = Favorit")
-        SettingsInfoRow("Releases & Updates", "github.com/YakupKurmus/TiVi/releases  —  Installierte Version: v1.7.0 (Build 170)")
+        SettingsInfoRow("Releases & Updates", "github.com/YakupKurmus/TiVi/releases  —  Installierte Version: v1.8.0 (Build 180)")
     }
 }
 

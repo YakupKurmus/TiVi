@@ -195,21 +195,20 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
           cat > release-notes.md <<EOF
-          ## TiVi ${TAG} — Vollständige Multi-Plattform-Parität (iOS, Android TV, Fire TV, macOS & Windows)
+          ## TiVi ${TAG} — Vollständige Player-Buttons in MobileVLCKit (iOS) & auf allen Plattformen
 
           ### Neu in ${TAG}
-          - **Einheitliche VOD- & MKV/H.265-Wiedergabe auf allen Plattformen**: VLC/3.0.20 User-Agent, Container-Bereinigung (\`.mkv\`, \`.avi\`, \`.mp4\`, \`.ts\`), automatischer \`.mp4\`-Fallback, Hardware-/Software-Decoder-Fallback sowie direkte Übergabe an **VLC / IINA** auf Windows, macOS, Android TV, Fire TV & iOS
-          - **Vollständige Player-Steuerung wie unter iOS**: ±10s-Sprung, Timeline-Scrubber, **Tonspur-Auswahl**, **Untertitel-Auswahl (+ Aus)**, **Bildformat / Zoom (Einpassen & Vollbild)** und automatische Fortsetzung ab letzter Position
-          - **Filme & Serien auf allen Geräten**: Genre-Kategorien, Sortierung (Standard, Titel A–Z, Jahr, Neu, Bewertung), Fortschrittsbalken, Gesehen-Markierung, Nächste-Folge-Button & **Auto-Next**
-          - **6 einheitliche Einstellungsbereiche & plattformübergreifendes JSON-Backup** (Export & Import kompatibel zwischen Android TV, Windows, macOS & iOS)
-          - **iOS nativer MobileVLCKit-Vollbildplayer**: Spielt alle Filme, Serien & MPEG-TS Live-Streams direkt nativ in der iOS-App ab
+          - **Komplette Player-Steuerung im nativen iOS MobileVLCKit-Player**: **Play / Pause**, **Vor / Zurück** (\`±10s\` & \`±30s\`), **Vorherige / Nächste** (\`⏮\` / \`⏭\` für Sender, Serienfolgen & Filme), **Sender-/Episodenliste** direkt im Player, **Ton / Stumm**, **Tonspur-Auswahl**, **Untertitel-Auswahl (+ Aus)**, **Wiedergabegeschwindigkeit** (\`0.5×\`–\`2.0×\`), **Bildformat / Zoom**, **AirPlay** und **Touch-Sperre**
+          - **Touch-Fix für MobileVLCKit**: Dedizierte Hintergrund-Touch-Ebene & deaktivierte Video-Surface-Interaktion verhindern zuverlässig, dass die OpenGL/Metal-Oberfläche von VLCKit Buttons blockiert oder beim Tippen ausblendet
+          - **Plattformübergreifende Player-Buttons (Windows, macOS, Android TV & Fire TV)**: \`⏮ Vorherige\`, \`⏪ -30s\`, \`⏪ -10s\`, \`⏯ Play/Pause\`, \`⏩ +10s\`, \`⏩ +30s\`, \`⏭ Nächste\`, \`🔊 Stumm/Ton\` und \`Geschwindigkeit\` im Desktop-Player sowie als 100 % fernbedienbare Steuerleiste (\`▲ / ▼\`) und im Schnellmenü auf Android TV & Fire TV
+          - **Volle MKV/AVI/MP4/H.265-Wiedergabe, Auto-Next & plattformübergreifendes JSON-Backup**
 
           ### Plattform-Optimierung
           | Plattform | Optimierung |
           |---|---|
-          | **Android TV & Fire TV** | 100 % Fernbedienung, Media3 MKV/HLS + Decoder-Fallback, Tonspur/UT/Zoom im Schnellmenü, VLC-Intent |
-          | **iOS (iPhone & iPad)** | Nativer **MobileVLCKit-Player** für alle VOD/MKV/TS-Formate, Sortierung, Auto-Next & JSON-Backup |
-          | **macOS & Windows** | Chromium HEVC-Support, VLC-Header, vollständiges VOD-HUD (Tonspur, UT, Zoom, ±10s) & nativer VLC/IINA-Start |
+          | **iOS (iPhone & iPad)** | Nativer **MobileVLCKit-Player** mit allen Transport-Buttons (\`⏮\`, \`-30s\`, \`-10s\`, \`⏯\`, \`+10s\`, \`+30s\`, \`⏭\`), Episoden-/Senderliste, Stumm, Tonspur, UT, Speed, Zoom, AirPlay & Touch-Sperre |
+          | **Android TV & Fire TV** | 100 % Fernbedienung, D-Pad-Steuerleiste (\`▲ / ▼\`) mit allen Player-Buttons, Media3 MKV/HLS + Decoder-Fallback & VLC-Intent |
+          | **macOS & Windows** | Vollständiges VOD- & Live-HUD (\`Vorherige\`, \`±30s\`, \`±10s\`, \`Play/Pause\`, \`Nächste\`, \`Stumm\`, \`Speed\`, \`Tonspur\`, \`UT\`, \`Zoom\`) & nativer VLC/IINA-Start |
 
           ### Downloads & Installation
 

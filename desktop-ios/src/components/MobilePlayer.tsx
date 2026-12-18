@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Check, ChevronDown, ChevronLeft, ExternalLink, FastForward, List, Maximize, Minimize2, Pause, PictureInPicture2, Play, Rewind, Star, Tv, X } from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, ChevronLeft, ExternalLink, FastForward, List, Maximize, Minimize2, Pause, PictureInPicture2, Play, Rewind, SkipBack, SkipForward, Star, Tv, Volume2, VolumeX, X } from 'lucide-react';
 import { Channel } from '../types';
 import { openInExternalVlc, useHlsVideo } from '../hooks';
 import { VirtualList } from './VirtualList';
@@ -10,6 +10,8 @@ interface Props {
   subtitle: string;
   live: boolean;
   startPosition?: number;
+  hasPrev?: boolean;
+  hasNext?: boolean;
   groups: string[];
   group: string;
   channels: Channel[];
@@ -18,6 +20,8 @@ interface Props {
   onSelectGroup: (g: string) => void;
   onSelectChannel: (c: Channel) => void;
   onZap: (delta: number) => void;
+  onPrevItem?: () => void;
+  onNextItem?: () => void;
   onToggleFav: (id: string) => void;
   onProgress?: (progress: number) => void;
   onEnded?: () => void;
@@ -37,6 +41,7 @@ export const MobilePlayer: React.FC<Props> = (p) => {
   const [sheet, setSheet] = useState(false);
   const [showGroups, setShowGroups] = useState(false);
   const [playing, setPlaying] = useState(true);
+  const [muted, setMuted] = useState(false);
   const [zoomCover, setZoomCover] = useState(false);
   const [cur, setCur] = useState(0);
   const [dur, setDur] = useState(0);
@@ -281,19 +286,32 @@ export const MobilePlayer: React.FC<Props> = (p) => {
             </button>
           </div>
 
-          {/* center play/pause (+ ±10s for VOD) */}
+          {/* center transport controls: Vorherige, -10s, Play/Pause, +10s, Nächste */}
           {!streamError && (
-            <div className="absolute inset-0 flex items-center justify-center gap-6 pointer-events-none">
+            <div className="absolute inset-0 flex items-center justify-center gap-3.5 pointer-events-none">
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (p.live) p.onZap(-1);
+                  else p.onPrevItem?.();
+                  poke();
+                }}
+                disabled={!p.live && !p.hasPrev}
+                className="pointer-events-auto w-12 h-12 rounded-full glass-strong flex items-center justify-center active:scale-95 transition disabled:opacity-35"
+                aria-label="Vorherige"
+              >
+                <SkipBack className="w-5 h-5" />
+              </button>
               {!p.live && (
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
                     seekBy(-10);
                   }}
-                  className="pointer-events-auto w-14 h-14 rounded-full glass-strong flex items-center justify-center active:scale-95 transition"
+                  className="pointer-events-auto w-13 h-13 p-3.5 rounded-full glass-strong flex items-center justify-center active:scale-95 transition"
                   aria-label="10 Sekunden zurück"
                 >
-                  <Rewind className="w-6 h-6" />
+                  <Rewind className="w-5 h-5" />
                 </button>
               )}
               <button
@@ -301,10 +319,10 @@ export const MobilePlayer: React.FC<Props> = (p) => {
                   e.stopPropagation();
                   togglePlay();
                 }}
-                className="pointer-events-auto w-20 h-20 rounded-full glass-strong flex items-center justify-center active:scale-95 transition"
+                className="pointer-events-auto w-18 h-18 p-5 rounded-full bg-white text-black shadow-xl flex items-center justify-center active:scale-95 transition"
                 aria-label={playing ? 'Pause' : 'Abspielen'}
               >
-                {playing ? <Pause className="w-9 h-9 fill-white" /> : <Play className="w-9 h-9 fill-white ml-1" />}
+                {playing ? <Pause className="w-8 h-8 fill-black" /> : <Play className="w-8 h-8 fill-black ml-0.5" />}
               </button>
               {!p.live && (
                 <button
@@ -312,62 +330,145 @@ export const MobilePlayer: React.FC<Props> = (p) => {
                     e.stopPropagation();
                     seekBy(10);
                   }}
-                  className="pointer-events-auto w-14 h-14 rounded-full glass-strong flex items-center justify-center active:scale-95 transition"
+                  className="pointer-events-auto w-13 h-13 p-3.5 rounded-full glass-strong flex items-center justify-center active:scale-95 transition"
                   aria-label="10 Sekunden vor"
                 >
-                  <FastForward className="w-6 h-6" />
+                  <FastForward className="w-5 h-5" />
                 </button>
               )}
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (p.live) p.onZap(1);
+                  else p.onNextItem?.();
+                  poke();
+                }}
+                disabled={!p.live && !p.hasNext}
+                className="pointer-events-auto w-12 h-12 rounded-full glass-strong flex items-center justify-center active:scale-95 transition disabled:opacity-35"
+                aria-label="Nächste"
+              >
+                <SkipForward className="w-5 h-5" />
+              </button>
             </div>
           )}
 
-          {/* bottom bar */}
+          {/* bottom frosted transport deck */}
           <div
-            className="absolute bottom-0 inset-x-0 px-4 pt-8 bg-gradient-to-t from-black/80 to-transparent space-y-3"
-            style={{ paddingBottom: 'max(16px, env(safe-area-inset-bottom))' }}
+            className="absolute bottom-0 inset-x-0 px-3 pt-8 bg-gradient-to-t from-black/85 to-transparent"
+            style={{ paddingBottom: 'max(14px, env(safe-area-inset-bottom))' }}
             onClick={(e) => e.stopPropagation()}
           >
-            {!p.live && (
-              <div className="flex items-center gap-3 text-xs tabular-nums">
-                <span>{fmtTime(cur)}</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={dur || 1}
-                  step={1}
-                  value={cur}
-                  onChange={(e) => {
-                    if (videoRef.current) videoRef.current.currentTime = Number(e.target.value);
-                    poke();
-                  }}
-                  className="flex-1 accent-white h-8"
-                />
-                <span>-{fmtTime(Math.max(0, dur - cur))}</span>
-              </div>
-            )}
-            {p.live && (
-              <div className="flex items-center gap-2.5">
+            <div className="glass-strong rounded-3xl px-4 py-3 space-y-2.5">
+              {!p.live && (
+                <div className="flex items-center gap-3 text-xs tabular-nums">
+                  <span>{fmtTime(cur)}</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={dur || 1}
+                    step={1}
+                    value={cur}
+                    onChange={(e) => {
+                      if (videoRef.current) videoRef.current.currentTime = Number(e.target.value);
+                      poke();
+                    }}
+                    className="flex-1 accent-white h-6"
+                  />
+                  <span>-{fmtTime(Math.max(0, dur - cur))}</span>
+                </div>
+              )}
+
+              {/* Bottom transport buttons row */}
+              <div className="flex items-center justify-between gap-2">
                 <button
                   onClick={() => {
-                    setShowGroups(false);
-                    setSheet(true);
+                    if (p.live) p.onZap(-1);
+                    else p.onPrevItem?.();
+                    poke();
                   }}
-                  className="btn-pill flex-1"
+                  disabled={!p.live && !p.hasPrev}
+                  className="btn-round !w-10 !h-10 disabled:opacity-35"
+                  aria-label="Vorherige"
                 >
-                  <List className="w-4 h-4" /> Senderliste
+                  <SkipBack className="w-4 h-4" />
                 </button>
-                {p.active && (
+                {!p.live && (
                   <button
-                    onClick={() => p.onToggleFav(p.active!.id)}
-                    className="btn-round"
-                    aria-label="Favorit"
+                    onClick={() => seekBy(-10)}
+                    className="chip !px-2.5 !py-1.5 text-xs font-semibold"
+                    aria-label="Zurück 10s"
                   >
-                    <Star className={`w-5 h-5 ${p.favorites.has(p.active.id) ? 'fill-yellow-400 text-yellow-400' : ''}`} />
+                    -10s
                   </button>
                 )}
+                <button
+                  onClick={togglePlay}
+                  className="px-4 py-2 rounded-full bg-white text-black text-xs font-bold flex items-center gap-1.5 active:scale-95 transition"
+                  aria-label={playing ? 'Pause' : 'Wiedergeben'}
+                >
+                  {playing ? <Pause className="w-4 h-4 fill-black" /> : <Play className="w-4 h-4 fill-black" />}
+                  {playing ? 'Pause' : 'Play'}
+                </button>
+                {!p.live && (
+                  <button
+                    onClick={() => seekBy(10)}
+                    className="chip !px-2.5 !py-1.5 text-xs font-semibold"
+                    aria-label="Vor 10s"
+                  >
+                    +10s
+                  </button>
+                )}
+                <button
+                  onClick={() => {
+                    if (p.live) p.onZap(1);
+                    else p.onNextItem?.();
+                    poke();
+                  }}
+                  disabled={!p.live && !p.hasNext}
+                  className="btn-round !w-10 !h-10 disabled:opacity-35"
+                  aria-label="Nächste"
+                >
+                  <SkipForward className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => {
+                    const v = videoRef.current;
+                    if (v) {
+                      v.muted = !v.muted;
+                      setMuted(v.muted);
+                    }
+                    poke();
+                  }}
+                  className="btn-round !w-10 !h-10"
+                  aria-label={muted ? 'Ton aktivieren' : 'Stumm'}
+                >
+                  {muted ? <VolumeX className="w-4 h-4 text-amber-300" /> : <Volume2 className="w-4 h-4" />}
+                </button>
               </div>
-            )}
-            {p.live && <div className="text-center text-[11px] text-white/50">Wische hoch / runter zum Umschalten</div>}
+
+              {p.live && (
+                <div className="flex items-center gap-2 pt-0.5">
+                  <button
+                    onClick={() => {
+                      setShowGroups(false);
+                      setSheet(true);
+                    }}
+                    className="btn-pill flex-1 !min-h-[40px] text-xs font-semibold"
+                  >
+                    <List className="w-4 h-4" /> Senderliste &amp; Gruppen
+                  </button>
+                  {p.active && (
+                    <button
+                      onClick={() => p.onToggleFav(p.active!.id)}
+                      className="btn-round !w-10 !h-10"
+                      aria-label="Favorit"
+                    >
+                      <Star className={`w-4 h-4 ${p.favorites.has(p.active.id) ? 'fill-yellow-400 text-yellow-400' : ''}`} />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </>
       )}

@@ -464,17 +464,18 @@ export default function MobileApp() {
   const lastNativeEpisodeRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
-    (window as any).__tiviOnNativeProgress = (itemId: string, progress: number) => {
-      if (!itemId || !Number.isFinite(progress) || progress <= 0) return;
-      const epId = lastNativeEpisodeRef.current;
+    (window as any).__tiviOnNativeProgress = (itemId: string, progress: number, reportedEpId?: string) => {
+      if (!Number.isFinite(progress) || progress <= 0) return;
+      const epId = reportedEpId || lastNativeEpisodeRef.current;
       setWatchHistory((prev) => {
         const clamped = Math.max(0, Math.min(1, progress));
-        const itemProgress = { ...(prev.itemProgress || {}), [itemId]: clamped };
+        const itemProgress = { ...(prev.itemProgress || {}) };
+        if (itemId) itemProgress[itemId] = clamped;
         const watchedEpisodes = { ...(prev.watchedEpisodes || {}) };
         if (epId && clamped >= 0.95) {
           watchedEpisodes[epId] = true;
         }
-        const recent = prev.recent.map((r) => (r.id === itemId ? { ...r, progress: clamped } : r));
+        const recent = itemId ? prev.recent.map((r) => (r.id === itemId ? { ...r, progress: clamped } : r)) : prev.recent;
         const next = { ...prev, itemProgress, watchedEpisodes, recent };
         try {
           localStorage.setItem('tivi_history_v1', JSON.stringify(next));
@@ -501,15 +502,31 @@ export default function MobileApp() {
       })
     );
     const nativePlay = getNativePlay();
-    // On native iOS app, raw .ts live streams cannot play in WKWebView -> play directly in MobileVLCKit
+    // On native iOS app, raw .ts live streams cannot play in WKWebView -> play directly in MobileVLCKit with full channel zapping queue
     if (nativePlay && !/\.m3u8($|\?)/i.test(c.streamUrl)) {
+      const pool = list.length ? list : channels;
+      const fullIdx = Math.max(0, pool.findIndex((ch) => ch.id === c.id));
+      const start = Math.max(0, fullIdx - 120);
+      const slice = pool.slice(start, start + 240);
+      const queue = slice.map((ch) => ({
+        url: ch.streamUrl,
+        title: `#${ch.number} ${ch.name}`,
+        subtitle: ch.show ?? ch.group,
+        live: true,
+        itemId: ch.id,
+        episodeId: '',
+        startPosition: 0
+      }));
       nativePlay.postMessage({
         url: c.streamUrl,
-        title: c.name,
+        title: `#${c.number} ${c.name}`,
         subtitle: c.show ?? c.group,
         live: true,
         itemId: c.id,
-        startPosition: 0
+        startPosition: 0,
+        queue,
+        currentIndex: Math.max(0, fullIdx - start),
+        autoPlayNext: true
       });
       return;
     }
@@ -550,15 +567,65 @@ export default function MobileApp() {
       );
     }
     const nativePlay = getNativePlay();
-    // On native iOS app, ALWAYS play Movies & Series in built-in MobileVLCKit (supports MKV, AVI, MP4, H.265, AC3, DTS & subtitles)
+    // On native iOS app, ALWAYS play Movies & Series in built-in MobileVLCKit with full episode/movie queue
     if (nativePlay) {
+      let queue: Array<{
+        url: string;
+        title: string;
+        subtitle: string;
+        live: boolean;
+        itemId: string;
+        episodeId: string;
+        startPosition: number;
+      }> = [];
+      let currentIndex = 0;
+
+      if (item && item.type === 'series' && item.episodes && item.episodes.length > 0) {
+        queue = item.episodes
+          .filter((ep) => Boolean(ep.streamUrl || item.streamUrl))
+          .map((ep) => ({
+            url: ep.streamUrl || item.streamUrl || url,
+            title: `${item.title} · S${ep.season}E${ep.number}`,
+            subtitle: ep.title,
+            live: false,
+            itemId: item.id,
+            episodeId: ep.id,
+            startPosition: ep.id === episodeId ? resumePos : 0
+          }));
+        const foundIdx = queue.findIndex((q) => q.episodeId === episodeId || q.url === url);
+        currentIndex = foundIdx >= 0 ? foundIdx : 0;
+      } else if (item && item.type === 'movie') {
+        const movies = vod.filter((v) => v.type === 'movie' && Boolean(v.streamUrl));
+        const mIdx = Math.max(0, movies.findIndex((m) => m.id === item.id));
+        const start = Math.max(0, mIdx - 50);
+        const slice = movies.slice(start, start + 100);
+        queue = slice.map((m) => {
+          const mp = watchHistory.itemProgress?.[m.id] ?? 0;
+          return {
+            url: m.streamUrl || url,
+            title: m.title,
+            subtitle: `${m.year} · ${m.genre}`,
+            live: false,
+            itemId: m.id,
+            episodeId: '',
+            startPosition: mp > 0.02 && mp < 0.94 ? mp : 0
+          };
+        });
+        const foundIdx = slice.findIndex((m) => m.id === item.id);
+        currentIndex = foundIdx >= 0 ? foundIdx : 0;
+      }
+
       nativePlay.postMessage({
         url,
         title,
         subtitle,
         live: false,
         itemId: item?.id ?? '',
-        startPosition: resumePos
+        episodeId: episodeId ?? '',
+        startPosition: resumePos,
+        queue,
+        currentIndex,
+        autoPlayNext: autoNext
       });
       return;
     }
@@ -1090,7 +1157,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.7.0 (Build 170) · Multi-Plattform &amp; VLCKit
+              <Tv size={14} /> TiVi v1.8.0 (Build 180) · Multi-Plattform &amp; VLCKit
             </p>
           </div>
         )}
@@ -1298,56 +1365,80 @@ export default function MobileApp() {
         );
       })()}
 
-      {play && (
-        <MobilePlayer
-          {...play}
-          groups={groups}
-          group={group}
-          channels={list}
-          active={activeCh}
-          favorites={favs}
-          onSelectGroup={setGroup}
-          onSelectChannel={playChannel}
-          onZap={zap}
-          onToggleFav={toggleFav}
-          onProgress={(pct) => {
-            if (!play.itemId) return;
-            const id = play.itemId;
-            setWatchHistory((prev) => {
-              const itemProgress = { ...(prev.itemProgress || {}), [id]: pct };
-              const recent = prev.recent.map((r) => (r.id === id ? { ...r, progress: pct } : r));
-              const next = { ...prev, itemProgress, recent };
-              try {
-                localStorage.setItem('tivi_history_v1', JSON.stringify(next));
-              } catch {}
-              return next;
-            });
-          }}
-          onEnded={() => {
-            const epId = play.episodeId;
-            if (epId) {
-              setWatchHistory((prev) =>
-                prev.watchedEpisodes?.[epId] ? prev : toggleWatchedEpisode(prev, epId)
+      {play && (() => {
+        const eps = detail?.type === 'series' ? detail.episodes || [] : [];
+        const epIdx = play.episodeId ? eps.findIndex((e) => e.id === play.episodeId) : -1;
+        const movies = !play.live && (!detail || detail.type === 'movie') ? vod.filter((v) => v.type === 'movie' && v.streamUrl) : [];
+        const movIdx = play.itemId && movies.length ? movies.findIndex((m) => m.id === play.itemId) : -1;
+        const hasPrev = epIdx > 0 || movIdx > 0;
+        const hasNext = (epIdx >= 0 && epIdx + 1 < eps.length) || (movIdx >= 0 && movIdx + 1 < movies.length);
+
+        const stepVod = (delta: number) => {
+          if (epIdx >= 0 && detail) {
+            const target = eps[epIdx + delta];
+            if (target) {
+              playVod(
+                `${detail.title} S${target.season}E${target.number}`,
+                target.title,
+                target.streamUrl || detail.streamUrl || '',
+                detail,
+                target.id,
+                `S${target.season} E${target.number} · ${target.title}`
               );
-              if (autoNext && detail && detail.episodes?.length) {
-                const idx = detail.episodes.findIndex((e) => e.id === epId);
-                const nextEp = idx >= 0 ? detail.episodes[idx + 1] : undefined;
-                if (nextEp) {
-                  playVod(
-                    `${detail.title} S${nextEp.season}E${nextEp.number}`,
-                    nextEp.title,
-                    nextEp.streamUrl || detail.streamUrl || '',
-                    detail,
-                    nextEp.id,
-                    `S${nextEp.season} E${nextEp.number} · ${nextEp.title}`
-                  );
+            }
+          } else if (movIdx >= 0) {
+            const target = movies[movIdx + delta];
+            if (target && target.streamUrl) {
+              setDetail(target);
+              playVod(target.title, target.genre, target.streamUrl, target);
+            }
+          }
+        };
+
+        return (
+          <MobilePlayer
+            {...play}
+            hasPrev={hasPrev}
+            hasNext={hasNext}
+            groups={groups}
+            group={group}
+            channels={list}
+            active={activeCh}
+            favorites={favs}
+            onSelectGroup={setGroup}
+            onSelectChannel={playChannel}
+            onZap={zap}
+            onPrevItem={() => stepVod(-1)}
+            onNextItem={() => stepVod(1)}
+            onToggleFav={toggleFav}
+            onProgress={(pct) => {
+              if (!play.itemId) return;
+              const id = play.itemId;
+              setWatchHistory((prev) => {
+                const itemProgress = { ...(prev.itemProgress || {}), [id]: pct };
+                const recent = prev.recent.map((r) => (r.id === id ? { ...r, progress: pct } : r));
+                const next = { ...prev, itemProgress, recent };
+                try {
+                  localStorage.setItem('tivi_history_v1', JSON.stringify(next));
+                } catch {}
+                return next;
+              });
+            }}
+            onEnded={() => {
+              const epId = play.episodeId;
+              if (epId) {
+                setWatchHistory((prev) =>
+                  prev.watchedEpisodes?.[epId] ? prev : toggleWatchedEpisode(prev, epId)
+                );
+                if (autoNext && hasNext) {
+                  stepVod(1);
                 }
               }
-            }
-          }}
-          onClose={() => setPlay(null)}
-        />
-      )}
+            }}
+            onClose={() => setPlay(null)}
+          />
+        );
+      })()}
     </div>
   );
 }

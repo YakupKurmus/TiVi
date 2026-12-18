@@ -11,10 +11,13 @@ import {
   Play,
   RefreshCw,
   Rewind,
+  SkipBack,
+  SkipForward,
   Star,
   Subtitles,
   Tv,
   Volume2,
+  VolumeX,
   X
 } from 'lucide-react';
 import { Channel, EpgProgram, PlayerOverlayDesign, RemoteBinding } from '../types';
@@ -49,6 +52,10 @@ interface VideoPlayerProps {
   favorites: Set<string>;
   showReminder: boolean;
   startPosition?: number;
+  hasPrevVod?: boolean;
+  hasNextVod?: boolean;
+  onPrevVod?: () => void;
+  onNextVod?: () => void;
   onProgress?: (progress: number) => void;
   onEnded?: () => void;
   onSelectGroup: (group: string) => void;
@@ -78,6 +85,8 @@ const fmtDuration = (sec: number) => {
     : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 };
 
+const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   streamUrl,
   title,
@@ -92,6 +101,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   favorites,
   showReminder,
   startPosition = 0,
+  hasPrevVod = false,
+  hasNextVod = false,
+  onPrevVod,
+  onNextVod,
   onProgress,
   onEnded,
   onSelectGroup,
@@ -124,6 +137,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [streamError, setStreamError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [isPlaying, setIsPlaying] = useState(true);
+  const [isMuted, setIsMuted] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
   const [curSec, setCurSec] = useState(0);
   const [durSec, setDurSec] = useState(0);
   const [zoomed, setZoomed] = useState(false);
@@ -371,6 +386,42 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           showOsdTemporarily();
           return;
         }
+        if (e.key.toLowerCase() === 'j') {
+          e.preventDefault();
+          const v = videoRef.current;
+          if (v) v.currentTime = Math.max(0, (v.currentTime || 0) - 30);
+          showOsdTemporarily();
+          return;
+        }
+        if (e.key.toLowerCase() === 'l') {
+          e.preventDefault();
+          const v = videoRef.current;
+          if (v) v.currentTime = Math.min(v.duration || Infinity, (v.currentTime || 0) + 30);
+          showOsdTemporarily();
+          return;
+        }
+        if ((e.key.toLowerCase() === 'n' || e.key === 'MediaTrackNext') && hasNextVod && onNextVod) {
+          e.preventDefault();
+          onNextVod();
+          showOsdTemporarily();
+          return;
+        }
+        if ((e.key.toLowerCase() === 'b' || e.key === 'MediaTrackPrevious') && hasPrevVod && onPrevVod) {
+          e.preventDefault();
+          onPrevVod();
+          showOsdTemporarily();
+          return;
+        }
+        if (e.key.toLowerCase() === 'm') {
+          e.preventDefault();
+          const v = videoRef.current;
+          if (v) {
+            v.muted = !v.muted;
+            setIsMuted(v.muted);
+          }
+          showOsdTemporarily();
+          return;
+        }
         if (e.key === 'Escape' || e.key === 'Backspace') {
           e.preventDefault();
           onClose();
@@ -391,13 +442,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
 
       // Dedicated hardware channel keys always zap immediately (TiviMate behavior)
-      if (e.key === 'ChannelUp' || e.key === 'PageUp') {
+      if (e.key === 'ChannelUp' || e.key === 'PageUp' || e.key === 'MediaTrackPrevious') {
         e.preventDefault();
         onZap(-1);
         showOsdTemporarily();
         return;
       }
-      if (e.key === 'ChannelDown' || e.key === 'PageDown') {
+      if (e.key === 'ChannelDown' || e.key === 'PageDown' || e.key === 'MediaTrackNext') {
         e.preventDefault();
         onZap(1);
         showOsdTemporarily();
@@ -494,7 +545,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       window.removeEventListener('keydown', handler);
       window.clearTimeout(digitTimerRef.current);
     };
-  }, [isVod, stage, digitBuffer, overlayDesign, activeChannel, bindings, onClose, onZap, onJumpToNumber, onJumpPreviousChannel, onToggleFavorite, onOpenSettings]);
+  }, [isVod, stage, digitBuffer, overlayDesign, activeChannel, bindings, hasPrevVod, hasNextVod, onPrevVod, onNextVod, onClose, onZap, onJumpToNumber, onJumpPreviousChannel, onToggleFavorite, onOpenSettings]);
 
   const togglePipRef = useRef<() => void>(() => {});
   const togglePip = async () => {
@@ -514,6 +565,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (!v) return;
     if (v.paused) v.play().catch(() => {});
     else v.pause();
+    showOsdTemporarily();
+  };
+
+  const toggleMute = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.muted = !v.muted;
+    setIsMuted(v.muted);
+    showOsdTemporarily();
+  };
+
+  const cyclePlaybackRate = () => {
+    const v = videoRef.current;
+    const idx = SPEED_OPTIONS.indexOf(playbackRate);
+    const next = SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length];
+    if (v) v.playbackRate = next;
+    setPlaybackRate(next);
     showOsdTemporarily();
   };
 
@@ -1093,30 +1161,86 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </div>
 
             {/* Playback transport buttons */}
-            <div className="flex items-center justify-between pt-1 border-t border-white/10">
-              <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/10">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  onClick={() => hasPrevVod && onPrevVod && onPrevVod()}
+                  disabled={!hasPrevVod}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold transition flex items-center gap-1 ${
+                    hasPrevVod
+                      ? 'bg-white/15 hover:bg-white hover:text-black cursor-pointer'
+                      : 'bg-white/5 text-white/30 cursor-not-allowed'
+                  }`}
+                  title="Vorherige Folge / Vorheriger Titel (B)"
+                >
+                  <SkipBack className="w-3.5 h-3.5" /> Vorherige
+                </button>
+                <button
+                  onClick={() => seekBy(-30)}
+                  className="px-2.5 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-xs font-semibold transition flex items-center gap-1 cursor-pointer"
+                  title="30 Sekunden zurück (J)"
+                >
+                  <Rewind className="w-3.5 h-3.5" /> -30s
+                </button>
                 <button
                   onClick={() => seekBy(-10)}
-                  className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-xs font-semibold transition flex items-center gap-1 cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-xs font-semibold transition flex items-center gap-1 cursor-pointer"
+                  title="10 Sekunden zurück (◀)"
                 >
                   <Rewind className="w-3.5 h-3.5" /> -10s
                 </button>
                 <button
                   onClick={togglePlayPause}
                   className="px-4 py-1.5 rounded-full bg-white text-black hover:opacity-90 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer"
+                  title="Play / Pause (Leertaste)"
                 >
                   {isPlaying ? <Pause className="w-3.5 h-3.5 fill-black" /> : <Play className="w-3.5 h-3.5 fill-black" />}
                   {isPlaying ? 'Pause' : 'Wiedergeben'}
                 </button>
                 <button
                   onClick={() => seekBy(10)}
-                  className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-xs font-semibold transition flex items-center gap-1 cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-xs font-semibold transition flex items-center gap-1 cursor-pointer"
+                  title="10 Sekunden vor (▶)"
                 >
                   <FastForward className="w-3.5 h-3.5" /> +10s
                 </button>
+                <button
+                  onClick={() => seekBy(30)}
+                  className="px-2.5 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-xs font-semibold transition flex items-center gap-1 cursor-pointer"
+                  title="30 Sekunden vor (L)"
+                >
+                  <FastForward className="w-3.5 h-3.5" /> +30s
+                </button>
+                <button
+                  onClick={() => hasNextVod && onNextVod && onNextVod()}
+                  disabled={!hasNextVod}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold transition flex items-center gap-1 ${
+                    hasNextVod
+                      ? 'bg-white/15 hover:bg-white hover:text-black cursor-pointer'
+                      : 'bg-white/5 text-white/30 cursor-not-allowed'
+                  }`}
+                  title="Nächste Folge / Nächster Titel (N)"
+                >
+                  <SkipForward className="w-3.5 h-3.5" /> Nächste
+                </button>
+                <button
+                  onClick={toggleMute}
+                  className="px-2.5 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-xs font-semibold transition flex items-center gap-1 cursor-pointer"
+                  title="Ton ein / Stumm (M)"
+                >
+                  {isMuted ? <VolumeX className="w-3.5 h-3.5 text-red-300" /> : <Volume2 className="w-3.5 h-3.5" />}
+                  {isMuted ? 'Stumm' : 'Ton'}
+                </button>
+                <button
+                  onClick={cyclePlaybackRate}
+                  className="px-2.5 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-xs font-semibold tabular-nums transition cursor-pointer"
+                  title="Wiedergabegeschwindigkeit wechseln"
+                >
+                  {playbackRate}×
+                </button>
               </div>
-              <span className="text-[11px] text-white/50 hidden sm:inline">
-                Leertaste Pause • ◀ ▶ ±10s • Z Zoom • Esc Zurück
+              <span className="text-[11px] text-white/50 hidden lg:inline">
+                Leertaste Pause • ◀ ▶ ±10s • B/N Vorh./Nächste • M Stumm
               </span>
             </div>
           </div>
@@ -1126,7 +1250,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {/* TiviMate Mini-OSD Banner (auto-shows for 5s on Zap / Channel+/Channel- / Arrow Up/Down) */}
       {!isVod && showInfo && !showList && (
         <div className="relative z-10 mt-auto p-5 safe-pad flex items-end justify-between gap-4 pointer-events-none osd-animate">
-          <div className="glass-strong rounded-3xl px-5 py-4 w-full max-w-2xl pointer-events-auto space-y-2.5">
+          <div className="glass-strong rounded-3xl px-5 py-4 w-full max-w-3xl pointer-events-auto space-y-2.5">
             <div className="flex items-center gap-3.5">
               {/* Channel Logo */}
               <div className="w-12 h-12 rounded-2xl bg-white/10 shrink-0 flex items-center justify-center overflow-hidden border border-white/15">
@@ -1232,6 +1356,42 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/10">
               <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  onClick={() => {
+                    onZap(-1);
+                    showOsdTemporarily();
+                  }}
+                  className="px-2.5 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer"
+                  title="Vorheriger Sender (▲)"
+                >
+                  <SkipBack className="w-3 h-3" /> Vorh.
+                </button>
+                <button
+                  onClick={togglePlayPause}
+                  className="px-3 py-1.5 rounded-full bg-white text-black hover:opacity-90 text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer"
+                  title="Play / Pause"
+                >
+                  {isPlaying ? <Pause className="w-3 h-3 fill-black" /> : <Play className="w-3 h-3 fill-black" />}
+                  {isPlaying ? 'Pause' : 'Play'}
+                </button>
+                <button
+                  onClick={() => {
+                    onZap(1);
+                    showOsdTemporarily();
+                  }}
+                  className="px-2.5 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer"
+                  title="Nächster Sender (▼)"
+                >
+                  <SkipForward className="w-3 h-3" /> Nächst.
+                </button>
+                <button
+                  onClick={toggleMute}
+                  className="px-2.5 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer"
+                  title="Ton ein / Stumm"
+                >
+                  {isMuted ? <VolumeX className="w-3 h-3 text-red-300" /> : <Volume2 className="w-3 h-3" />}
+                  {isMuted ? 'Stumm' : 'Ton'}
+                </button>
                 <button
                   onClick={() => setStage('channels_epg')}
                   className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white hover:text-black text-[11px] font-semibold transition cursor-pointer"

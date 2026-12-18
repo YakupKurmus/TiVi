@@ -399,6 +399,49 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun canStepVod(delta: Int): Boolean {
+        val state = _uiState.value
+        val item = state.playingVodItem ?: return false
+        val ep = state.playingEpisode
+        return if (ep != null) {
+            val baseItem = state.selectedVodItem?.takeIf { it.id == item.id } ?: item
+            val allEps = baseItem.episodes
+            val idx = allEps.indexOfFirst { it.id == ep.id }
+            idx >= 0 && (idx + delta) in allEps.indices
+        } else {
+            val movies = state.vodItems.filter { it.type == VodType.MOVIE && it.streamUrl.isNotBlank() }
+            val idx = movies.indexOfFirst { it.id == item.id }
+            idx >= 0 && (idx + delta) in movies.indices
+        }
+    }
+
+    fun stepVod(delta: Int): Boolean {
+        val state = _uiState.value
+        val item = state.playingVodItem ?: return false
+        val ep = state.playingEpisode
+        if (ep != null) {
+            val baseItem = state.selectedVodItem?.takeIf { it.id == item.id } ?: item
+            val allEps = baseItem.episodes
+            val idx = allEps.indexOfFirst { it.id == ep.id }
+            val targetEp = if (idx >= 0) allEps.getOrNull(idx + delta) else null
+            if (targetEp != null) {
+                playVod(baseItem, targetEp)
+                return true
+            }
+            return false
+        } else {
+            val movies = state.vodItems.filter { it.type == VodType.MOVIE && it.streamUrl.isNotBlank() }
+            val idx = movies.indexOfFirst { it.id == item.id }
+            val targetMovie = if (idx >= 0) movies.getOrNull(idx + delta) else null
+            if (targetMovie != null) {
+                _uiState.update { it.copy(selectedVodItem = targetMovie) }
+                playVod(targetMovie, null)
+                return true
+            }
+            return false
+        }
+    }
+
     fun onVodPlaybackEnded() {
         val state = _uiState.value
         val item = state.playingVodItem ?: return
@@ -413,13 +456,7 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         if (ep != null && state.designConfig.autoPlayNextEpisode) {
-            val allEps = (state.selectedVodItem?.takeIf { it.id == item.id }?.episodes ?: item.episodes)
-            val idx = allEps.indexOfFirst { it.id == ep.id }
-            val nextEp = if (idx >= 0 && idx + 1 < allEps.size) allEps[idx + 1] else null
-            if (nextEp != null) {
-                playVod(state.selectedVodItem?.takeIf { it.id == item.id } ?: item, nextEp)
-                return
-            }
+            stepVod(1)
         }
     }
 

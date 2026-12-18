@@ -39,6 +39,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,11 +47,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.ChildCare
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Pause
@@ -59,6 +64,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SportsSoccer
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Subtitles
@@ -177,6 +185,8 @@ fun LivePlayerScreen(
     subtitle: String,
     isVod: Boolean = false,
     startPosition: Float = 0f,
+    hasPrevVod: Boolean = false,
+    hasNextVod: Boolean = false,
     groups: List<String>,
     selectedGroup: String,
     channels: List<Channel>,
@@ -193,6 +203,7 @@ fun LivePlayerScreen(
     onZapChannel: (Int) -> Unit,
     onPreviousChannel: () -> Unit,
     onToggleFavorite: (Channel) -> Unit,
+    onStepVod: (Int) -> Boolean = { false },
     onVodProgress: (Float) -> Unit = {},
     onVodEnded: () -> Unit = {},
     onSyncPlaylist: () -> Unit,
@@ -210,8 +221,11 @@ fun LivePlayerScreen(
 
     var overlayStage by remember { mutableStateOf(OverlayStage.NONE) }
     var showInfoBar by remember { mutableStateOf(true) }
+    var showTransportBar by remember { mutableStateOf(false) }
     var showQuickMenu by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
+    var isMuted by remember { mutableStateOf(false) }
+    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var playerError by remember { mutableStateOf<String?>(null) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
@@ -234,6 +248,7 @@ fun LivePlayerScreen(
     var okLongHandled by remember { mutableStateOf(false) }
 
     val rootFocus = remember { FocusRequester() }
+    val transportPlayFocus = remember { FocusRequester() }
     val quickMenuFocus = remember { FocusRequester() }
     val reminderFocus = remember { FocusRequester() }
     val errorRetryFocus = remember { FocusRequester() }
@@ -355,6 +370,21 @@ fun LivePlayerScreen(
         AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
         AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Strecken"
         else -> "Einpassen"
+    }
+
+    fun toggleMute() {
+        isMuted = !isMuted
+        exoPlayer.volume = if (isMuted) 0f else 1f
+        statusBanner = if (isMuted) "Ton: Stummgeschaltet" else "Ton: Aktiviert"
+    }
+
+    fun cyclePlaybackSpeed() {
+        val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+        val idx = speeds.indexOfFirst { abs(it - playbackSpeed) < 0.01f }.coerceAtLeast(0)
+        val next = speeds[(idx + 1) % speeds.size]
+        playbackSpeed = next
+        exoPlayer.setPlaybackSpeed(next)
+        statusBanner = "Geschwindigkeit: ${next}×"
     }
 
     DisposableEffect(exoPlayer) {
@@ -490,12 +520,13 @@ fun LivePlayerScreen(
     }
 
     val showChannelList = !isVod && overlayStage != OverlayStage.NONE
-    val hasInteractiveOverlay = showChannelList || showQuickMenu || activeReminder != null || playerError != null
+    val hasInteractiveOverlay = showChannelList || showQuickMenu || showTransportBar || activeReminder != null || playerError != null
 
-    LaunchedEffect(overlayStage, showQuickMenu, activeReminder, playerError) {
+    LaunchedEffect(overlayStage, showQuickMenu, showTransportBar, activeReminder, playerError) {
         delay(60)
         when {
             showQuickMenu -> runCatching { quickMenuFocus.requestFocus() }
+            showTransportBar -> runCatching { transportPlayFocus.requestFocus() }
             playerError != null && !showChannelList -> runCatching { errorRetryFocus.requestFocus() }
             activeReminder != null && !showChannelList -> runCatching { reminderFocus.requestFocus() }
             !hasInteractiveOverlay -> runCatching { rootFocus.requestFocus() }
@@ -510,7 +541,7 @@ fun LivePlayerScreen(
                     showInfoBar = true
                 }
                 RemoteAction.OPEN_QUICK_MENU -> showQuickMenu = !showQuickMenu
-                RemoteAction.SHOW_INFO_BAR -> showInfoBar = !showInfoBar
+                RemoteAction.SHOW_INFO_BAR -> showTransportBar = !showTransportBar
                 RemoteAction.OPEN_TV_GUIDE -> onClose()
                 RemoteAction.OPEN_SETTINGS -> onOpenSettings()
                 RemoteAction.TOGGLE_PIP -> onEnterPip()
@@ -554,6 +585,7 @@ fun LivePlayerScreen(
             overlayStage == OverlayStage.GROUPS_CHANNELS -> overlayStage = OverlayStage.CHANNELS_ONLY
             overlayStage == OverlayStage.CHANNELS_EPG || overlayStage == OverlayStage.CHANNELS_ONLY -> overlayStage = OverlayStage.NONE
             showQuickMenu -> showQuickMenu = false
+            showTransportBar -> showTransportBar = false
             activeReminder != null -> onDismissReminder()
             isVod -> onClose()
             else -> executeAction(effectiveMap[RemoteButton.BACK] ?: RemoteAction.OPEN_TV_GUIDE)
@@ -586,7 +618,7 @@ fun LivePlayerScreen(
                 val native = keyEvent.nativeKeyEvent
                 val code = native.keyCode
 
-                // When an interactive overlay is open, let its inner D-Pad handlers run; only intercept Back / Menu
+                // When an interactive overlay is open, let its inner D-Pad handlers run; only intercept Back / Menu / Up-to-close-transport
                 if (hasInteractiveOverlay) {
                     if (native.action == KeyEvent.ACTION_DOWN) {
                         when (code) {
@@ -594,9 +626,19 @@ fun LivePlayerScreen(
                                 handleBackPress()
                                 return@onPreviewKeyEvent true
                             }
+                            KeyEvent.KEYCODE_DPAD_UP -> {
+                                if (showTransportBar && !showQuickMenu) {
+                                    showTransportBar = false
+                                    return@onPreviewKeyEvent true
+                                }
+                            }
                             KeyEvent.KEYCODE_MENU -> {
                                 if (showQuickMenu) {
                                     showQuickMenu = false
+                                    return@onPreviewKeyEvent true
+                                } else if (showTransportBar) {
+                                    showTransportBar = false
+                                    showQuickMenu = true
                                     return@onPreviewKeyEvent true
                                 }
                             }
@@ -647,16 +689,16 @@ fun LivePlayerScreen(
 
                 when (code) {
                     KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> {
-                        if (isVodSeekable) {
-                            showInfoBar = true
+                        if (isVod) {
+                            showTransportBar = true
                         } else {
                             onZapChannel(-1)
                         }
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> {
-                        if (isVodSeekable) {
-                            showInfoBar = true
+                        if (isVod) {
+                            showTransportBar = true
                         } else {
                             onZapChannel(1)
                         }
@@ -696,14 +738,40 @@ fun LivePlayerScreen(
                         showInfoBar = true
                         true
                     }
-                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                         if (isVodSeekable) exoPlayer.seekTo(exoPlayer.currentPosition + 30_000L) else onZapChannel(1)
                         showInfoBar = true
                         true
                     }
-                    KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
                         if (isVodSeekable) exoPlayer.seekTo((exoPlayer.currentPosition - 30_000L).coerceAtLeast(0L)) else onZapChannel(-1)
                         showInfoBar = true
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                        if (isVod) {
+                            if (!onStepVod(1) && isVodSeekable) {
+                                exoPlayer.seekTo(exoPlayer.currentPosition + 30_000L)
+                            }
+                        } else {
+                            onZapChannel(1)
+                        }
+                        showInfoBar = true
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                        if (isVod) {
+                            if (!onStepVod(-1) && isVodSeekable) {
+                                exoPlayer.seekTo((exoPlayer.currentPosition - 30_000L).coerceAtLeast(0L))
+                            }
+                        } else {
+                            onZapChannel(-1)
+                        }
+                        showInfoBar = true
+                        true
+                    }
+                    KeyEvent.KEYCODE_VOLUME_MUTE, KeyEvent.KEYCODE_MUTE -> {
+                        toggleMute()
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK -> {
@@ -715,7 +783,7 @@ fun LivePlayerScreen(
                         true
                     }
                     KeyEvent.KEYCODE_INFO -> {
-                        showInfoBar = !showInfoBar
+                        if (isVod) showTransportBar = !showTransportBar else showInfoBar = !showInfoBar
                         true
                     }
                     KeyEvent.KEYCODE_GUIDE, KeyEvent.KEYCODE_TV -> {
@@ -727,6 +795,7 @@ fun LivePlayerScreen(
                         true
                     }
                     KeyEvent.KEYCODE_MENU -> {
+                        showTransportBar = false
                         showQuickMenu = !showQuickMenu
                         overlayStage = OverlayStage.NONE
                         true
@@ -902,9 +971,147 @@ fun LivePlayerScreen(
             }
         }
 
+        // Interactive D-Pad VOD Transport Control Bar (shown on DPAD_UP / DPAD_DOWN / INFO in VOD)
+        AnimatedVisibility(
+            visible = isVod && showTransportBar && !showQuickMenu,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 42.dp, vertical = 27.dp)
+        ) {
+            GlassPanel(
+                modifier = Modifier.fillMaxWidth(0.92f),
+                cornerRadius = 22.dp,
+                backgroundColor = TiViColors.GlassOverlay,
+                borderColor = TiViColors.GlassBorderStrong
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = title,
+                                color = TiViColors.TextPrimary,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (subtitle.isNotBlank()) {
+                                Text(
+                                    text = subtitle,
+                                    color = TiViColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (durationMs > 0L) {
+                            Text(
+                                text = "${formatMs(positionMs)} / ${formatMs(durationMs)}",
+                                color = TiViColors.TextSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    if (durationMs > 0L) {
+                        GlassProgressBar(
+                            progress = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (hasPrevVod) {
+                            TvActionButton(
+                                text = "Vorherige",
+                                icon = Icons.Rounded.SkipPrevious,
+                                onClick = { onStepVod(-1) }
+                            )
+                        }
+                        TvActionButton(
+                            text = "-30s",
+                            icon = Icons.Rounded.FastRewind,
+                            onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 30_000L).coerceAtLeast(0L)) }
+                        )
+                        TvActionButton(
+                            text = "-10s",
+                            icon = Icons.Rounded.FastRewind,
+                            onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) }
+                        )
+                        TvActionButton(
+                            text = if (isPlaying) "Pause" else "Wiedergeben",
+                            icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            primary = true,
+                            modifier = Modifier.focusRequester(transportPlayFocus),
+                            onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() }
+                        )
+                        TvActionButton(
+                            text = "+10s",
+                            icon = Icons.Rounded.FastForward,
+                            onClick = { exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L) }
+                        )
+                        TvActionButton(
+                            text = "+30s",
+                            icon = Icons.Rounded.FastForward,
+                            onClick = { exoPlayer.seekTo(exoPlayer.currentPosition + 30_000L) }
+                        )
+                        if (hasNextVod) {
+                            TvActionButton(
+                                text = "Nächste",
+                                icon = Icons.Rounded.SkipNext,
+                                onClick = { onStepVod(1) }
+                            )
+                        }
+                        TvActionButton(
+                            text = if (isMuted) "Stumm" else "Ton",
+                            icon = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                            onClick = { toggleMute() }
+                        )
+                        TvActionButton(
+                            text = "${playbackSpeed}×",
+                            icon = Icons.Rounded.Speed,
+                            onClick = { cyclePlaybackSpeed() }
+                        )
+                        TvActionButton(
+                            text = "Menü",
+                            icon = Icons.Rounded.Settings,
+                            onClick = {
+                                showTransportBar = false
+                                showQuickMenu = true
+                            }
+                        )
+                        TvActionButton(
+                            text = "Zurück",
+                            icon = Icons.Rounded.Close,
+                            onClick = onClose
+                        )
+                    }
+                }
+            }
+        }
+
         // Bottom minimal floating info bar (overscan-safe, pure remote hints + VOD timeline / Live recent channels)
         AnimatedVisibility(
-            visible = (showInfoBar || !isPlaying) && !showChannelList && !showQuickMenu,
+            visible = (showInfoBar || !isPlaying) && !showChannelList && !showQuickMenu && !showTransportBar,
             enter = fadeIn(tween(180)),
             exit = fadeOut(tween(240)),
             modifier = Modifier
@@ -957,6 +1164,9 @@ fun LivePlayerScreen(
                                 }
                                 if (!isPlaying) {
                                     GlassBadge("PAUSIERT")
+                                }
+                                if (isMuted) {
+                                    GlassBadge("STUMM")
                                 }
                             }
                             if (subtitle.isNotBlank()) {
@@ -1016,7 +1226,7 @@ fun LivePlayerScreen(
                         if (isVodSeekable) {
                             RemoteHintChip("OK", if (isPlaying) "Pause" else "Weiter")
                             RemoteHintChip("◀ ▶", "±10 Sek.")
-                            RemoteHintChip("RW / FF", "±30 Sek.")
+                            RemoteHintChip("▲ ▼", "Player-Buttons")
                             RemoteHintChip("OK lang / ≡", "Ton, UT & Zoom")
                             RemoteHintChip("↩", "Beenden")
                         } else {
@@ -1032,7 +1242,7 @@ fun LivePlayerScreen(
             }
         }
 
-        // Quick menu overlay (D-Pad focusable, overscan-safe, includes Audio, Subtitles, Zoom & VLC!)
+        // Quick menu overlay (D-Pad focusable, overscan-safe, includes Play/Pause, Prev/Next, Mute, Audio, Subtitles, Speed, Zoom & VLC!)
         AnimatedVisibility(
             visible = showQuickMenu,
             enter = fadeIn(tween(150)),
@@ -1042,7 +1252,7 @@ fun LivePlayerScreen(
                 .padding(horizontal = 48.dp, vertical = 27.dp)
         ) {
             GlassPanel(
-                modifier = Modifier.width(325.dp),
+                modifier = Modifier.width(335.dp),
                 cornerRadius = 22.dp,
                 backgroundColor = TiViColors.GlassOverlay,
                 borderColor = TiViColors.GlassBorderStrong
@@ -1070,6 +1280,61 @@ fun LivePlayerScreen(
                             if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                             showQuickMenu = false
                         }
+                    )
+                    if (isVod) {
+                        if (hasPrevVod) {
+                            TvActionButton(
+                                text = "Vorherige Folge / Titel",
+                                icon = Icons.Rounded.SkipPrevious,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    showQuickMenu = false
+                                    onStepVod(-1)
+                                }
+                            )
+                        }
+                        if (hasNextVod) {
+                            TvActionButton(
+                                text = "Nächste Folge / Titel",
+                                icon = Icons.Rounded.SkipNext,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    showQuickMenu = false
+                                    onStepVod(1)
+                                }
+                            )
+                        }
+                        TvActionButton(
+                            text = "Geschwindigkeit: ${playbackSpeed}×",
+                            icon = Icons.Rounded.Speed,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { cyclePlaybackSpeed() }
+                        )
+                    } else {
+                        TvActionButton(
+                            text = "Vorheriger Sender",
+                            icon = Icons.Rounded.SkipPrevious,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                showQuickMenu = false
+                                onZapChannel(-1)
+                            }
+                        )
+                        TvActionButton(
+                            text = "Nächster Sender",
+                            icon = Icons.Rounded.SkipNext,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                showQuickMenu = false
+                                onZapChannel(1)
+                            }
+                        )
+                    }
+                    TvActionButton(
+                        text = if (isMuted) "Ton: Stummgeschaltet" else "Ton: Aktiviert",
+                        icon = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { toggleMute() }
                     )
                     TvActionButton(
                         text = "Tonspur: $activeAudioLabel",

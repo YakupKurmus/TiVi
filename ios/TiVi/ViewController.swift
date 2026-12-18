@@ -58,30 +58,58 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
         }
     }
 
-    /// Opens native full-screen MobileVLCKit player (MKV, AVI, MP4, TS, HLS, H.265, AC3, DTS, subtitles).
+    /// Opens native full-screen MobileVLCKit player (MKV, AVI, MP4, TS, HLS, H.265, AC3, DTS, subtitles & full queue navigation).
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "nativePlay",
-              let body = message.body as? [String: Any],
-              let rawUrl = body["url"] as? String,
-              let url = URL(string: rawUrl) else { return }
+              let body = message.body as? [String: Any] else { return }
 
-        let title = (body["title"] as? String) ?? "TiVi"
-        let subtitle = (body["subtitle"] as? String) ?? ""
-        let isLive = (body["live"] as? Bool) ?? false
-        let itemId = (body["itemId"] as? String) ?? ""
-        let startPosition = Float((body["startPosition"] as? Double) ?? 0.0)
+        let fallbackIsLive = (body["live"] as? Bool) ?? false
+        let autoPlayNext = (body["autoPlayNext"] as? Bool) ?? true
+        var parsedQueue: [NativeQueueItem] = []
+
+        if let rawQueue = body["queue"] as? [[String: Any]] {
+            for entry in rawQueue {
+                guard let uStr = entry["url"] as? String, let u = URL(string: uStr) else { continue }
+                parsedQueue.append(
+                    NativeQueueItem(
+                        url: u,
+                        title: (entry["title"] as? String) ?? "TiVi",
+                        subtitle: (entry["subtitle"] as? String) ?? "",
+                        isLive: (entry["live"] as? Bool) ?? fallbackIsLive,
+                        itemId: (entry["itemId"] as? String) ?? "",
+                        episodeId: (entry["episodeId"] as? String) ?? "",
+                        startPosition: Float((entry["startPosition"] as? Double) ?? 0.0)
+                    )
+                )
+            }
+        }
+
+        if parsedQueue.isEmpty {
+            guard let rawUrl = body["url"] as? String, let url = URL(string: rawUrl) else { return }
+            parsedQueue = [
+                NativeQueueItem(
+                    url: url,
+                    title: (body["title"] as? String) ?? "TiVi",
+                    subtitle: (body["subtitle"] as? String) ?? "",
+                    isLive: fallbackIsLive,
+                    itemId: (body["itemId"] as? String) ?? "",
+                    episodeId: (body["episodeId"] as? String) ?? "",
+                    startPosition: Float((body["startPosition"] as? Double) ?? 0.0)
+                )
+            ]
+        }
+
+        let initialIndex = (body["currentIndex"] as? Int) ?? 0
 
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             let playerVC = NativePlayerViewController(
-                url: url,
-                title: title,
-                subtitle: subtitle,
-                isLive: isLive,
-                startPosition: startPosition
-            ) { [weak self] progress in
-                guard let self = self, !itemId.isEmpty, progress > 0 else { return }
-                if let escapedData = try? JSONSerialization.data(withJSONObject: [itemId, Double(progress)]),
+                queue: parsedQueue,
+                initialIndex: initialIndex,
+                autoPlayNext: autoPlayNext
+            ) { [weak self] itemId, episodeId, progress in
+                guard let self = self, (!itemId.isEmpty || !episodeId.isEmpty), progress > 0 else { return }
+                if let escapedData = try? JSONSerialization.data(withJSONObject: [itemId, Double(progress), episodeId]),
                    let json = String(data: escapedData, encoding: .utf8) {
                     self.webView.evaluateJavaScript(
                         "window.__tiviOnNativeProgress && window.__tiviOnNativeProgress.apply(null, \(json));",
@@ -89,7 +117,13 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
                     )
                 }
             }
-            self.present(playerVC, animated: true)
+            if let presented = self.presentedViewController {
+                presented.dismiss(animated: false) {
+                    self.present(playerVC, animated: true)
+                }
+            } else {
+                self.present(playerVC, animated: true)
+            }
         }
     }
 

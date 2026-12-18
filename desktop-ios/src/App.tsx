@@ -636,6 +636,89 @@ export function App() {
   };
 
   if (playerState.open) {
+    const activeVod =
+      playerState.live === false
+        ? (vodDetail && vodDetail.id === playerState.itemId ? vodDetail : vodItems.find((v) => v.id === playerState.itemId)) || null
+        : null;
+    const seriesEps =
+      activeVod?.type === 'series' && activeVod.episodes?.length ? activeVod.episodes : [];
+    const curEpIdx =
+      playerState.episodeId && seriesEps.length > 0
+        ? seriesEps.findIndex((e) => e.id === playerState.episodeId)
+        : -1;
+    const movieQueue =
+      playerState.live === false && seriesEps.length === 0
+        ? vodItems.filter((v) => v.type === 'movie' && Boolean(v.streamUrl))
+        : [];
+    const curMovieIdx =
+      movieQueue.length > 0 && playerState.itemId
+        ? movieQueue.findIndex((m) => m.id === playerState.itemId)
+        : -1;
+
+    const hasPrevVod =
+      seriesEps.length > 0 ? curEpIdx > 0 : movieQueue.length > 0 ? curMovieIdx > 0 : false;
+    const hasNextVod =
+      seriesEps.length > 0
+        ? curEpIdx >= 0 && curEpIdx + 1 < seriesEps.length
+        : movieQueue.length > 0
+        ? curMovieIdx >= 0 && curMovieIdx + 1 < movieQueue.length
+        : false;
+
+    const stepVodBy = (delta: number) => {
+      if (seriesEps.length > 0 && activeVod && curEpIdx >= 0) {
+        const targetEp = seriesEps[curEpIdx + delta];
+        if (!targetEp?.streamUrl) return;
+        setDetailSeason(targetEp.season);
+        setWatchHistory((prev) =>
+          recordWatchEntry(prev, {
+            id: activeVod.id,
+            kind: 'series',
+            title: activeVod.title,
+            subtitle: activeVod.genre,
+            genre: activeVod.genre,
+            progress: 0.05,
+            episodeId: targetEp.id,
+            episodeLabel: `S${targetEp.season} E${targetEp.number} · ${targetEp.title}`
+          })
+        );
+        setPlayerState({
+          open: true,
+          url: targetEp.streamUrl,
+          title: activeVod.title,
+          subtitle: `S${targetEp.season} E${targetEp.number} • ${targetEp.title}`,
+          live: false,
+          itemId: activeVod.id,
+          episodeId: targetEp.id,
+          startPosition: 0
+        });
+      } else if (movieQueue.length > 0 && curMovieIdx >= 0) {
+        const targetMovie = movieQueue[curMovieIdx + delta];
+        if (!targetMovie?.streamUrl) return;
+        setVodDetail(targetMovie);
+        const savedProg = watchHistory.itemProgress?.[targetMovie.id] ?? 0;
+        const isResume = savedProg > 0.02 && savedProg < 0.95;
+        setWatchHistory((prev) =>
+          recordWatchEntry(prev, {
+            id: targetMovie.id,
+            kind: 'movie',
+            title: targetMovie.title,
+            subtitle: targetMovie.genre,
+            genre: targetMovie.genre,
+            progress: isResume ? savedProg : 0.05
+          })
+        );
+        setPlayerState({
+          open: true,
+          url: targetMovie.streamUrl,
+          title: targetMovie.title,
+          subtitle: targetMovie.genre,
+          live: false,
+          itemId: targetMovie.id,
+          startPosition: isResume ? savedProg : 0
+        });
+      }
+    };
+
     return (
       <VideoPlayer
         streamUrl={playerState.url}
@@ -651,6 +734,10 @@ export function App() {
         favorites={favorites}
         showReminder={showReminder}
         startPosition={playerState.startPosition ?? 0}
+        hasPrevVod={hasPrevVod}
+        hasNextVod={hasNextVod}
+        onPrevVod={() => stepVodBy(-1)}
+        onNextVod={() => stepVodBy(1)}
         onProgress={(pct) => {
           if (playerState.live === false && playerState.itemId) {
             const id = playerState.itemId;
@@ -679,35 +766,9 @@ export function App() {
               return next;
             });
           }
-          if (settings.autoPlayNextEpisode && vodDetail?.type === 'series' && vodDetail.episodes?.length && curEpId) {
-            const idx = vodDetail.episodes.findIndex((e) => e.id === curEpId);
-            const nextEp = idx >= 0 ? vodDetail.episodes[idx + 1] : undefined;
-            if (nextEp?.streamUrl) {
-              setDetailSeason(nextEp.season);
-              setWatchHistory((prev) =>
-                recordWatchEntry(prev, {
-                  id: vodDetail.id,
-                  kind: 'series',
-                  title: vodDetail.title,
-                  subtitle: vodDetail.genre,
-                  genre: vodDetail.genre,
-                  progress: 0.05,
-                  episodeId: nextEp.id,
-                  episodeLabel: `S${nextEp.season} E${nextEp.number} · ${nextEp.title}`
-                })
-              );
-              setPlayerState({
-                open: true,
-                url: nextEp.streamUrl,
-                title: vodDetail.title,
-                subtitle: `S${nextEp.season} E${nextEp.number} • ${nextEp.title}`,
-                live: false,
-                itemId: vodDetail.id,
-                episodeId: nextEp.id,
-                startPosition: 0
-              });
-              return;
-            }
+          if (settings.autoPlayNextEpisode && hasNextVod) {
+            stepVodBy(1);
+            return;
           }
           setPlayerState((p) => ({ ...p, open: false }));
         }}
@@ -2054,12 +2115,12 @@ export function App() {
 
               {settingsSection === 'about' && (
                 <div className="space-y-3 max-w-2xl">
-                  <h2 className="text-2xl font-semibold">Informationen und Updates (v1.7.0)</h2>
+                  <h2 className="text-2xl font-semibold">Informationen und Updates (v1.8.0)</h2>
                   <p className="text-sm text-white/75 leading-relaxed">
-                    TiVi läuft mit einheitlicher Ausstattung auf <strong>Android TV &amp; Fire TV</strong>, <strong>Windows</strong>, <strong>macOS</strong> und <strong>iPhone / iPad (iOS)</strong>. Neu in <strong>v1.7.0</strong>: vollständige plattformübergreifende VOD- &amp; Player-Parität (MKV/AVI/MP4/H.265, VLC-Header, ±10s-Sprung, Timeline-Scrubber, Tonspur- &amp; Untertitelwahl, Zoom/Einpassen, direkte VLC/IINA-Übergabe, Auto-Next &amp; JSON-Backup).
+                    TiVi läuft mit einheitlicher Ausstattung auf <strong>Android TV &amp; Fire TV</strong>, <strong>Windows</strong>, <strong>macOS</strong> und <strong>iPhone / iPad (iOS)</strong>. Neu in <strong>v1.8.0</strong>: vollständige Player-Steuerung in <strong>MobileVLCKit</strong> &amp; allen Plattformen (Play/Pause, Vor/Zurück ±10s &amp; ±30s, Vorherige/Nächste, Sender-/Episodenliste, Stumm/Ton, Tonspur, Untertitel, Geschwindigkeit, Bildformat-Zoom, AirPlay &amp; Touch-Sperre).
                   </p>
                   <div className="glass rounded-2xl p-4 text-xs text-white/70 space-y-1">
-                    <div>Installierte Version: <strong className="text-white">v1.7.0 (Build 170)</strong></div>
+                    <div>Installierte Version: <strong className="text-white">v1.8.0 (Build 180)</strong></div>
                     <div>Releases: <span className="underline">github.com/YakupKurmus/TiVi/releases</span></div>
                   </div>
                 </div>
