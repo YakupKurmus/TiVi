@@ -95,7 +95,7 @@ export function buildBackupPayload(): string {
   return JSON.stringify(
     {
       app: 'TiVi',
-      version: '1.8.0',
+      version: '1.8.1',
       exportedAt: new Date().toISOString(),
       data
     },

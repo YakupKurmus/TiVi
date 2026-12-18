@@ -195,9 +195,11 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
           cat > release-notes.md <<EOF
-          ## TiVi ${TAG} — Vollständige Player-Buttons in MobileVLCKit (iOS) & auf allen Plattformen
+          ## TiVi ${TAG} — AirPods-Steuerung & Hintergrundwiedergabe (iOS)
 
           ### Neu in ${TAG}
+          - **iOS: AirPods- & Sperrbildschirm-Steuerung**: Play/Pause (1× tippen), Nächste (2×), Vorherige (3×), ±Skip, Positions-Schieber und Now-Playing-Anzeige; Pause bei Herausnehmen der AirPods, automatisches Fortsetzen nach Anrufen
+          - **iOS: Wiedergabe läuft im Hintergrund weiter** (Hintergrundmodus in Info.plist war fehlerhaft und ist repariert)
           - **Komplette Player-Steuerung im nativen iOS MobileVLCKit-Player**: **Play / Pause**, **Vor / Zurück** (\`±10s\` & \`±30s\`), **Vorherige / Nächste** (\`⏮\` / \`⏭\` für Sender, Serienfolgen & Filme), **Sender-/Episodenliste** direkt im Player, **Ton / Stumm**, **Tonspur-Auswahl**, **Untertitel-Auswahl (+ Aus)**, **Wiedergabegeschwindigkeit** (\`0.5×\`–\`2.0×\`), **Bildformat / Zoom**, **AirPlay** und **Touch-Sperre**
           - **Touch-Fix für MobileVLCKit**: Dedizierte Hintergrund-Touch-Ebene & deaktivierte Video-Surface-Interaktion verhindern zuverlässig, dass die OpenGL/Metal-Oberfläche von VLCKit Buttons blockiert oder beim Tippen ausblendet
           - **Plattformübergreifende Player-Buttons (Windows, macOS, Android TV & Fire TV)**: \`⏮ Vorherige\`, \`⏪ -30s\`, \`⏪ -10s\`, \`⏯ Play/Pause\`, \`⏩ +10s\`, \`⏩ +30s\`, \`⏭ Nächste\`, \`🔊 Stumm/Ton\` und \`Geschwindigkeit\` im Desktop-Player sowie als 100 % fernbedienbare Steuerleiste (\`▲ / ▼\`) und im Schnellmenü auf Android TV & Fire TV

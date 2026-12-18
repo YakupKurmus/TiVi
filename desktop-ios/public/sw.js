@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tivi-pwa-v1.8.0';
+const CACHE_NAME = 'tivi-pwa-v1.8.1';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => {
   event.waitUntil(

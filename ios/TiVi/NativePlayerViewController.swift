@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import MediaPlayer
 import TiViVLCKit
 import UIKit
 
@@ -31,6 +32,10 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
     private var isMuted = false
     private var zoomStep = 0 // 0 = Fit, 1 = Zoom 118%, 2 = Full 135%
     private var currentRate: Float = 1.0
+    private var remoteTargets: [(MPRemoteCommand, Any)] = []
+    private var savedVideoTrackIndex: Int32 = -1
+    private var wasPlayingBeforeBackground = false
+    private var resumeAfterInterruption = false
     private var hideTimer: Timer?
     private var toastTimer: Timer?
     private var lastKnownPosition: Float = 0
@@ -141,6 +146,7 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
     deinit {
         hideTimer?.invalidate()
         toastTimer?.invalidate()
+        teardownRemoteCommands()
         teardownPlayer()
     }
 
@@ -151,6 +157,159 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
             try session.setActive(true)
         } catch {
             // Best effort
+        }
+        UIApplication.shared.beginReceivingRemoteControlEvents()
+        setupRemoteCommands()
+        registerSystemObservers()
+    }
+
+    // MARK: - AirPods / Lock Screen remote control + Now Playing
+
+    private func setupRemoteCommands() {
+        let cc = MPRemoteCommandCenter.shared()
+        func bind(_ cmd: MPRemoteCommand, _ action: @escaping () -> Void) {
+            cmd.isEnabled = true
+            let token = cmd.addTarget { _ in
+                DispatchQueue.main.async { action() }
+                return .success
+            }
+            remoteTargets.append((cmd, token))
+        }
+        bind(cc.playCommand) { [weak self] in
+            guard let p = self?.mediaPlayer else { return }
+            if !p.isPlaying { p.play() }
+            self?.refreshNowPlaying()
+        }
+        bind(cc.pauseCommand) { [weak self] in
+            guard let p = self?.mediaPlayer else { return }
+            if p.isPlaying, p.canPause { p.pause() }
+            self?.refreshNowPlaying()
+        }
+        // AirPods single press
+        bind(cc.togglePlayPauseCommand) { [weak self] in
+            guard let self = self, let p = self.mediaPlayer else { return }
+            if p.isPlaying { if p.canPause { p.pause() } } else { p.play() }
+            self.refreshNowPlaying()
+        }
+        // AirPods double / triple press
+        bind(cc.nextTrackCommand) { [weak self] in self?.nextItemTapped() }
+        bind(cc.previousTrackCommand) { [weak self] in self?.prevItemTapped() }
+
+        cc.skipForwardCommand.preferredIntervals = [30]
+        cc.skipBackwardCommand.preferredIntervals = [10]
+        bind(cc.skipForwardCommand) { [weak self] in self?.mediaPlayer?.jumpForward(30) }
+        bind(cc.skipBackwardCommand) { [weak self] in self?.mediaPlayer?.jumpBackward(10) }
+
+        cc.changePlaybackPositionCommand.isEnabled = true
+        let posToken = cc.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            DispatchQueue.main.async {
+                guard let self = self, let p = self.mediaPlayer, !self.currentItem.isLive,
+                      let total = p.media?.length.intValue, total > 0, p.isSeekable else { return }
+                p.position = Float(min(max(e.positionTime * 1000.0 / Double(total), 0), 1))
+                self.refreshNowPlaying()
+            }
+            return .success
+        }
+        remoteTargets.append((cc.changePlaybackPositionCommand, posToken))
+    }
+
+    private func teardownRemoteCommands() {
+        for (cmd, token) in remoteTargets { cmd.removeTarget(token) }
+        remoteTargets.removeAll()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        UIApplication.shared.endReceivingRemoteControlEvents()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    private func refreshNowPlaying() {
+        guard let p = mediaPlayer else { return }
+        let item = currentItem
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: item.title,
+            MPNowPlayingInfoPropertyIsLiveStream: item.isLive,
+            MPNowPlayingInfoPropertyPlaybackRate: p.isPlaying ? Double(currentRate) : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
+        ]
+        if !item.subtitle.isEmpty { info[MPMediaItemPropertyArtist] = item.subtitle }
+        if !item.isLive {
+            let elapsed = Double(max(0, p.time.intValue)) / 1000.0
+            let total = Double(max(0, p.media?.length.intValue ?? 0)) / 1000.0
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
+            if total > 0 { info[MPMediaItemPropertyPlaybackDuration] = total }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        let cc = MPRemoteCommandCenter.shared()
+        cc.nextTrackCommand.isEnabled = currentIndex + 1 < queue.count
+        cc.previousTrackCommand.isEnabled = currentIndex > 0
+        cc.skipForwardCommand.isEnabled = !item.isLive
+        cc.skipBackwardCommand.isEnabled = !item.isLive
+        cc.changePlaybackPositionCommand.isEnabled = !item.isLive
+    }
+
+    // MARK: - Background / interruption / route handling
+
+    private func registerSystemObservers() {
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(appDidEnterBackground),
+                       name: UIApplication.didEnterBackgroundNotification, object: nil)
+        nc.addObserver(self, selector: #selector(appWillEnterForeground),
+                       name: UIApplication.willEnterForegroundNotification, object: nil)
+        nc.addObserver(self, selector: #selector(audioInterrupted(_:)),
+                       name: AVAudioSession.interruptionNotification, object: nil)
+        nc.addObserver(self, selector: #selector(audioRouteChanged(_:)),
+                       name: AVAudioSession.routeChangeNotification, object: nil)
+    }
+
+    @objc private func appDidEnterBackground() {
+        guard let p = mediaPlayer else { return }
+        wasPlayingBeforeBackground = p.isPlaying
+        // Video-Dekodierung im Hintergrund abschalten, Audio läuft weiter.
+        savedVideoTrackIndex = p.currentVideoTrackIndex
+        if savedVideoTrackIndex >= 0 { p.currentVideoTrackIndex = -1 }
+        try? AVAudioSession.sharedInstance().setActive(true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self = self, let p = self.mediaPlayer else { return }
+            if self.wasPlayingBeforeBackground && !p.isPlaying { p.play() }
+            self.refreshNowPlaying()
+        }
+    }
+
+    @objc private func appWillEnterForeground() {
+        guard let p = mediaPlayer else { return }
+        if savedVideoTrackIndex >= 0 { p.currentVideoTrackIndex = savedVideoTrackIndex }
+        savedVideoTrackIndex = -1
+        refreshNowPlaying()
+    }
+
+    @objc private func audioInterrupted(_ note: Notification) {
+        guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, let p = self.mediaPlayer else { return }
+            if type == .began {
+                self.resumeAfterInterruption = p.isPlaying
+                if p.isPlaying, p.canPause { p.pause() }
+            } else {
+                let optRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                if AVAudioSession.InterruptionOptions(rawValue: optRaw).contains(.shouldResume), self.resumeAfterInterruption {
+                    try? AVAudioSession.sharedInstance().setActive(true)
+                    p.play()
+                }
+                self.resumeAfterInterruption = false
+            }
+            self.refreshNowPlaying()
+        }
+    }
+
+    @objc private func audioRouteChanged(_ note: Notification) {
+        guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
+        // AirPods herausgenommen / Bluetooth getrennt → pausieren
+        DispatchQueue.main.async { [weak self] in
+            guard let p = self?.mediaPlayer else { return }
+            if p.isPlaying, p.canPause { p.pause() }
+            self?.refreshNowPlaying()
         }
     }
 
@@ -1139,6 +1298,7 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
         reportCurrentProgressIfNeeded()
         hideTimer?.invalidate()
         toastTimer?.invalidate()
+        teardownRemoteCommands()
         teardownPlayer()
         dismiss(animated: true)
     }
@@ -1168,6 +1328,7 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
     func mediaPlayerStateChanged(_ aNotification: Notification) {
         DispatchQueue.main.async { [weak self] in
             guard let self = self, let player = self.mediaPlayer else { return }
+            defer { self.refreshNowPlaying() }
             switch player.state {
             case .opening, .buffering:
                 self.spinner.startAnimating()
@@ -1228,6 +1389,7 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
                     }
                 }
                 self.timeLabel.text = player.time.stringValue
+                if Int(player.time.intValue / 1000) % 5 == 0 { self.refreshNowPlaying() }
                 if let rem = player.remainingTime?.stringValue, !rem.isEmpty {
                     self.remainingLabel.text = rem
                 } else if let len = player.media?.length.stringValue, !len.isEmpty {
