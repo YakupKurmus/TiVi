@@ -1,7 +1,6 @@
 import AVFoundation
 import AVKit
 import MediaPlayer
-import TiViVLCKit
 import UIKit
 
 struct NativeQueueItem {
@@ -14,16 +13,16 @@ struct NativeQueueItem {
     let startPosition: Float
 }
 
-/// Native full-screen iOS video player backed by MobileVLCKit (libVLC 3.6).
+/// Native full-screen iOS video player backed by KSPlayer (FFmpeg + Metal renderer).
 /// Plays MKV, AVI, MP4, TS, HLS, H.264, H.265/HEVC, AC3, EAC3, DTS and subtitles directly inside TiVi
 /// with complete transport controls (Play/Pause, Vor/Zurück ±10s/±30s, Vorherige/Nächste, Liste, Tonspur, UT, Speed, Zoom, Mute, Lock & AirPlay).
-final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate {
+final class NativePlayerViewController: UIViewController {
     private var queue: [NativeQueueItem]
     private var currentIndex: Int
     private let autoPlayNext: Bool
     private let onProgressUpdate: ((String, String, Float) -> Void)?
 
-    private var mediaPlayer: VLCMediaPlayer?
+    private var mediaPlayer: KSEngine?
     private var videoSurfaceView: UIView?
     private var didApplyInitialSeek = false
     private var isScrubbing = false
@@ -33,7 +32,6 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
     private var zoomStep = 0 // 0 = Fit, 1 = Zoom 118%, 2 = Full 135%
     private var currentRate: Float = 1.0
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
-    private var savedVideoTrackIndex: Int32 = -1
     private var wasPlayingBeforeBackground = false
     private var resumeAfterInterruption = false
     private var hideTimer: Timer?
@@ -41,7 +39,7 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
     private var lastKnownPosition: Float = 0
     private var lastReportedPosition: Float = 0
 
-    // Root layers (strict z-order so MobileVLCKit OpenGL/Metal drawable never swallows touches)
+    // Root layers (strict z-order so KSPlayer Metal drawable never swallows touches)
     private let videoContainerView = UIView()
     private let tapBackgroundView = UIView()
     private let topGradientView = GradientPassthroughView(topToBottom: true)
@@ -182,13 +180,13 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
         }
         bind(cc.pauseCommand) { [weak self] in
             guard let p = self?.mediaPlayer else { return }
-            if p.isPlaying, p.canPause { p.pause() }
+            if p.isPlaying { p.pause() }
             self?.refreshNowPlaying()
         }
         // AirPods single press
         bind(cc.togglePlayPauseCommand) { [weak self] in
             guard let self = self, let p = self.mediaPlayer else { return }
-            if p.isPlaying { if p.canPause { p.pause() } } else { p.play() }
+            if p.isPlaying { p.pause() } else { p.play() }
             self.refreshNowPlaying()
         }
         // AirPods double / triple press
@@ -197,16 +195,16 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
 
         cc.skipForwardCommand.preferredIntervals = [30]
         cc.skipBackwardCommand.preferredIntervals = [10]
-        bind(cc.skipForwardCommand) { [weak self] in self?.mediaPlayer?.jumpForward(30) }
-        bind(cc.skipBackwardCommand) { [weak self] in self?.mediaPlayer?.jumpBackward(10) }
+        bind(cc.skipForwardCommand) { [weak self] in self?.mediaPlayer?.jump(by: 30) }
+        bind(cc.skipBackwardCommand) { [weak self] in self?.mediaPlayer?.jump(by: -10) }
 
         cc.changePlaybackPositionCommand.isEnabled = true
         let posToken = cc.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             DispatchQueue.main.async {
                 guard let self = self, let p = self.mediaPlayer, !self.currentItem.isLive,
-                      let total = p.media?.length.intValue, total > 0, p.isSeekable else { return }
-                p.position = Float(min(max(e.positionTime * 1000.0 / Double(total), 0), 1))
+                      p.lengthMs > 0, p.isSeekable else { return }
+                p.seek(toSeconds: e.positionTime)
                 self.refreshNowPlaying()
             }
             return .success
@@ -233,8 +231,8 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
         ]
         if !item.subtitle.isEmpty { info[MPMediaItemPropertyArtist] = item.subtitle }
         if !item.isLive {
-            let elapsed = Double(max(0, p.time.intValue)) / 1000.0
-            let total = Double(max(0, p.media?.length.intValue ?? 0)) / 1000.0
+            let elapsed = Double(max(0, p.timeMs)) / 1000.0
+            let total = Double(max(0, p.lengthMs)) / 1000.0
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
             if total > 0 { info[MPMediaItemPropertyPlaybackDuration] = total }
         }
@@ -264,9 +262,6 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
     @objc private func appDidEnterBackground() {
         guard let p = mediaPlayer else { return }
         wasPlayingBeforeBackground = p.isPlaying
-        // Video-Dekodierung im Hintergrund abschalten, Audio läuft weiter.
-        savedVideoTrackIndex = p.currentVideoTrackIndex
-        if savedVideoTrackIndex >= 0 { p.currentVideoTrackIndex = -1 }
         try? AVAudioSession.sharedInstance().setActive(true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             guard let self = self, let p = self.mediaPlayer else { return }
@@ -276,9 +271,6 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
     }
 
     @objc private func appWillEnterForeground() {
-        guard let p = mediaPlayer else { return }
-        if savedVideoTrackIndex >= 0 { p.currentVideoTrackIndex = savedVideoTrackIndex }
-        savedVideoTrackIndex = -1
         refreshNowPlaying()
     }
 
@@ -289,7 +281,7 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
             guard let self = self, let p = self.mediaPlayer else { return }
             if type == .began {
                 self.resumeAfterInterruption = p.isPlaying
-                if p.isPlaying, p.canPause { p.pause() }
+                if p.isPlaying { p.pause() }
             } else {
                 let optRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                 if AVAudioSession.InterruptionOptions(rawValue: optRaw).contains(.shouldResume), self.resumeAfterInterruption {
@@ -308,41 +300,31 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
         // AirPods herausgenommen / Bluetooth getrennt → pausieren
         DispatchQueue.main.async { [weak self] in
             guard let p = self?.mediaPlayer else { return }
-            if p.isPlaying, p.canPause { p.pause() }
+            if p.isPlaying { p.pause() }
             self?.refreshNowPlaying()
         }
     }
 
     private func teardownPlayer() {
-        mediaPlayer?.delegate = nil
+        mediaPlayer?.onState = nil
+        mediaPlayer?.onTick = nil
         mediaPlayer?.stop()
-        mediaPlayer?.drawable = nil
+        mediaPlayer?.view.removeFromSuperview()
         mediaPlayer = nil
-        videoSurfaceView?.removeFromSuperview()
         videoSurfaceView = nil
     }
 
     private func rebuildPlayer() {
         teardownPlayer()
 
-        let surface = UIView(frame: videoContainerView.bounds)
-        surface.backgroundColor = .black
-        surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        surface.isUserInteractionEnabled = false
-        videoContainerView.addSubview(surface)
-        videoSurfaceView = surface
-
-        let options: [String] = [
-            "--network-caching=2000",
-            "--live-caching=1500",
-            "--http-reconnect",
-            "--http-user-agent=VLC/3.0.20 LibVLC/3.0.20",
-            "--avcodec-hw=any"
-        ]
-        let player = VLCMediaPlayer(options: options)
-        player.delegate = self
-        player.drawable = surface
-        mediaPlayer = player
+        let engine = KSEngine()
+        engine.view.frame = videoContainerView.bounds
+        engine.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        videoContainerView.addSubview(engine.view)
+        videoSurfaceView = engine.view
+        engine.onState = { [weak self] st in self?.handleEngineState(st) }
+        engine.onTick = { [weak self] in self?.handleEngineTick() }
+        mediaPlayer = engine
     }
 
     private func loadCurrentItem(useSavedStartPosition: Bool) {
@@ -359,19 +341,12 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
         updateHeaderAndModeUI()
         rebuildPlayer()
 
-        let media = VLCMedia(url: item.url)
-        media.addOptions([
-            "network-caching": item.isLive ? 1500 : 2500,
-            "http-reconnect": true,
-            "http-user-agent": "VLC/3.0.20 LibVLC/3.0.20"
-        ])
-        mediaPlayer?.media = media
-        mediaPlayer?.play()
         if currentRate != 1.0 && !item.isLive {
             mediaPlayer?.rate = currentRate
         }
         applyZoomScale()
         applyMuteState()
+        mediaPlayer?.open(url: item.url, isLive: item.isLive)
         updatePlayPauseIcons(isPlaying: true)
         showControls(autoHide: true)
     }
@@ -432,7 +407,7 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
     // MARK: - View Hierarchy Setup
 
     private func setupViews() {
-        // 1. Video container (user interaction DISABLED so VLC OpenGL view never blocks touches)
+        // 1. Video container (user interaction DISABLED so the Metal video view never blocks touches)
         videoContainerView.backgroundColor = .black
         videoContainerView.isUserInteractionEnabled = false
         videoContainerView.translatesAutoresizingMaskIntoConstraints = false
@@ -1008,28 +983,28 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
 
     @objc private func rewind10Tapped() {
         guard !currentItem.isLive else { return }
-        mediaPlayer?.jumpBackward(10)
+        mediaPlayer?.jump(by: -10)
         showToast("⏪ -10 Sek.")
         showControls(autoHide: true)
     }
 
     @objc private func forward10Tapped() {
         guard !currentItem.isLive else { return }
-        mediaPlayer?.jumpForward(10)
+        mediaPlayer?.jump(by: 10)
         showToast("+10 Sek. ⏩")
         showControls(autoHide: true)
     }
 
     @objc private func rewind30Tapped() {
         guard !currentItem.isLive else { return }
-        mediaPlayer?.jumpBackward(30)
+        mediaPlayer?.jump(by: -30)
         showToast("⏪ -30 Sek.")
         showControls(autoHide: true)
     }
 
     @objc private func forward30Tapped() {
         guard !currentItem.isLive else { return }
-        mediaPlayer?.jumpForward(30)
+        mediaPlayer?.jump(by: 30)
         showToast("+30 Sek. ⏩")
         showControls(autoHide: true)
     }
@@ -1098,7 +1073,7 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
     }
 
     @objc private func sliderValueChanged() {
-        guard !currentItem.isLive, let totalMs = mediaPlayer?.media?.length.intValue, totalMs > 0 else { return }
+        guard !currentItem.isLive, let totalMs = mediaPlayer?.lengthMs, totalMs > 0 else { return }
         let targetSec = Int(Double(totalMs) / 1000.0 * Double(slider.value))
         timeLabel.text = Self.formatSeconds(targetSec)
     }
@@ -1120,8 +1095,7 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
     }
 
     private func applyMuteState() {
-        mediaPlayer?.audio?.isMuted = isMuted
-        mediaPlayer?.audio?.volume = isMuted ? 0 : 100
+        mediaPlayer?.isMuted = isMuted
         let iconName = isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill"
         let cfg = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
         muteButton.setImage(UIImage(systemName: iconName, withConfiguration: cfg), for: .normal)
@@ -1161,8 +1135,8 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
         applyZoomScale()
         let label: String
         switch zoomStep {
-        case 1: label = "Zoom (118 %)"
-        case 2: label = "Vollbild (135 %)"
+        case 1: label = "Zoom (Füllen)"
+        case 2: label = "Vollbild (Füllen)"
         default: label = "Einpassen (Original)"
         }
         showToast("Bildformat: \(label)")
@@ -1170,20 +1144,20 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
     }
 
     private func applyZoomScale() {
-        let scale: Float
+        let fill: Bool
         let shortTitle: String
         switch zoomStep {
         case 1:
-            scale = 1.18
+            fill = true
             shortTitle = "Zoom"
         case 2:
-            scale = 1.35
+            fill = true
             shortTitle = "Voll"
         default:
-            scale = 0.0
+            fill = false
             shortTitle = "Format"
         }
-        mediaPlayer?.scaleFactor = scale
+        mediaPlayer?.setFill(fill)
         zoomButton.setTitle(" \(shortTitle)", for: .normal)
     }
 
@@ -1206,21 +1180,17 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
     @objc private func audioTracksTapped() {
         guard let player = mediaPlayer else { return }
         hideTimer?.invalidate()
-        let names = player.audioTrackNames
-        let indexes = player.audioTrackIndexes
-        let current = player.currentAudioTrackIndex
+        let tracks = player.audioTracks()
 
         let sheet = UIAlertController(title: "Tonspur wählen", message: nil, preferredStyle: .actionSheet)
-        if names.isEmpty {
+        if tracks.isEmpty {
             sheet.message = "Keine alternativen Tonspuren im Stream gemeldet."
         }
-        for i in 0..<min(names.count, indexes.count) {
-            let name = String(describing: names[i])
-            let idx = (indexes[i] as? NSNumber)?.int32Value ?? Int32(i)
-            let prefix = idx == current ? "✓ " : ""
-            sheet.addAction(UIAlertAction(title: "\(prefix)\(name)", style: .default) { [weak self] _ in
-                self?.mediaPlayer?.currentAudioTrackIndex = idx
-                self?.showToast("Tonspur: \(name)")
+        for t in tracks {
+            let prefix = t.selected ? "✓ " : ""
+            sheet.addAction(UIAlertAction(title: "\(prefix)\(t.name)", style: .default) { [weak self] _ in
+                self?.mediaPlayer?.selectAudio(t.id)
+                self?.showToast("Tonspur: \(t.name)")
                 self?.scheduleHideControls()
             })
         }
@@ -1237,25 +1207,21 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
     @objc private func subtitleTracksTapped() {
         guard let player = mediaPlayer else { return }
         hideTimer?.invalidate()
-        let names = player.videoSubTitlesNames
-        let indexes = player.videoSubTitlesIndexes
-        let current = player.currentVideoSubTitleIndex
+        let tracks = player.subtitleTracks()
+        let anySelected = tracks.contains { $0.selected }
 
         let sheet = UIAlertController(title: "Untertitel wählen", message: nil, preferredStyle: .actionSheet)
-        let offPrefix = current == -1 ? "✓ " : ""
+        let offPrefix = anySelected ? "" : "✓ "
         sheet.addAction(UIAlertAction(title: "\(offPrefix)Aus", style: .default) { [weak self] _ in
-            self?.mediaPlayer?.currentVideoSubTitleIndex = -1
+            self?.mediaPlayer?.disableSubtitles()
             self?.showToast("Untertitel: Aus")
             self?.scheduleHideControls()
         })
-        for i in 0..<min(names.count, indexes.count) {
-            let name = String(describing: names[i])
-            let idx = (indexes[i] as? NSNumber)?.int32Value ?? Int32(i)
-            if idx == -1 { continue }
-            let prefix = idx == current ? "✓ " : ""
-            sheet.addAction(UIAlertAction(title: "\(prefix)\(name)", style: .default) { [weak self] _ in
-                self?.mediaPlayer?.currentVideoSubTitleIndex = idx
-                self?.showToast("Untertitel: \(name)")
+        for t in tracks {
+            let prefix = t.selected ? "✓ " : ""
+            sheet.addAction(UIAlertAction(title: "\(prefix)\(t.name)", style: .default) { [weak self] _ in
+                self?.mediaPlayer?.selectSubtitle(t.id)
+                self?.showToast("Untertitel: \(t.name)")
                 self?.scheduleHideControls()
             })
         }
@@ -1323,79 +1289,69 @@ final class NativePlayerViewController: UIViewController, VLCMediaPlayerDelegate
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%02d:%02d", m, sec)
     }
 
-    // MARK: - VLCMediaPlayerDelegate
+    // MARK: - KSPlayer engine callbacks
 
-    func mediaPlayerStateChanged(_ aNotification: Notification) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self, let player = self.mediaPlayer else { return }
-            defer { self.refreshNowPlaying() }
-            switch player.state {
-            case .opening, .buffering:
-                self.spinner.startAnimating()
-            case .playing:
-                self.spinner.stopAnimating()
-                self.errorCard.isHidden = true
-                self.updatePlayPauseIcons(isPlaying: true)
-                let item = self.currentItem
-                if !self.didApplyInitialSeek && !item.isLive && item.startPosition > 0.02 && item.startPosition < 0.94 && player.isSeekable {
-                    self.didApplyInitialSeek = true
-                    player.position = item.startPosition
-                }
-                self.scheduleHideControls()
-            case .paused:
-                self.spinner.stopAnimating()
-                self.updatePlayPauseIcons(isPlaying: false)
-                self.hideTimer?.invalidate()
-            case .ended:
-                self.spinner.stopAnimating()
-                if !self.currentItem.isLive {
-                    self.lastKnownPosition = 1.0
-                    self.reportCurrentProgressIfNeeded(overrideProgress: 1.0)
-                    if self.autoPlayNext && self.currentIndex + 1 < self.queue.count {
-                        self.currentIndex += 1
-                        self.loadCurrentItem(useSavedStartPosition: false)
-                        self.showToast("⏭ Nächste: \(self.currentItem.title)")
-                    } else {
-                        self.closeTapped()
-                    }
-                }
-            case .error:
-                self.spinner.stopAnimating()
-                self.errorMessageLabel.text = "Stream konnte von VLCKit nicht geöffnet werden. Server oder Verbindung prüfen."
-                self.errorCard.isHidden = false
-                self.isLocked = false
-                self.unlockFloatingButton.isHidden = true
-                self.showControls(autoHide: false)
-            case .stopped, .esAdded:
-                break
-            @unknown default:
-                break
+    private func handleEngineState(_ state: EngineState) {
+        guard let player = mediaPlayer else { return }
+        switch state {
+        case .opening:
+            spinner.startAnimating()
+        case .playing:
+            spinner.stopAnimating()
+            errorCard.isHidden = true
+            updatePlayPauseIcons(isPlaying: true)
+            let item = currentItem
+            if !didApplyInitialSeek && !item.isLive && item.startPosition > 0.02 && item.startPosition < 0.94 && player.isSeekable && player.lengthMs > 0 {
+                didApplyInitialSeek = true
+                player.position = item.startPosition
             }
+            scheduleHideControls()
+        case .paused:
+            spinner.stopAnimating()
+            updatePlayPauseIcons(isPlaying: false)
+            hideTimer?.invalidate()
+        case .ended:
+            spinner.stopAnimating()
+            if !currentItem.isLive {
+                lastKnownPosition = 1.0
+                reportCurrentProgressIfNeeded(overrideProgress: 1.0)
+                if autoPlayNext && currentIndex + 1 < queue.count {
+                    currentIndex += 1
+                    loadCurrentItem(useSavedStartPosition: false)
+                    showToast("⏭ Nächste: \(currentItem.title)")
+                } else {
+                    closeTapped()
+                }
+            }
+        case .error:
+            spinner.stopAnimating()
+            errorMessageLabel.text = "Stream konnte von KSPlayer nicht geöffnet werden. Server oder Verbindung prüfen."
+            errorCard.isHidden = false
+            isLocked = false
+            unlockFloatingButton.isHidden = true
+            showControls(autoHide: false)
         }
+        refreshNowPlaying()
     }
 
-    func mediaPlayerTimeChanged(_ aNotification: Notification) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self, let player = self.mediaPlayer else { return }
-            self.spinner.stopAnimating()
-            if !self.currentItem.isLive && !self.isScrubbing {
-                let pos = player.position
-                if pos.isFinite && pos >= 0 && pos <= 1 {
-                    self.slider.value = pos
-                    self.lastKnownPosition = pos
-                    if abs(pos - self.lastReportedPosition) >= 0.03 {
-                        self.lastReportedPosition = pos
-                        self.reportCurrentProgressIfNeeded(overrideProgress: pos)
-                    }
-                }
-                self.timeLabel.text = player.time.stringValue
-                if Int(player.time.intValue / 1000) % 5 == 0 { self.refreshNowPlaying() }
-                if let rem = player.remainingTime?.stringValue, !rem.isEmpty {
-                    self.remainingLabel.text = rem
-                } else if let len = player.media?.length.stringValue, !len.isEmpty {
-                    self.remainingLabel.text = len
+    private func handleEngineTick() {
+        guard let player = mediaPlayer else { return }
+        spinner.stopAnimating()
+        if !currentItem.isLive && !isScrubbing {
+            let pos = player.position
+            if pos.isFinite && pos >= 0 && pos <= 1 && player.lengthMs > 0 {
+                slider.value = pos
+                lastKnownPosition = pos
+                if abs(pos - lastReportedPosition) >= 0.03 {
+                    lastReportedPosition = pos
+                    reportCurrentProgressIfNeeded(overrideProgress: pos)
                 }
             }
+            timeLabel.text = Self.formatSeconds(Int(player.currentTime))
+            if player.duration > 0 {
+                remainingLabel.text = "-" + Self.formatSeconds(Int(max(0, player.duration - player.currentTime)))
+            }
+            if Int(player.currentTime) % 5 == 0 { refreshNowPlaying() }
         }
     }
 }

@@ -13,7 +13,8 @@
 		B10000050000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A10000050000000000000001 /* Assets.xcassets */; };
 		B10000070000000000000001 /* web in Resources */ = {isa = PBXBuildFile; fileRef = A10000070000000000000001 /* web */; };
 		B10000080000000000000001 /* NativePlayerViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000080000000000000001 /* NativePlayerViewController.swift */; };
-		B10000090000000000000001 /* TiViVLCKit in Frameworks */ = {isa = PBXBuildFile; productRef = F30000010000000000000001 /* TiViVLCKit */; };
+		B10000090000000000000001 /* KSPlayer in Frameworks */ = {isa = PBXBuildFile; productRef = F30000010000000000000001 /* KSPlayer */; };
+		B100000A0000000000000001 /* KSEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000A0000000000000001 /* KSEngine.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -25,6 +26,7 @@
 		A10000060000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A10000070000000000000001 /* web */ = {isa = PBXFileReference; lastKnownFileType = folder; path = web; sourceTree = "<group>"; };
 		A10000080000000000000001 /* NativePlayerViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePlayerViewController.swift; sourceTree = "<group>"; };
+		A100000A0000000000000001 /* KSEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KSEngine.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -32,7 +34,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				B10000090000000000000001 /* TiViVLCKit in Frameworks */,
+				B10000090000000000000001 /* KSPlayer in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -54,6 +56,7 @@
 				A10000020000000000000001 /* AppDelegate.swift */,
 				A10000030000000000000001 /* ViewController.swift */,
 				A10000080000000000000001 /* NativePlayerViewController.swift */,
+				A100000A0000000000000001 /* KSEngine.swift */,
 				A10000040000000000000001 /* LaunchScreen.storyboard */,
 				A10000050000000000000001 /* Assets.xcassets */,
 				A10000060000000000000001 /* Info.plist */,
@@ -86,7 +89,7 @@
 			);
 			name = TiVi;
 			packageProductDependencies = (
-				F30000010000000000000001 /* TiViVLCKit */,
+				F30000010000000000000001 /* KSPlayer */,
 			);
 			productName = TiVi;
 			productReference = A10000010000000000000001 /* TiVi.app */;
@@ -118,7 +121,7 @@
 			);
 			mainGroup = C10000010000000000000001;
 			packageReferences = (
-				F20000010000000000000001 /* XCLocalSwiftPackageReference "VLCKitLocal" */,
+				F20000010000000000000001 /* XCRemoteSwiftPackageReference "KSPlayer" */,
 			);
 			productRefGroup = C10000030000000000000001 /* Products */;
 			projectDirPath = "";
@@ -150,6 +153,7 @@
 				B10000020000000000000001 /* AppDelegate.swift in Sources */,
 				B10000030000000000000001 /* ViewController.swift in Sources */,
 				B10000080000000000000001 /* NativePlayerViewController.swift in Sources */,
+				B100000A0000000000000001 /* KSEngine.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -265,18 +269,22 @@
 		};
 /* End XCConfigurationList section */
 
-/* Begin XCLocalSwiftPackageReference section */
-		F20000010000000000000001 /* XCLocalSwiftPackageReference "VLCKitLocal" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = VLCKitLocal;
+/* Begin XCRemoteSwiftPackageReference section */
+		F20000010000000000000001 /* XCRemoteSwiftPackageReference "KSPlayer" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/kingslay/KSPlayer.git";
+			requirement = {
+				kind = exactVersion;
+				version = 2.3.4;
+			};
 		};
-/* End XCLocalSwiftPackageReference section */
+/* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		F30000010000000000000001 /* TiViVLCKit */ = {
+		F30000010000000000000001 /* KSPlayer */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = F20000010000000000000001 /* XCLocalSwiftPackageReference "VLCKitLocal" */;
-			productName = TiViVLCKit;
+			package = F20000010000000000000001 /* XCRemoteSwiftPackageReference "KSPlayer" */;
+			productName = KSPlayer;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

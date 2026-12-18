@@ -5,8 +5,9 @@ options:
     iOS: "15.0"
   xcodeVersion: "15.4"
 packages:
-  TiViVLCKit:
-    path: VLCKitLocal
+  KSPlayer:
+    url: https://github.com/kingslay/KSPlayer.git
+    exactVersion: 2.3.4
 targets:
   TiVi:
     type: application
@@ -20,7 +21,7 @@ targets:
       - path: web
         type: folder
     dependencies:
-      - package: TiViVLCKit
+      - package: KSPlayer
     settings:
       base:
         PRODUCT_NAME: TiVi
