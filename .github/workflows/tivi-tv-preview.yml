@@ -1,5 +1,8 @@
 name: TiVi Android TV Preview
 on:
+  push:
+    branches: [tv-preview-v1.8.0]
+    paths: ['.github/workflows/tivi-tv-preview.yml', 'tv-preview/**']
   workflow_dispatch:
     inputs:
       tag:
@@ -34,7 +37,8 @@ jobs:
       - name: APK als Preview-Release veröffentlichen
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ inputs.tag || 'v1.8.0-tv-preview' }}
         run: |
           gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --prerelease --title "TiVi Android TV Preview" --notes-file android-tv/README.md
           gh release upload "$RELEASE_TAG" /tmp/android-tv/TiVi-1.8.0-AndroidTV-preview.apk /tmp/android-tv/SHA256SUMS.txt
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease
