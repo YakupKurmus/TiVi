@@ -1,19 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import Root from './Root';
+import MobileApp from './MobileApp';
 import './index.css';
-
-// Mark macOS Electron windows so traffic-light inset & drag strip apply only there
-if (/Electron/i.test(navigator.userAgent) && (/Mac/i.test(navigator.platform) || /Mac/i.test(navigator.userAgent))) {
-  document.documentElement.classList.add('is-mac-electron');
-}
-
-// Register Service Worker only on HTTP(S) origins (skip file:// in Electron & tivi:// on iOS)
-if ('serviceWorker' in navigator && /^https?:$/i.test(window.location.protocol)) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
-  });
-}
 
 class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -29,7 +17,7 @@ class ErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error) {
-    console.error('[TiVi ErrorBoundary]', error);
+    console.error('[TiVi iOS ErrorBoundary]', error);
   }
 
   render() {
@@ -73,8 +61,7 @@ class ErrorBoundary extends React.Component<
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary>
-      <Root />
+      <MobileApp />
     </ErrorBoundary>
   </React.StrictMode>
 );
-

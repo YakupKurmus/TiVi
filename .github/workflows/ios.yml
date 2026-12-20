@@ -1,0 +1,85 @@
+name: iOS App (.ipa)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios.yml'
+    tags:
+      - 'ios-v*'
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build unsigned iOS .ipa
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build iOS Web-UI bundle
+        working-directory: ios/web-src
+        run: |
+          set -euo pipefail
+          npm install
+          npm run build
+          mkdir -p ../web
+          find ../web -mindepth 1 ! -name '.gitkeep' -delete
+          cp -R dist/. ../web/
+      - name: Build unsigned iOS .ipa
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          rm -f web/.gitkeep
+          xcodebuild \
+            -project TiVi.xcodeproj \
+            -scheme TiVi \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+
+          APP_PATH="build/Build/Products/Release-iphoneos/TiVi.app"
+          test -d "$APP_PATH"
+          test -f "$APP_PATH/TiVi"
+          test -f "$APP_PATH/web/index.html"
+
+          mkdir -p out/Payload
+          cp -R "$APP_PATH" out/Payload/
+          (cd out && zip -qr TiVi-iOS-unsigned.ipa Payload)
+          ls -lh out/TiVi-iOS-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TiVi-iOS-IPA
+          path: ios/out/TiVi-iOS-unsigned.ipa
+
+  release:
+    name: Publish iOS Release
+    if: startsWith(github.ref, 'refs/tags/ios-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TiVi-iOS-IPA
+          path: release-artifacts
+      - name: Prepare & publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          cp release-artifacts/TiVi-iOS-unsigned.ipa "TiVi-${TAG}-iOS-unsigned.ipa"
+          gh release create "${TAG}" "TiVi-${TAG}-iOS-unsigned.ipa" \
+            --title "TiVi iOS ${TAG}" \
+            --notes "iOS Native App (KSPlayer Metal) Release (${TAG})"

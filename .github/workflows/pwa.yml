@@ -1,0 +1,80 @@
+name: Web-App & iOS PWA
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'pwa/**'
+      - '.github/workflows/pwa.yml'
+    tags:
+      - 'pwa-v*'
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build PWA Bundle
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pwa
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TiVi-PWA-Bundle
+          path: pwa/dist
+
+  deploy-pages:
+    name: Deploy PWA to GitHub Pages
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TiVi-PWA-Bundle
+          path: pages-dist
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages-dist
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  release:
+    name: Publish PWA Release
+    if: startsWith(github.ref, 'refs/tags/pwa-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TiVi-PWA-Bundle
+          path: release-artifacts/pwa
+      - name: Prepare & publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          (cd release-artifacts/pwa && zip -qr "../../TiVi-${TAG}-PWA.zip" .)
+          gh release create "${TAG}" "TiVi-${TAG}-PWA.zip" \
+            --title "TiVi PWA ${TAG}" \
+            --notes "Web-App & iOS PWA Release (${TAG})"
