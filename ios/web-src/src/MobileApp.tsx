@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, CheckCircle2, ChevronLeft, Clapperboard, Download, Film, Home, Play, Plus, Radio, RefreshCw, Search, Settings, SkipForward, Star, Tv, Upload } from 'lucide-react';
+import { Calendar, Check, CheckCircle2, ChevronLeft, ChevronRight, Clapperboard, Download, Film, Heart, LayoutGrid, List, MoreHorizontal, Play, Plus, Radio, RefreshCw, Search, Settings, SkipForward, Star, Tv, Upload } from 'lucide-react';
 import { MobilePlayer } from './components/MobilePlayer';
-import { HomeDashboard } from './components/HomeDashboard';
 import {
   attachEpgToChannels,
   fetchTextMaybeGzip,
@@ -28,7 +27,6 @@ import {
 const CHANNEL_BATCH = 200;
 
 const TABS: { id: AppTab; label: string; icon: React.ReactNode }[] = [
-  { id: 'home', label: 'Start', icon: <Home size={22} /> },
   { id: 'live', label: 'Live TV', icon: <Radio size={22} /> },
   { id: 'movies', label: 'Filme', icon: <Film size={22} /> },
   { id: 'series', label: 'Serien', icon: <Clapperboard size={22} /> },
@@ -298,11 +296,15 @@ const MobileVodTab: React.FC<{
 
 export default function MobileApp() {
   const clock = useClock();
-  const [tab, setTab] = useState<AppTab>('home');
+  const [tab, setTab] = useState<AppTab>('live');
   const [channels, setChannels] = useState<Channel[]>(DEMO_CHANNELS);
   const [vod, setVod] = useState<VodItem[]>(DEMO_VOD);
   const [watchHistory, setWatchHistory] = useState<WatchHistoryState>(() => loadWatchHistory());
   const [group, setGroup] = useState('Alle');
+  const [liveSelectedGroup, setLiveSelectedGroup] = useState<string | null>(null);
+  const [liveViewMode, setLiveViewMode] = useState<'grid' | 'list' | 'guide'>('list');
+  const [liveSort, setLiveSort] = useState<'default' | 'recent' | 'asc' | 'desc'>('default');
+  const [liveMenuOpen, setLiveMenuOpen] = useState(false);
   const [genre, setGenre] = useState('Alle');
   const [query, setQuery] = useState('');
   const [visibleCount, setVisibleCount] = useState(CHANNEL_BATCH);
@@ -441,18 +443,34 @@ export default function MobileApp() {
   }, []);
 
   const groups = useMemo(() => ['Alle', 'Favoriten', ...Array.from(new Set(channels.map((c) => c.group)))], [channels]);
-  const list = useMemo(
-    () =>
-      channels.filter((c) =>
-        group === 'Alle' ? true : group === 'Favoriten' ? favs.has(c.id) : c.group === group
-      ),
-    [channels, group, favs]
-  );
+  const groupCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    const favCounts = new Map<string, number>();
+    for (const ch of channels) {
+      const g = ch.group || 'Allgemein';
+      counts.set(g, (counts.get(g) || 0) + 1);
+      if (favs.has(ch.id)) favCounts.set(g, (favCounts.get(g) || 0) + 1);
+    }
+    return {
+      categories: Array.from(counts.entries()).map(([name, count]) => ({ name, count })),
+      favCategories: Array.from(favCounts.entries()).map(([name, count]) => ({ name, count }))
+    };
+  }, [channels, favs]);
+  const list = useMemo(() => {
+    const base = channels.filter((c) =>
+      group === 'Alle' ? true : group === 'Favoriten' ? favs.has(c.id) : c.group === group
+    );
+    if (liveSort === 'default') return base;
+    const copy = [...base];
+    if (liveSort === 'asc') return copy.sort((a, b) => a.name.localeCompare(b.name, 'de'));
+    if (liveSort === 'desc') return copy.sort((a, b) => b.name.localeCompare(a.name, 'de'));
+    return copy.reverse();
+  }, [channels, group, favs, liveSort]);
   const visibleList = useMemo(() => list.slice(0, visibleCount), [list, visibleCount]);
 
   useEffect(() => {
     setVisibleCount(CHANNEL_BATCH);
-  }, [group, channels]);
+  }, [group, channels, liveSort]);
 
   const toggleFav = (id: string) => {
     setFavs((prev) => {
@@ -803,112 +821,293 @@ export default function MobileApp() {
 
   return (
     <div className="h-[100dvh] flex flex-col overflow-hidden">
-      <header className="shrink-0 px-5 pb-2 flex items-end justify-between gap-3" style={{ paddingTop: 'max(14px, env(safe-area-inset-top))' }}>
-        <h1 className="text-[34px] font-bold tracking-tight leading-none">{titles[tab]}</h1>
-        <div className="flex items-center gap-2.5 pb-0.5">
-          <button
-            onClick={() => setTab('search')}
-            aria-label="Suche"
-            className={`btn-round !w-9 !h-9 ${tab === 'search' ? 'pill-active' : ''}`}
-          >
-            <Search size={18} />
-          </button>
-          <span className="text-white/60 text-sm tabular-nums">{clock}</span>
-        </div>
-      </header>
+      {!(tab === 'live' && liveSelectedGroup !== null) && (
+        <header className="shrink-0 px-5 pb-2 flex items-end justify-between gap-3" style={{ paddingTop: 'max(14px, env(safe-area-inset-top))' }}>
+          <h1 className="text-[34px] font-bold tracking-tight leading-none">{titles[tab]}</h1>
+          <div className="flex items-center gap-2.5 pb-0.5">
+            <button
+              onClick={() => setTab('search')}
+              aria-label="Suche"
+              className={`btn-round !w-9 !h-9 ${tab === 'search' ? 'pill-active' : ''}`}
+            >
+              <Search size={18} />
+            </button>
+            <span className="text-white/60 text-sm tabular-nums">{clock}</span>
+          </div>
+        </header>
+      )}
 
       <main
         className="flex-1 overflow-y-auto overscroll-contain pt-2"
-        style={{ paddingBottom: 'calc(84px + env(safe-area-inset-bottom))' }}
+        style={{ paddingBottom: 'calc(96px + env(safe-area-inset-bottom))' }}
         onScroll={handleMainScroll}
       >
-        {tab === 'home' && (
-          <HomeDashboard
-            channels={channels}
-            vodItems={vod}
-            favorites={favs}
-            watchlist={watchlist}
-            history={watchHistory}
-            mobile
-            onPlayChannel={playChannel}
-            onOpenVod={openDetail}
-            onToggleWatchlist={toggleWatchlist}
-            onToggleFavorite={toggleFav}
-            onGoToTab={(t) => {
-              setTab(t);
-              setGenre('Alle');
-            }}
-          />
-        )}
-        {tab === 'live' && (
-          <>
-            <div
-              className="sticky top-0 z-10 flex gap-2 overflow-x-auto no-scrollbar px-4 py-2 backdrop-blur-xl"
-              style={{ background: 'color-mix(in srgb, var(--tivi-bg) 84%, transparent)' }}
-            >
-              {groups.map((g) => (
-                <button key={g} onClick={() => setGroup(g)} className={`chip ${group === g ? 'pill-active' : ''}`}>
-                  {g}
+        {tab === 'live' && liveSelectedGroup === null && (
+          <div className="px-4 space-y-5 pb-4">
+            {/* Favoriten Sektion (IMG_5151) */}
+            <section className="space-y-2">
+              <h2 className="text-sm font-medium text-white/55 px-1">Favoriten</h2>
+              <div className="rounded-2xl bg-[#161618] border border-white/10 divide-y divide-white/8 overflow-hidden">
+                <button
+                  onClick={() => {
+                    setGroup('Favoriten');
+                    setLiveSelectedGroup('Favoriten');
+                    setLiveMenuOpen(false);
+                  }}
+                  className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/5 transition-colors"
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Star size={18} className="text-amber-400 fill-amber-400 shrink-0" />
+                    <span className="text-[16px] font-semibold text-white truncate">Favoriten</span>
+                  </span>
+                  <span className="flex items-center gap-2 text-sm text-white/50 shrink-0">
+                    <span className="tabular-nums">{favs.size}</span>
+                    <ChevronRight size={16} />
+                  </span>
                 </button>
-              ))}
-            </div>
-            {hero && (
+                {groupCounts.favCategories.map((fg) => (
+                  <button
+                    key={`favcat_${fg.name}`}
+                    onClick={() => {
+                      setGroup(fg.name);
+                      setLiveSelectedGroup(fg.name);
+                      setLiveMenuOpen(false);
+                    }}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/5 transition-colors"
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <Radio size={17} className="text-white/70 shrink-0" />
+                      <span className="text-[16px] font-semibold text-white truncate">{fg.name}</span>
+                    </span>
+                    <span className="flex items-center gap-2 text-sm text-white/50 shrink-0">
+                      <span className="tabular-nums">{fg.count}</span>
+                      <ChevronRight size={16} />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            {/* Kategorien Sektion (IMG_5151) */}
+            <section className="space-y-2">
+              <h2 className="text-sm font-medium text-white/55 px-1">Kategorien</h2>
+              <div className="rounded-2xl bg-[#161618] border border-white/10 divide-y divide-white/8 overflow-hidden">
+                <button
+                  onClick={() => {
+                    setGroup('Alle');
+                    setLiveSelectedGroup('Alle Sender');
+                    setLiveMenuOpen(false);
+                  }}
+                  className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/5 transition-colors"
+                >
+                  <span className="text-[16px] font-semibold text-white truncate">Alle Sender</span>
+                  <span className="flex items-center gap-2 text-sm text-white/50 shrink-0">
+                    <span className="tabular-nums">{channels.length}</span>
+                    <ChevronRight size={16} />
+                  </span>
+                </button>
+                {groupCounts.categories.map((cat) => (
+                  <button
+                    key={`cat_${cat.name}`}
+                    onClick={() => {
+                      setGroup(cat.name);
+                      setLiveSelectedGroup(cat.name);
+                      setLiveMenuOpen(false);
+                    }}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/5 transition-colors"
+                  >
+                    <span className="text-[16px] font-semibold text-white truncate">{cat.name}</span>
+                    <span className="flex items-center gap-2 text-sm text-white/50 shrink-0">
+                      <span className="tabular-nums">{cat.count}</span>
+                      <ChevronRight size={16} />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {tab === 'live' && liveSelectedGroup !== null && (
+          <div className="relative pb-4">
+            {/* Group Header (< Back | Group Title | ••• Menu) */}
+            <div
+              className="sticky top-0 z-20 px-4 pb-3 flex items-center justify-between gap-3 backdrop-blur-xl"
+              style={{
+                paddingTop: 'max(10px, env(safe-area-inset-top))',
+                background: 'color-mix(in srgb, var(--tivi-bg) 88%, transparent)'
+              }}
+            >
               <button
-                onClick={() => playChannel(hero)}
-                className="glass mx-4 mt-2 mb-3 rounded-3xl p-5 w-[calc(100%-2rem)] text-left active:scale-[0.98] transition-transform"
+                onClick={() => {
+                  setLiveSelectedGroup(null);
+                  setLiveMenuOpen(false);
+                }}
+                aria-label="Zurück"
+                className="w-10 h-10 rounded-full bg-white/10 border border-white/15 flex items-center justify-center shrink-0 active:scale-95 transition-transform"
               >
-                <div className="text-[11px] uppercase tracking-widest text-white/60 mb-1">Jetzt live · {hero.name}</div>
-                <div className="text-2xl font-bold leading-tight">{hero.show || hero.name}</div>
-                <div className="text-sm text-white/60 mt-1">{hero.timeRange || hero.group}</div>
-                <div className="btn-pill pill-active mt-4 w-full font-semibold">
-                  <Play size={18} fill="currentColor" /> Ansehen
-                </div>
+                <ChevronLeft size={22} />
               </button>
+              <h2 className="text-[17px] font-bold tracking-tight truncate text-center flex-1">
+                {liveSelectedGroup}
+              </h2>
+              <button
+                onClick={() => setLiveMenuOpen((v) => !v)}
+                aria-label="Ansicht und Sortierung"
+                className="w-10 h-10 rounded-full bg-white/10 border border-white/15 flex items-center justify-center shrink-0 active:scale-95 transition-transform"
+              >
+                <MoreHorizontal size={20} />
+              </button>
+            </div>
+
+            {/* ••• View & Sorting Menu (IMG_5153) */}
+            {liveMenuOpen && (
+              <>
+                <div className="fixed inset-0 z-20" onClick={() => setLiveMenuOpen(false)} />
+                <div
+                  className="fixed right-4 z-30 w-64 rounded-2xl bg-[#1c1c1e]/95 backdrop-blur-2xl border border-white/15 shadow-2xl overflow-hidden text-sm"
+                  style={{ top: 'calc(max(10px, env(safe-area-inset-top)) + 48px)' }}
+                >
+                  <div className="px-4 pt-3 pb-1.5 text-xs font-medium text-white/45">Ansicht</div>
+                  {(
+                    [
+                      { id: 'grid', label: 'Raster', icon: <LayoutGrid size={16} /> },
+                      { id: 'list', label: 'Liste', icon: <List size={16} /> },
+                      { id: 'guide', label: 'TV-Guide', icon: <Calendar size={16} /> },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      onClick={() => {
+                        setLiveViewMode(opt.id);
+                        setLiveMenuOpen(false);
+                      }}
+                      className="w-full px-4 py-2.5 flex items-center gap-3 text-left hover:bg-white/10 active:bg-white/15"
+                    >
+                      <span className="w-4 flex items-center justify-center text-white">
+                        {liveViewMode === opt.id ? <Check size={15} /> : null}
+                      </span>
+                      <span className="text-white/80">{opt.icon}</span>
+                      <span className="flex-1 text-white">{opt.label}</span>
+                    </button>
+                  ))}
+
+                  <div className="h-px bg-white/10 my-1" />
+                  <div className="px-4 pt-2 pb-1.5 text-xs font-medium text-white/45">Sortierung</div>
+                  {(
+                    [
+                      { id: 'default', label: 'Standard' },
+                      { id: 'recent', label: 'Neueste zuerst' },
+                      { id: 'asc', label: 'Alphabetisch (A–Z)' },
+                      { id: 'desc', label: 'Alphabetisch (Z–A)' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      onClick={() => {
+                        setLiveSort(opt.id);
+                        setLiveMenuOpen(false);
+                      }}
+                      className="w-full px-4 py-2.5 flex items-center gap-3 text-left hover:bg-white/10 active:bg-white/15"
+                    >
+                      <span className="w-4 flex items-center justify-center text-white">
+                        {liveSort === opt.id ? <Check size={15} /> : null}
+                      </span>
+                      <span className="flex-1 text-white">{opt.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
             )}
-            <ul className="px-4 space-y-2">
-              {visibleList.map((c) => (
-                <li key={c.id} className="glass rounded-2xl flex items-stretch overflow-hidden">
-                  <button onClick={() => playChannel(c)} className="flex-1 min-h-[64px] flex items-center gap-3 p-3 text-left active:bg-white/10 min-w-0">
-                    <span className="w-8 text-center text-white/50 tabular-nums font-semibold text-xs shrink-0">{c.number}</span>
-                    <span className="w-9 h-9 rounded-lg bg-white/10 shrink-0 flex items-center justify-center overflow-hidden">
+
+            {/* Channel List / Grid (IMG_5152) */}
+            {liveViewMode === 'grid' ? (
+              <div className="px-4 grid grid-cols-2 gap-3 pt-1">
+                {visibleList.map((c) => (
+                  <div
+                    key={c.id}
+                    onClick={() => playChannel(c)}
+                    className="rounded-2xl bg-[#161618] border border-white/10 p-3 cursor-pointer active:scale-[0.97] transition-transform"
+                  >
+                    <div className="aspect-[16/10] rounded-xl bg-black/40 relative flex items-center justify-center p-3 overflow-hidden">
                       {c.logoUrl ? (
-                        <img src={c.logoUrl} alt="" className="w-8 h-8 object-contain" loading="lazy" />
+                        <img src={c.logoUrl} alt="" className="max-h-12 max-w-[80%] object-contain" loading="lazy" />
                       ) : (
-                        <Tv size={16} className="opacity-60" />
+                        <span className="text-sm font-bold text-white/80 text-center line-clamp-2">{c.name}</span>
                       )}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block font-semibold truncate">{c.name}</span>
-                      <span className="block text-sm text-white/60 truncate">{c.show || c.group}</span>
-                      {c.progress != null && (
-                        <span className="block h-1 mt-1.5 rounded-full bg-white/15 overflow-hidden">
-                          <span className="block h-full bg-white" style={{ width: `${Math.round(c.progress * 100)}%` }} />
+                      <button
+                        aria-label="Favorit"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleFav(c.id);
+                        }}
+                        className="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-black/55 flex items-center justify-center"
+                      >
+                        <Heart size={13} className={favs.has(c.id) ? 'text-amber-400 fill-amber-400' : 'text-white/55'} />
+                      </button>
+                    </div>
+                    <div className="mt-2 text-xs font-semibold text-white truncate">{c.name}</div>
+                    <div className="text-[11px] text-white/50 truncate">{c.show || c.badge || 'HD'}</div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <ul className="px-4 space-y-3.5 pt-1">
+                {visibleList.map((c) => (
+                  <li key={c.id} className="flex items-center gap-3.5">
+                    <button
+                      onClick={() => playChannel(c)}
+                      className="flex-1 min-w-0 flex items-center gap-3.5 text-left active:opacity-75 transition-opacity"
+                    >
+                      <span className="w-[92px] h-[64px] rounded-2xl bg-[#161618] border border-white/10 shrink-0 flex items-center justify-center p-2.5 overflow-hidden">
+                        {c.logoUrl ? (
+                          <img src={c.logoUrl} alt="" className="max-h-11 max-w-full object-contain" loading="lazy" />
+                        ) : (
+                          <span className="text-xs font-bold text-white/75 text-center line-clamp-2">{c.name}</span>
+                        )}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-xs text-white/55 truncate">
+                          {c.name} • {c.badge || 'HD'}
                         </span>
-                      )}
-                    </span>
-                  </button>
-                  <button
-                    aria-label="Favorit"
-                    onClick={() => toggleFav(c.id)}
-                    className="w-14 flex items-center justify-center active:bg-white/10"
-                  >
-                    <Star size={22} className={favs.has(c.id) ? 'text-yellow-300' : 'text-white/40'} fill={favs.has(c.id) ? 'currentColor' : 'none'} />
-                  </button>
-                </li>
-              ))}
-              {visibleCount < list.length && (
-                <li>
-                  <button
-                    onClick={() => setVisibleCount((v) => Math.min(list.length, v + CHANNEL_BATCH))}
-                    className="glass rounded-2xl w-full py-3.5 text-sm font-semibold text-white/80 active:bg-white/10"
-                  >
-                    Weitere Sender laden ({visibleCount} / {list.length})
-                  </button>
-                </li>
-              )}
-              {!list.length && <li className="text-center text-white/50 py-10">Keine Sender in dieser Gruppe.</li>}
-            </ul>
-          </>
+                        <span className="block text-[15px] font-medium text-white truncate mt-0.5">
+                          {c.show || 'Keine Information'}
+                        </span>
+                        <span className="block h-[3px] mt-1.5 mb-1.5 rounded-full bg-white/15 overflow-hidden">
+                          <span
+                            className="block h-full bg-amber-400"
+                            style={{ width: `${c.progress != null ? Math.round(c.progress * 100) : 0}%` }}
+                          />
+                        </span>
+                        <span className="block text-xs text-white/50 truncate">
+                          Nächste: {c.nextShow || 'Keine Information'}
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      aria-label="Favorit"
+                      onClick={() => toggleFav(c.id)}
+                      className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 active:scale-90 transition-transform"
+                    >
+                      <Heart size={18} className={favs.has(c.id) ? 'text-amber-400 fill-amber-400' : 'text-white/35'} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {visibleCount < list.length && (
+              <div className="px-4 pt-4">
+                <button
+                  onClick={() => setVisibleCount((v) => Math.min(list.length, v + CHANNEL_BATCH))}
+                  className="glass rounded-2xl w-full py-3.5 text-sm font-semibold text-white/85 active:bg-white/10"
+                >
+                  Weitere Sender laden ({visibleCount} / {list.length})
+                </button>
+              </div>
+            )}
+            {!list.length && <p className="text-center text-white/50 py-10">Keine Sender in dieser Gruppe.</p>}
+          </div>
         )}
 
         {tab === 'movies' && (
@@ -1195,29 +1394,38 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.11.10 (Build 220) · Multi-Plattform &amp; MPVKit
+              <Tv size={14} /> TiVi v1.11.11 (Build 221) · Multi-Plattform &amp; MPVKit
             </p>
           </div>
         )}
       </main>
 
       <nav
-        className="glass-strong fixed bottom-0 inset-x-0 z-20 grid grid-cols-5 rounded-t-3xl"
-        style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+        className="fixed inset-x-4 z-20 grid grid-cols-4 rounded-full bg-[#141416]/85 backdrop-blur-2xl border border-white/15 shadow-2xl p-1"
+        style={{ bottom: 'max(10px, env(safe-area-inset-bottom))' }}
       >
-        {TABS.map((t) => (
-          <button
-            key={t.id}
-            onClick={() => {
-              setTab(t.id);
-              setGenre('Alle');
-            }}
-            className={`min-h-[56px] flex flex-col items-center justify-center gap-0.5 text-[11px] ${tab === t.id ? 'text-white' : 'text-white/45'}`}
-          >
-            {t.icon}
-            {t.label}
-          </button>
-        ))}
+        {TABS.map((t) => {
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              onClick={() => {
+                if (t.id === 'live' && tab === 'live') {
+                  setLiveSelectedGroup(null);
+                  setLiveMenuOpen(false);
+                }
+                setTab(t.id);
+                setGenre('Alle');
+              }}
+              className={`min-h-[50px] rounded-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-all ${
+                active ? 'bg-white/12 text-amber-400' : 'text-white/60'
+              }`}
+            >
+              {t.icon}
+              {t.label}
+            </button>
+          );
+        })}
       </nav>
 
       {detail && (() => {
