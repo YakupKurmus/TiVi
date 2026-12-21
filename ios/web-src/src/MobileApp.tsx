@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar, Check, CheckCircle2, ChevronLeft, ChevronRight, Clapperboard, Download, Film, Heart, LayoutGrid, List, MoreHorizontal, Pencil, Play, Plus, Radio, RefreshCw, Search, Settings, SkipForward, Star, Trash2, Tv, Upload } from 'lucide-react';
+import { Calendar, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clapperboard, Download, Film, Heart, LayoutGrid, List, MoreHorizontal, Pencil, Play, Plus, Radio, RefreshCw, Search, Settings, SkipForward, Star, Trash2, Tv, Upload } from 'lucide-react';
 import { MobilePlayer } from './components/MobilePlayer';
 import {
   attachEpgToChannels,
@@ -134,14 +134,24 @@ const MobileVodTab: React.FC<{
   onToggleWatchlist: (id: string) => void;
 }> = ({ t, vod, genre, watchlist, progressMap = {}, onGenre, onOpen, onToggleWatchlist }) => {
   const [heroIdx, setHeroIdx] = useState(0);
+  const heroTouchX = useRef<number | null>(null);
   const [sortBy, setSortBy] = useState<'default' | 'title' | 'year' | 'recent' | 'rating'>('default');
+  const [groupMenuOpen, setGroupMenuOpen] = useState(false);
   const items = useMemo(() => vod.filter((v) => v.type === t), [vod, t]);
-  const genres = useMemo(() => {
-    const core = ['Action', 'Komödie', 'Drama', 'Thriller', 'Dokumentation'];
-    const present = Array.from(new Set(items.map((v) => v.genre).filter(Boolean)));
-    const extras = core.filter((g) => !present.some((p) => p.toLowerCase() === g.toLowerCase()));
-    return ['Alle', 'Merkliste', ...present, ...extras];
-  }, [items]);
+  const genreOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    let wlCount = 0;
+    for (const v of items) {
+      if (watchlist.has(v.id)) wlCount++;
+      const g = (v.genre || '').trim();
+      if (g) counts.set(g, (counts.get(g) || 0) + 1);
+    }
+    return [
+      { name: 'Alle', count: items.length },
+      { name: 'Merkliste', count: wlCount },
+      ...Array.from(counts.entries()).map(([name, count]) => ({ name, count }))
+    ];
+  }, [items, watchlist]);
   const heroList = useMemo(() => items.slice(0, 6), [items]);
   const top10 = useMemo(
     () => [...items].sort((a, b) => (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0)).slice(0, 10),
@@ -157,7 +167,7 @@ const MobileVodTab: React.FC<{
         ? items
         : genre === 'Merkliste'
         ? items.filter((v) => watchlist.has(v.id))
-        : items.filter((v) => v.genre.toLowerCase().includes(genre.toLowerCase()));
+        : items.filter((v) => (v.genre || '').trim() === genre);
     const copy = [...base];
     switch (sortBy) {
       case 'title':
@@ -185,7 +195,17 @@ const MobileVodTab: React.FC<{
       {/* Full-bleed Apple TV Hero Banner (IMG_5154) */}
       {genre === 'Alle' && heroItem && (
         <div
-          className={`relative min-h-[62dvh] flex flex-col justify-end items-center text-center px-5 pb-6 overflow-hidden bg-gradient-to-br ${
+          onTouchStart={(e) => {
+            heroTouchX.current = e.touches[0]?.clientX ?? null;
+          }}
+          onTouchEnd={(e) => {
+            if (heroTouchX.current == null || heroList.length <= 1) return;
+            const dx = (e.changedTouches[0]?.clientX ?? heroTouchX.current) - heroTouchX.current;
+            heroTouchX.current = null;
+            if (Math.abs(dx) < 35) return;
+            setHeroIdx((i) => (dx < 0 ? (i + 1) % heroList.length : (i - 1 + heroList.length) % heroList.length));
+          }}
+          className={`relative min-h-[62dvh] flex flex-col justify-end items-center text-center px-5 pb-6 overflow-hidden touch-pan-y bg-gradient-to-br ${
             heroItem.gradient || 'from-slate-700/60 to-zinc-950'
           }`}
           style={{ paddingTop: 'max(72px, calc(env(safe-area-inset-top) + 56px))' }}
@@ -242,16 +262,54 @@ const MobileVodTab: React.FC<{
         </div>
       )}
 
-      {/* Genre Chips + Sortierung */}
-      <div className="space-y-2.5">
-        <div className="flex gap-2 overflow-x-auto no-scrollbar px-4">
-          {genres.map((g) => (
-            <button key={g} onClick={() => onGenre(g)} className={`chip ${genre === g ? 'pill-active' : ''}`}>
-              {g}
-            </button>
-          ))}
+      {/* Gruppen-Dropdown in Glas-Optik + Sortierung */}
+      <div className={`px-4 space-y-2.5 relative ${genre !== 'Alle' ? 'pt-1' : ''}`}>
+        <div className="relative">
+          <button
+            onClick={() => setGroupMenuOpen((v) => !v)}
+            className="glass rounded-2xl w-full px-4 py-3 flex items-center justify-between gap-3 text-left active:scale-[0.99] transition-transform"
+          >
+            <span className="min-w-0 flex items-center gap-2">
+              <span className="text-xs uppercase tracking-wider text-white/50 shrink-0">Gruppe</span>
+              <span className="text-sm font-semibold text-white truncate">{genre}</span>
+            </span>
+            <span className="flex items-center gap-2 shrink-0 text-white/70">
+              <span className="text-xs tabular-nums">{filtered.length}</span>
+              <ChevronDown size={16} className={`transition-transform ${groupMenuOpen ? 'rotate-180' : ''}`} />
+            </span>
+          </button>
+
+          {groupMenuOpen && (
+            <>
+              <div className="fixed inset-0 z-20" onClick={() => setGroupMenuOpen(false)} />
+              <div className="glass-strong absolute left-0 right-0 top-[calc(100%+6px)] z-30 rounded-2xl max-h-72 overflow-y-auto overscroll-contain divide-y divide-white/10 shadow-2xl">
+                {genreOptions.map((opt) => {
+                  const selected = opt.name === genre;
+                  return (
+                    <button
+                      key={opt.name}
+                      onClick={() => {
+                        onGenre(opt.name);
+                        setGroupMenuOpen(false);
+                      }}
+                      className={`w-full px-4 py-3 flex items-center justify-between gap-3 text-left text-sm active:bg-white/15 ${
+                        selected ? 'bg-white/12 text-amber-400 font-semibold' : 'text-white/90'
+                      }`}
+                    >
+                      <span className="truncate">{opt.name}</span>
+                      <span className="flex items-center gap-2 shrink-0 text-xs text-white/55">
+                        <span className="tabular-nums">{opt.count}</span>
+                        {selected && <Check size={14} className="text-amber-400" />}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
-        <div className="px-4 flex items-center justify-between gap-2">
+
+        <div className="flex items-center justify-between gap-2">
           <span className="text-xs text-white/55">{filtered.length} {plural}</span>
           <select
             value={sortBy}
@@ -1616,7 +1674,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.11.14 (Build 224) · Multi-Plattform &amp; MPVKit
+              <Tv size={14} /> TiVi v1.11.15 (Build 225) · Multi-Plattform &amp; MPVKit
             </p>
           </div>
         )}
