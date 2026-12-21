@@ -12,15 +12,28 @@ android {
         applicationId = "com.tivi.app"
         minSdk = 23
         targetSdk = 34
-        versionCode = 200
-        versionName = "2.0.0"
+        versionCode = 201
+        versionName = "2.0.1"
         vectorDrawables {
             useSupportLibrary = true
         }
     }
 
+    signingConfigs {
+        create("tivi") {
+            storeFile = file("tivi-signing.jks")
+            storePassword = System.getenv("TIVI_KEYSTORE_PASS") ?: "tivi2026"
+            keyAlias = System.getenv("TIVI_KEY_ALIAS") ?: "tivi"
+            keyPassword = System.getenv("TIVI_KEY_PASS") ?: "tivi2026"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("tivi")
+        }
         release {
+            signingConfig = signingConfigs.getByName("tivi")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
