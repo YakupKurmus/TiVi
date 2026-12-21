@@ -502,8 +502,8 @@ export default function MobileApp() {
       })
     );
     const nativePlay = getNativePlay();
-    // On native iOS app, raw .ts live streams cannot play in WKWebView -> play directly in MobileVLCKit with full channel zapping queue
-    if (nativePlay && !/\.m3u8($|\?)/i.test(c.streamUrl)) {
+    // On native iOS app, play ALL Live TV streams (.ts & .m3u8) in native KSPlayer (AirPlay, Chromecast, Bluetooth & Background)
+    if (nativePlay) {
       const pool = list.length ? list : channels;
       const fullIdx = Math.max(0, pool.findIndex((ch) => ch.id === c.id));
       const start = Math.max(0, fullIdx - 120);
@@ -1157,7 +1157,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.10.0 (Build 200) · Multi-Plattform &amp; VLCKit
+              <Tv size={14} /> TiVi v1.10.1 (Build 201) · Multi-Plattform &amp; VLCKit
             </p>
           </div>
         )}

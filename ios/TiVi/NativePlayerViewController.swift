@@ -13,9 +13,8 @@ struct NativeQueueItem {
     let startPosition: Float
 }
 
-/// Native full-screen iOS video player backed by KSPlayer (FFmpeg + Metal renderer).
-/// Plays MKV, AVI, MP4, TS, HLS, H.264, H.265/HEVC, AC3, EAC3, DTS and subtitles directly inside TiVi
-/// with complete transport controls (Play/Pause, Vor/Zurück ±10s/±30s, Vorherige/Nächste, Liste, Tonspur, UT, Speed, Zoom, Mute, Lock & AirPlay).
+/// Native full-screen iOS video player backed by Hybrid KSPlayer (AVPlayer for HLS/MP4 + FFmpeg/Metal for MKV/TS),
+/// with original clean HUD layout, AirPlay, Chromecast, Bluetooth/AirPods remote control & background audio.
 final class NativePlayerViewController: UIViewController {
     private var queue: [NativeQueueItem]
     private var currentIndex: Int
@@ -23,83 +22,58 @@ final class NativePlayerViewController: UIViewController {
     private let onProgressUpdate: ((String, String, Float) -> Void)?
 
     private var mediaPlayer: KSEngine?
-    private var videoSurfaceView: UIView?
+    private var videoContainerView = UIView()
+    private var tapBackgroundView = UIView()
     private var didApplyInitialSeek = false
     private var isScrubbing = false
     private var controlsVisible = true
-    private var isLocked = false
-    private var isMuted = false
-    private var zoomStep = 0 // 0 = Fit, 1 = Zoom 118%, 2 = Full 135%
-    private var currentRate: Float = 1.0
-    private var remoteTargets: [(MPRemoteCommand, Any)] = []
-    private var wasPlayingBeforeBackground = false
-    private var resumeAfterInterruption = false
+    private var zoomFill = false
     private var hideTimer: Timer?
     private var toastTimer: Timer?
     private var lastKnownPosition: Float = 0
     private var lastReportedPosition: Float = 0
+    private var remoteTargets: [(MPRemoteCommand, Any)] = []
+    private var wasPlayingBeforeBackground = false
+    private var resumeAfterInterruption = false
 
-    // Root layers (strict z-order so KSPlayer Metal drawable never swallows touches)
-    private let videoContainerView = UIView()
-    private let tapBackgroundView = UIView()
+    // Original clean HUD views
     private let topGradientView = GradientPassthroughView(topToBottom: true)
     private let bottomGradientView = GradientPassthroughView(topToBottom: false)
-
-    // Top bar
     private let topBar = UIStackView()
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
-    private let queueButton = UIButton(type: .system)
-    private let lockButton = UIButton(type: .system)
-    private let unlockFloatingButton = UIButton(type: .system)
+    private let audioButton = UIButton(type: .system)
+    private let subtitleButton = UIButton(type: .system)
+    private let zoomButton = UIButton(type: .system)
 
-    // Center transport controls (Vorherige, -10s, Play/Pause, +10s, Nächste)
     private let centerControls = UIStackView()
-    private let centerPrevButton = UIButton(type: .system)
-    private let centerRewindButton = UIButton(type: .system)
-    private let centerPlayPauseButton = UIButton(type: .system)
-    private let centerForwardButton = UIButton(type: .system)
-    private let centerNextButton = UIButton(type: .system)
+    private let prevButton = UIButton(type: .system)
+    private let rewindButton = UIButton(type: .system)
+    private let playPauseButton = UIButton(type: .system)
+    private let forwardButton = UIButton(type: .system)
+    private let nextButton = UIButton(type: .system)
 
-    // Bottom frosted-glass control deck (always clear & complete)
-    private let bottomDeck = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
+    private let bottomBar = UIView()
     private let timeLabel = UILabel()
     private let remainingLabel = UILabel()
     private let slider = UISlider()
     private let liveBadge = UILabel()
-    private let queueCounterLabel = UILabel()
 
-    // Bottom Row 2: Main transport buttons
-    private let bottomPrevButton = UIButton(type: .system)
-    private let bottomBack30Button = UIButton(type: .system)
-    private let bottomBack10Button = UIButton(type: .system)
-    private let bottomPlayPauseButton = UIButton(type: .system)
-    private let bottomFwd10Button = UIButton(type: .system)
-    private let bottomFwd30Button = UIButton(type: .system)
-    private let bottomNextButton = UIButton(type: .system)
-
-    // Bottom Row 3: Audio / Subtitle / Speed / Zoom / Mute
-    private let muteButton = UIButton(type: .system)
-    private let audioTrackButton = UIButton(type: .system)
-    private let subtitleTrackButton = UIButton(type: .system)
-    private let speedButton = UIButton(type: .system)
-    private let zoomButton = UIButton(type: .system)
-
-    // Feedback & Error views
-    private let toastLabel = UILabel()
     private let spinner = UIActivityIndicatorView(style: .large)
+    private let toastLabel = UILabel()
     private let errorCard = UIView()
     private let errorHeadingLabel = UILabel()
     private let errorMessageLabel = UILabel()
 
     private var currentItem: NativeQueueItem {
-        queue[max(0, min(currentIndex, queue.count - 1))]
+        let safeIdx = max(0, min(currentIndex, queue.count - 1))
+        return queue[safeIdx]
     }
 
     init(
         queue: [NativeQueueItem],
-        initialIndex: Int = 0,
-        autoPlayNext: Bool = true,
+        initialIndex: Int,
+        autoPlayNext: Bool,
         onProgressUpdate: ((String, String, Float) -> Void)? = nil
     ) {
         self.queue = queue
@@ -108,6 +82,7 @@ final class NativePlayerViewController: UIViewController {
         self.onProgressUpdate = onProgressUpdate
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
+        modalTransitionStyle = .coverVertical
     }
 
     required init?(coder: NSCoder) {
@@ -148,6 +123,8 @@ final class NativePlayerViewController: UIViewController {
         teardownPlayer()
     }
 
+    // MARK: - Audio Session, Bluetooth / AirPods & Background
+
     private func configureAudioSession() {
         do {
             let session = AVAudioSession.sharedInstance()
@@ -160,8 +137,6 @@ final class NativePlayerViewController: UIViewController {
         setupRemoteCommands()
         registerSystemObservers()
     }
-
-    // MARK: - AirPods / Lock Screen remote control + Now Playing
 
     private func setupRemoteCommands() {
         let cc = MPRemoteCommandCenter.shared()
@@ -183,15 +158,13 @@ final class NativePlayerViewController: UIViewController {
             if p.isPlaying { p.pause() }
             self?.refreshNowPlaying()
         }
-        // AirPods single press
         bind(cc.togglePlayPauseCommand) { [weak self] in
             guard let self = self, let p = self.mediaPlayer else { return }
             if p.isPlaying { p.pause() } else { p.play() }
             self.refreshNowPlaying()
         }
-        // AirPods double / triple press
-        bind(cc.nextTrackCommand) { [weak self] in self?.nextItemTapped() }
-        bind(cc.previousTrackCommand) { [weak self] in self?.prevItemTapped() }
+        bind(cc.nextTrackCommand) { [weak self] in self?.nextTapped() }
+        bind(cc.previousTrackCommand) { [weak self] in self?.prevTapped() }
 
         cc.skipForwardCommand.preferredIntervals = [30]
         cc.skipBackwardCommand.preferredIntervals = [10]
@@ -226,7 +199,7 @@ final class NativePlayerViewController: UIViewController {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: item.title,
             MPNowPlayingInfoPropertyIsLiveStream: item.isLive,
-            MPNowPlayingInfoPropertyPlaybackRate: p.isPlaying ? Double(currentRate) : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: p.isPlaying ? Double(p.rate) : 0.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
         ]
         if !item.subtitle.isEmpty { info[MPMediaItemPropertyArtist] = item.subtitle }
@@ -237,6 +210,7 @@ final class NativePlayerViewController: UIViewController {
             if total > 0 { info[MPMediaItemPropertyPlaybackDuration] = total }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().playbackState = p.isPlaying ? .playing : .paused
         let cc = MPRemoteCommandCenter.shared()
         cc.nextTrackCommand.isEnabled = currentIndex + 1 < queue.count
         cc.previousTrackCommand.isEnabled = currentIndex > 0
@@ -244,8 +218,6 @@ final class NativePlayerViewController: UIViewController {
         cc.skipBackwardCommand.isEnabled = !item.isLive
         cc.changePlaybackPositionCommand.isEnabled = !item.isLive
     }
-
-    // MARK: - Background / interruption / route handling
 
     private func registerSystemObservers() {
         let nc = NotificationCenter.default
@@ -262,8 +234,9 @@ final class NativePlayerViewController: UIViewController {
     @objc private func appDidEnterBackground() {
         guard let p = mediaPlayer else { return }
         wasPlayingBeforeBackground = p.isPlaying
+        p.handleEnterBackground()
         try? AVAudioSession.sharedInstance().setActive(true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self = self, let p = self.mediaPlayer else { return }
             if self.wasPlayingBeforeBackground && !p.isPlaying { p.play() }
             self.refreshNowPlaying()
@@ -271,6 +244,7 @@ final class NativePlayerViewController: UIViewController {
     }
 
     @objc private func appWillEnterForeground() {
+        mediaPlayer?.handleEnterForeground()
         refreshNowPlaying()
     }
 
@@ -297,7 +271,6 @@ final class NativePlayerViewController: UIViewController {
     @objc private func audioRouteChanged(_ note: Notification) {
         guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
               AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
-        // AirPods herausgenommen / Bluetooth getrennt → pausieren
         DispatchQueue.main.async { [weak self] in
             guard let p = self?.mediaPlayer else { return }
             if p.isPlaying { p.pause() }
@@ -305,23 +278,22 @@ final class NativePlayerViewController: UIViewController {
         }
     }
 
+    // MARK: - Player Lifecycle
+
     private func teardownPlayer() {
         mediaPlayer?.onState = nil
         mediaPlayer?.onTick = nil
         mediaPlayer?.stop()
         mediaPlayer?.view.removeFromSuperview()
         mediaPlayer = nil
-        videoSurfaceView = nil
     }
 
     private func rebuildPlayer() {
         teardownPlayer()
-
         let engine = KSEngine()
         engine.view.frame = videoContainerView.bounds
         engine.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         videoContainerView.addSubview(engine.view)
-        videoSurfaceView = engine.view
         engine.onState = { [weak self] st in self?.handleEngineState(st) }
         engine.onTick = { [weak self] in self?.handleEngineTick() }
         mediaPlayer = engine
@@ -338,7 +310,7 @@ final class NativePlayerViewController: UIViewController {
         timeLabel.text = "00:00"
         remainingLabel.text = item.isLive ? "LIVE" : "--:--"
 
-        updateHeaderAndModeUI()
+        updateModeUI()
         rebuildPlayer()
 
         if CastManager.shared.isCasting {
@@ -350,99 +322,64 @@ final class NativePlayerViewController: UIViewController {
                 isLive: item.isLive,
                 startTime: 0
             )
-            updatePlayPauseIcons(isPlaying: false)
+            updatePlayPauseIcon(isPlaying: false)
             showControls(autoHide: true)
             return
         }
 
-        if currentRate != 1.0 && !item.isLive {
-            mediaPlayer?.rate = currentRate
-        }
-        applyZoomScale()
-        applyMuteState()
+        mediaPlayer?.setFill(zoomFill)
         mediaPlayer?.open(url: item.url, isLive: item.isLive)
-        updatePlayPauseIcons(isPlaying: true)
+        updatePlayPauseIcon(isPlaying: true)
         showControls(autoHide: true)
     }
 
-    private func updateHeaderAndModeUI() {
+    private func updateModeUI() {
         let item = currentItem
         let isLive = item.isLive
-        let hasPrev = currentIndex > 0
-        let hasNext = currentIndex + 1 < queue.count
         let hasMultiple = queue.count > 1
 
         titleLabel.text = item.title
+        subtitleLabel.text = item.subtitle
+        subtitleLabel.isHidden = item.subtitle.isEmpty
         errorHeadingLabel.text = item.title
-        if hasMultiple {
-            let prefix = "\(currentIndex + 1)/\(queue.count)"
-            subtitleLabel.text = item.subtitle.isEmpty ? prefix : "\(prefix) · \(item.subtitle)"
-            queueCounterLabel.text = "\(currentIndex + 1) / \(queue.count)"
-        } else {
-            subtitleLabel.text = item.subtitle
-            queueCounterLabel.text = ""
-        }
-        subtitleLabel.isHidden = (subtitleLabel.text ?? "").isEmpty
-        queueButton.isHidden = !hasMultiple
 
-        // Seek controls enabled for VOD (and visible/dimmed for Live)
-        slider.isHidden = isLive
         timeLabel.isHidden = isLive
         remainingLabel.isHidden = isLive
+        slider.isHidden = isLive
         liveBadge.isHidden = !isLive
-        queueCounterLabel.isHidden = !isLive || !hasMultiple
 
-        centerRewindButton.isHidden = isLive
-        centerForwardButton.isHidden = isLive
-        bottomBack10Button.isEnabled = !isLive
-        bottomBack10Button.alpha = isLive ? 0.35 : 1.0
-        bottomFwd10Button.isEnabled = !isLive
-        bottomFwd10Button.alpha = isLive ? 0.35 : 1.0
-        bottomBack30Button.isEnabled = !isLive
-        bottomBack30Button.alpha = isLive ? 0.35 : 1.0
-        bottomFwd30Button.isEnabled = !isLive
-        bottomFwd30Button.alpha = isLive ? 0.35 : 1.0
-        speedButton.isHidden = isLive
-
-        // Previous / Next buttons ALWAYS visible so user always sees full transport deck;
-        // wrap around for Live TV zapping, or enable when neighbor exists for VOD
-        let canStepPrev = isLive ? hasMultiple : hasPrev
-        let canStepNext = isLive ? hasMultiple : hasNext
-        for btn in [centerPrevButton, bottomPrevButton] {
-            btn.isEnabled = canStepPrev
-            btn.alpha = canStepPrev ? 1.0 : 0.35
-        }
-        for btn in [centerNextButton, bottomNextButton] {
-            btn.isEnabled = canStepNext
-            btn.alpha = canStepNext ? 1.0 : 0.35
-        }
+        rewindButton.isHidden = isLive
+        forwardButton.isHidden = isLive
+        prevButton.isHidden = !hasMultiple
+        nextButton.isHidden = !hasMultiple
+        prevButton.isEnabled = isLive ? hasMultiple : currentIndex > 0
+        nextButton.isEnabled = isLive ? hasMultiple : currentIndex + 1 < queue.count
+        prevButton.alpha = prevButton.isEnabled ? 1.0 : 0.35
+        nextButton.alpha = nextButton.isEnabled ? 1.0 : 0.35
     }
 
-    // MARK: - View Hierarchy Setup
+    // MARK: - Original Clean Layout
 
     private func setupViews() {
-        // 1. Video container (user interaction DISABLED so the Metal video view never blocks touches)
+        // 1. Video surface (never intercepts touches)
         videoContainerView.backgroundColor = .black
         videoContainerView.isUserInteractionEnabled = false
         videoContainerView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(videoContainerView)
 
-        // 2. Dedicated background tap catcher (sits BELOW all buttons/sliders!)
+        // 2. Dedicated tap/gesture layer behind HUD buttons
         tapBackgroundView.backgroundColor = .clear
         tapBackgroundView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(tapBackgroundView)
 
         let singleTap = UITapGestureRecognizer(target: self, action: #selector(backgroundTapped))
         singleTap.numberOfTapsRequired = 1
-
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(backgroundDoubleTapped(_:)))
         doubleTap.numberOfTapsRequired = 2
         singleTap.require(toFail: doubleTap)
-
         tapBackgroundView.addGestureRecognizer(singleTap)
         tapBackgroundView.addGestureRecognizer(doubleTap)
 
-        // Vertical swipe on Live TV to zap channels quickly
         let swipeUp = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeUp))
         swipeUp.direction = .up
         let swipeDown = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeDown))
@@ -450,53 +387,46 @@ final class NativePlayerViewController: UIViewController {
         tapBackgroundView.addGestureRecognizer(swipeUp)
         tapBackgroundView.addGestureRecognizer(swipeDown)
 
-        // 3. Soft top & bottom gradients (passthrough touches)
+        // 3. Soft gradients
         topGradientView.translatesAutoresizingMaskIntoConstraints = false
         bottomGradientView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(topGradientView)
         view.addSubview(bottomGradientView)
 
-        // 4. Top Bar
-        let closeBtn = makeCircleIconButton(systemName: "chevron.left", size: 42, pointSize: 18, action: #selector(closeTapped))
-        closeBtn.accessibilityLabel = "Zurück"
+        // 4. Original Top Bar: Close + Title/Subtitle + Audio + Subtitles + Zoom + AirPlay + Chromecast
+        let closeBtn = makeGlassIconButton(systemName: "xmark", action: #selector(closeTapped))
 
-        titleLabel.font = .systemFont(ofSize: 16, weight: .bold)
-        titleLabel.textColor = .white
-        titleLabel.lineBreakMode = .byTruncatingTail
+        audioButton.setImage(UIImage(systemName: "speaker.wave.2.fill"), for: .normal)
+        styleGlassButton(audioButton)
+        audioButton.addTarget(self, action: #selector(audioTracksTapped), for: .touchUpInside)
 
-        subtitleLabel.font = .systemFont(ofSize: 12, weight: .medium)
-        subtitleLabel.textColor = UIColor.white.withAlphaComponent(0.75)
-        subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleButton.setImage(UIImage(systemName: "captions.bubble.fill"), for: .normal)
+        styleGlassButton(subtitleButton)
+        subtitleButton.addTarget(self, action: #selector(subtitleTracksTapped), for: .touchUpInside)
 
-        let titleStack = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
-        titleStack.axis = .vertical
-        titleStack.spacing = 1
-        titleStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        titleStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        configureCircleIconButton(queueButton, systemName: "list.bullet", size: 40, pointSize: 16, action: #selector(queueTapped))
-        queueButton.accessibilityLabel = "Liste"
+        zoomButton.setImage(UIImage(systemName: "arrow.up.left.and.arrow.down.right"), for: .normal)
+        styleGlassButton(zoomButton)
+        zoomButton.addTarget(self, action: #selector(zoomTapped), for: .touchUpInside)
 
         let routePicker = AVRoutePickerView()
         routePicker.tintColor = .white
         routePicker.activeTintColor = .systemBlue
         routePicker.backgroundColor = UIColor.white.withAlphaComponent(0.16)
-        routePicker.layer.cornerRadius = 20
+        routePicker.layer.cornerRadius = 19
         routePicker.clipsToBounds = true
         routePicker.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            routePicker.widthAnchor.constraint(equalToConstant: 40),
-            routePicker.heightAnchor.constraint(equalToConstant: 40)
+            routePicker.widthAnchor.constraint(equalToConstant: 38),
+            routePicker.heightAnchor.constraint(equalToConstant: 38)
         ])
 
         let castButton = CastManager.shared.makeCastButton()
         castButton.backgroundColor = UIColor.white.withAlphaComponent(0.16)
-        castButton.layer.cornerRadius = 20
+        castButton.layer.cornerRadius = 19
         castButton.translatesAutoresizingMaskIntoConstraints = false
-        castButton.accessibilityLabel = "Chromecast"
         NSLayoutConstraint.activate([
-            castButton.widthAnchor.constraint(equalToConstant: 40),
-            castButton.heightAnchor.constraint(equalToConstant: 40)
+            castButton.widthAnchor.constraint(equalToConstant: 38),
+            castButton.heightAnchor.constraint(equalToConstant: 38)
         ])
 
         CastManager.shared.onCastStarted = { [weak self] in
@@ -504,7 +434,7 @@ final class NativePlayerViewController: UIViewController {
             let item = self.currentItem
             let pos = self.mediaPlayer?.currentTime ?? 0
             self.mediaPlayer?.pause()
-            self.updatePlayPauseIcons(isPlaying: false)
+            self.updatePlayPauseIcon(isPlaying: false)
             CastManager.shared.castMedia(
                 url: item.url,
                 title: item.title,
@@ -520,12 +450,22 @@ final class NativePlayerViewController: UIViewController {
                 self.mediaPlayer?.seek(toSeconds: resumePos)
             }
             self.mediaPlayer?.play()
-            self.updatePlayPauseIcons(isPlaying: true)
+            self.updatePlayPauseIcon(isPlaying: true)
             self.showToast("Wiedergabe wieder auf iPhone")
         }
 
-        configureCircleIconButton(lockButton, systemName: "lock.open.fill", size: 40, pointSize: 15, action: #selector(lockTapped))
-        lockButton.accessibilityLabel = "Touch-Sperre"
+        titleLabel.font = .systemFont(ofSize: 17, weight: .bold)
+        titleLabel.textColor = .white
+        titleLabel.lineBreakMode = .byTruncatingTail
+
+        subtitleLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        subtitleLabel.textColor = UIColor.white.withAlphaComponent(0.72)
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+
+        let titleStack = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
+        titleStack.axis = .vertical
+        titleStack.spacing = 2
+        titleStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         topBar.axis = .horizontal
         topBar.alignment = .center
@@ -533,209 +473,108 @@ final class NativePlayerViewController: UIViewController {
         topBar.translatesAutoresizingMaskIntoConstraints = false
         topBar.addArrangedSubview(closeBtn)
         topBar.addArrangedSubview(titleStack)
-        topBar.addArrangedSubview(queueButton)
+        topBar.addArrangedSubview(audioButton)
+        topBar.addArrangedSubview(subtitleButton)
+        topBar.addArrangedSubview(zoomButton)
         topBar.addArrangedSubview(routePicker)
         topBar.addArrangedSubview(castButton)
-        topBar.addArrangedSubview(lockButton)
         view.addSubview(topBar)
 
-        // Floating unlock pill (shown only when screen is locked)
-        unlockFloatingButton.setImage(UIImage(systemName: "lock.fill"), for: .normal)
-        unlockFloatingButton.setTitle("  Entsperren", for: .normal)
-        unlockFloatingButton.tintColor = .black
-        unlockFloatingButton.setTitleColor(.black, for: .normal)
-        unlockFloatingButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
-        unlockFloatingButton.backgroundColor = .white
-        unlockFloatingButton.layer.cornerRadius = 20
-        unlockFloatingButton.contentEdgeInsets = UIEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
-        unlockFloatingButton.translatesAutoresizingMaskIntoConstraints = false
-        unlockFloatingButton.isHidden = true
-        unlockFloatingButton.addTarget(self, action: #selector(unlockTapped), for: .touchUpInside)
-        view.addSubview(unlockFloatingButton)
+        // 5. Original Center Playback Controls
+        configureCenterButton(prevButton, systemName: "backward.end.fill", size: 46, pointSize: 20, action: #selector(prevTapped))
+        configureCenterButton(rewindButton, systemName: "gobackward.10", size: 52, pointSize: 24, action: #selector(rewindTapped))
 
-        // 5. Center large transport buttons (Vorherige, -10s, Play/Pause, +10s, Nächste)
-        configureCircleIconButton(centerPrevButton, systemName: "backward.end.fill", size: 48, pointSize: 20, action: #selector(prevItemTapped))
-        centerPrevButton.accessibilityLabel = "Vorherige"
-
-        configureCircleIconButton(centerRewindButton, systemName: "gobackward.10", size: 52, pointSize: 23, action: #selector(rewind10Tapped))
-        centerRewindButton.accessibilityLabel = "10 Sekunden zurück"
-
-        centerPlayPauseButton.setImage(
-            UIImage(systemName: "pause.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .bold)),
-            for: .normal
-        )
-        centerPlayPauseButton.tintColor = .black
-        centerPlayPauseButton.backgroundColor = .white
-        centerPlayPauseButton.layer.cornerRadius = 33
-        centerPlayPauseButton.layer.shadowColor = UIColor.black.cgColor
-        centerPlayPauseButton.layer.shadowOpacity = 0.35
-        centerPlayPauseButton.layer.shadowRadius = 10
-        centerPlayPauseButton.translatesAutoresizingMaskIntoConstraints = false
+        playPauseButton.setImage(UIImage(systemName: "pause.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 30, weight: .bold)), for: .normal)
+        playPauseButton.tintColor = .black
+        playPauseButton.backgroundColor = .white
+        playPauseButton.layer.cornerRadius = 34
+        playPauseButton.translatesAutoresizingMaskIntoConstraints = false
+        playPauseButton.addTarget(self, action: #selector(playPauseTapped), for: .touchUpInside)
         NSLayoutConstraint.activate([
-            centerPlayPauseButton.widthAnchor.constraint(equalToConstant: 66),
-            centerPlayPauseButton.heightAnchor.constraint(equalToConstant: 66)
+            playPauseButton.widthAnchor.constraint(equalToConstant: 68),
+            playPauseButton.heightAnchor.constraint(equalToConstant: 68)
         ])
-        centerPlayPauseButton.addTarget(self, action: #selector(playPauseTapped), for: .touchUpInside)
-        centerPlayPauseButton.accessibilityLabel = "Play / Pause"
 
-        configureCircleIconButton(centerForwardButton, systemName: "goforward.10", size: 52, pointSize: 23, action: #selector(forward10Tapped))
-        centerForwardButton.accessibilityLabel = "10 Sekunden vor"
-
-        configureCircleIconButton(centerNextButton, systemName: "forward.end.fill", size: 48, pointSize: 20, action: #selector(nextItemTapped))
-        centerNextButton.accessibilityLabel = "Nächste"
+        configureCenterButton(forwardButton, systemName: "goforward.10", size: 52, pointSize: 24, action: #selector(forwardTapped))
+        configureCenterButton(nextButton, systemName: "forward.end.fill", size: 46, pointSize: 20, action: #selector(nextTapped))
 
         centerControls.axis = .horizontal
         centerControls.alignment = .center
-        centerControls.spacing = 14
+        centerControls.spacing = 22
         centerControls.translatesAutoresizingMaskIntoConstraints = false
-        centerControls.addArrangedSubview(centerPrevButton)
-        centerControls.addArrangedSubview(centerRewindButton)
-        centerControls.addArrangedSubview(centerPlayPauseButton)
-        centerControls.addArrangedSubview(centerForwardButton)
-        centerControls.addArrangedSubview(centerNextButton)
+        centerControls.addArrangedSubview(prevButton)
+        centerControls.addArrangedSubview(rewindButton)
+        centerControls.addArrangedSubview(playPauseButton)
+        centerControls.addArrangedSubview(forwardButton)
+        centerControls.addArrangedSubview(nextButton)
         view.addSubview(centerControls)
 
-        // 6. Bottom Frosted-Glass Control Deck (Scrubber + Transport Row + Audio/Sub/Speed/Zoom Row)
-        bottomDeck.layer.cornerRadius = 24
-        bottomDeck.clipsToBounds = true
-        bottomDeck.layer.borderWidth = 1
-        bottomDeck.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
-        bottomDeck.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(bottomDeck)
+        // 6. Original Clean Bottom Bar (Scrubber for VOD, LIVE pill for Live TV)
+        bottomBar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(bottomBar)
 
-        // Row 1: Timeline / Live status
         timeLabel.text = "00:00"
         timeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         timeLabel.textColor = .white
-        timeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        timeLabel.translatesAutoresizingMaskIntoConstraints = false
 
         remainingLabel.text = "--:--"
         remainingLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         remainingLabel.textColor = UIColor.white.withAlphaComponent(0.75)
         remainingLabel.textAlignment = .right
-        remainingLabel.setContentHuggingPriority(.required, for: .horizontal)
+        remainingLabel.translatesAutoresizingMaskIntoConstraints = false
 
         slider.minimumValue = 0
         slider.maximumValue = 1
         slider.value = 0
         slider.minimumTrackTintColor = .white
-        slider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.28)
+        slider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.3)
+        slider.translatesAutoresizingMaskIntoConstraints = false
         slider.addTarget(self, action: #selector(sliderTouchDown), for: .touchDown)
         slider.addTarget(self, action: #selector(sliderValueChanged), for: .valueChanged)
         slider.addTarget(self, action: #selector(sliderTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
 
-        liveBadge.text = "  ● LIVE-STREAM  "
-        liveBadge.font = .systemFont(ofSize: 11, weight: .bold)
+        liveBadge.text = "  ● LIVE  "
+        liveBadge.font = .systemFont(ofSize: 12, weight: .bold)
         liveBadge.textColor = .white
-        liveBadge.backgroundColor = UIColor.systemRed.withAlphaComponent(0.88)
-        liveBadge.layer.cornerRadius = 10
+        liveBadge.backgroundColor = UIColor.systemRed.withAlphaComponent(0.85)
+        liveBadge.layer.cornerRadius = 11
         liveBadge.clipsToBounds = true
-        liveBadge.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        liveBadge.translatesAutoresizingMaskIntoConstraints = false
 
-        queueCounterLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-        queueCounterLabel.textColor = UIColor.white.withAlphaComponent(0.75)
-
-        let timelineRow = UIStackView(arrangedSubviews: [liveBadge, timeLabel, slider, remainingLabel, queueCounterLabel])
-        timelineRow.axis = .horizontal
-        timelineRow.alignment = .center
-        timelineRow.spacing = 10
-
-        // Row 2: Full Transport Buttons (Vorherige, -30s, -10s, Play/Pause, +10s, +30s, Nächste)
-        configureDeckIconButton(bottomPrevButton, systemName: "backward.end.fill", action: #selector(prevItemTapped))
-        configureDeckIconButton(bottomBack30Button, systemName: "gobackward.30", action: #selector(rewind30Tapped))
-        configureDeckIconButton(bottomBack10Button, systemName: "gobackward.10", action: #selector(rewind10Tapped))
-
-        bottomPlayPauseButton.setImage(
-            UIImage(systemName: "pause.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .bold)),
-            for: .normal
-        )
-        bottomPlayPauseButton.tintColor = .black
-        bottomPlayPauseButton.backgroundColor = .white
-        bottomPlayPauseButton.layer.cornerRadius = 22
-        bottomPlayPauseButton.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            bottomPlayPauseButton.widthAnchor.constraint(equalToConstant: 56),
-            bottomPlayPauseButton.heightAnchor.constraint(equalToConstant: 44)
-        ])
-        bottomPlayPauseButton.addTarget(self, action: #selector(playPauseTapped), for: .touchUpInside)
-
-        configureDeckIconButton(bottomFwd10Button, systemName: "goforward.10", action: #selector(forward10Tapped))
-        configureDeckIconButton(bottomFwd30Button, systemName: "goforward.30", action: #selector(forward30Tapped))
-        configureDeckIconButton(bottomNextButton, systemName: "forward.end.fill", action: #selector(nextItemTapped))
-
-        let transportRow = UIStackView(arrangedSubviews: [
-            bottomPrevButton,
-            bottomBack30Button,
-            bottomBack10Button,
-            bottomPlayPauseButton,
-            bottomFwd10Button,
-            bottomFwd30Button,
-            bottomNextButton
-        ])
-        transportRow.axis = .horizontal
-        transportRow.alignment = .center
-        transportRow.distribution = .equalSpacing
-
-        // Row 3: Feature Chips (Ton/Stumm, Tonspur, Untertitel, Geschwindigkeit, Zoom/Format)
-        configureFeatureChip(muteButton, systemName: "speaker.wave.2.fill", title: "Ton", action: #selector(muteTapped))
-        configureFeatureChip(audioTrackButton, systemName: "waveform", title: "Spur", action: #selector(audioTracksTapped))
-        configureFeatureChip(subtitleTrackButton, systemName: "captions.bubble.fill", title: "UT", action: #selector(subtitleTracksTapped))
-        configureFeatureChip(speedButton, systemName: "speedometer", title: "1.0×", action: #selector(speedTapped))
-        configureFeatureChip(zoomButton, systemName: "arrow.up.left.and.arrow.down.right", title: "Format", action: #selector(zoomTapped))
-
-        let featureRow = UIStackView(arrangedSubviews: [
-            muteButton,
-            audioTrackButton,
-            subtitleTrackButton,
-            speedButton,
-            zoomButton
-        ])
-        featureRow.axis = .horizontal
-        featureRow.alignment = .center
-        featureRow.distribution = .fillEqually
-        featureRow.spacing = 6
-
-        let deckStack = UIStackView(arrangedSubviews: [timelineRow, transportRow, featureRow])
-        deckStack.axis = .vertical
-        deckStack.spacing = 10
-        deckStack.translatesAutoresizingMaskIntoConstraints = false
-        bottomDeck.contentView.addSubview(deckStack)
-
-        // 7. Toast pill & Spinner & Error card
-        toastLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        toastLabel.textColor = .white
-        toastLabel.textAlignment = .center
-        toastLabel.backgroundColor = UIColor(white: 0.12, alpha: 0.9)
-        toastLabel.layer.cornerRadius = 16
-        toastLabel.clipsToBounds = true
-        toastLabel.alpha = 0
-        toastLabel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(toastLabel)
+        bottomBar.addSubview(timeLabel)
+        bottomBar.addSubview(slider)
+        bottomBar.addSubview(remainingLabel)
+        bottomBar.addSubview(liveBadge)
 
         spinner.color = .white
         spinner.hidesWhenStopped = true
         spinner.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(spinner)
 
+        toastLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        toastLabel.textColor = .white
+        toastLabel.backgroundColor = UIColor.black.withAlphaComponent(0.72)
+        toastLabel.layer.cornerRadius = 16
+        toastLabel.clipsToBounds = true
+        toastLabel.textAlignment = .center
+        toastLabel.alpha = 0
+        toastLabel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(toastLabel)
+
         setupErrorCard()
 
         let safe = view.safeAreaLayoutGuide
-        let deckWidthConstraint = bottomDeck.widthAnchor.constraint(lessThanOrEqualToConstant: 640)
-        let deckLeading = bottomDeck.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 12)
-        let deckTrailing = bottomDeck.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -12)
-        let deckFill = bottomDeck.widthAnchor.constraint(equalTo: safe.widthAnchor, constant: -24)
-        deckFill.priority = .defaultHigh
-
         NSLayoutConstraint.activate([
             videoContainerView.topAnchor.constraint(equalTo: view.topAnchor),
-            videoContainerView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             videoContainerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             videoContainerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            videoContainerView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             tapBackgroundView.topAnchor.constraint(equalTo: view.topAnchor),
-            tapBackgroundView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             tapBackgroundView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tapBackgroundView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            tapBackgroundView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             topGradientView.topAnchor.constraint(equalTo: view.topAnchor),
             topGradientView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -745,255 +584,190 @@ final class NativePlayerViewController: UIViewController {
             bottomGradientView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             bottomGradientView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bottomGradientView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            bottomGradientView.heightAnchor.constraint(equalToConstant: 210),
+            bottomGradientView.heightAnchor.constraint(equalToConstant: 130),
 
-            topBar.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
-            topBar.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 14),
-            topBar.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -14),
-
-            unlockFloatingButton.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12),
-            unlockFloatingButton.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
+            topBar.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12),
+            topBar.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
+            topBar.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
 
             centerControls.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            centerControls.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -24),
+            centerControls.centerYAnchor.constraint(equalTo: view.centerYAnchor),
 
-            bottomDeck.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
-            bottomDeck.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8),
-            deckWidthConstraint,
-            deckLeading,
-            deckTrailing,
-            deckFill,
+            bottomBar.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 18),
+            bottomBar.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -18),
+            bottomBar.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -16),
+            bottomBar.heightAnchor.constraint(equalToConstant: 40),
 
-            deckStack.topAnchor.constraint(equalTo: bottomDeck.contentView.topAnchor, constant: 12),
-            deckStack.bottomAnchor.constraint(equalTo: bottomDeck.contentView.bottomAnchor, constant: -12),
-            deckStack.leadingAnchor.constraint(equalTo: bottomDeck.contentView.leadingAnchor, constant: 14),
-            deckStack.trailingAnchor.constraint(equalTo: bottomDeck.contentView.trailingAnchor, constant: -14),
+            timeLabel.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor),
+            timeLabel.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
+            timeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 48),
 
-            toastLabel.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 12),
-            toastLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            toastLabel.heightAnchor.constraint(equalToConstant: 32),
-            toastLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 140),
+            remainingLabel.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor),
+            remainingLabel.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
+            remainingLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 56),
+
+            slider.leadingAnchor.constraint(equalTo: timeLabel.trailingAnchor, constant: 10),
+            slider.trailingAnchor.constraint(equalTo: remainingLabel.leadingAnchor, constant: -10),
+            slider.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
+
+            liveBadge.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor),
+            liveBadge.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
+            liveBadge.heightAnchor.constraint(equalToConstant: 24),
 
             spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -24)
+            spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+
+            toastLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            toastLabel.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 14),
+            toastLabel.heightAnchor.constraint(equalToConstant: 32)
         ])
     }
 
     private func setupErrorCard() {
-        errorCard.backgroundColor = UIColor(white: 0.1, alpha: 0.95)
-        errorCard.layer.cornerRadius = 24
+        errorCard.backgroundColor = UIColor(red: 18 / 255, green: 18 / 255, blue: 22 / 255, alpha: 0.94)
+        errorCard.layer.cornerRadius = 22
         errorCard.layer.borderWidth = 1
-        errorCard.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        errorCard.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
         errorCard.translatesAutoresizingMaskIntoConstraints = false
         errorCard.isHidden = true
         view.addSubview(errorCard)
 
-        let icon = UIImageView(image: UIImage(systemName: "exclamationmark.triangle.fill"))
-        icon.tintColor = .systemOrange
-        icon.contentMode = .scaleAspectFit
-        icon.translatesAutoresizingMaskIntoConstraints = false
-
-        errorHeadingLabel.text = currentItem.title
         errorHeadingLabel.font = .systemFont(ofSize: 16, weight: .bold)
         errorHeadingLabel.textColor = .white
         errorHeadingLabel.textAlignment = .center
         errorHeadingLabel.numberOfLines = 2
 
-        errorMessageLabel.text = "Stream konnte nicht geöffnet werden."
+        errorMessageLabel.text = "Stream konnte nicht geöffnet werden. Server oder Verbindung prüfen."
         errorMessageLabel.font = .systemFont(ofSize: 13)
         errorMessageLabel.textColor = UIColor.white.withAlphaComponent(0.75)
         errorMessageLabel.textAlignment = .center
-        errorMessageLabel.numberOfLines = 3
+        errorMessageLabel.numberOfLines = 0
 
-        let retryBtn = makePillButton(title: "Erneut versuchen", bg: .white, fg: .black, action: #selector(retryTapped))
-        let nextBtn = makePillButton(title: "Nächste abspielen", bg: UIColor.white.withAlphaComponent(0.2), fg: .white, action: #selector(nextItemTapped))
-        nextBtn.isHidden = queue.count <= 1
-        let avBtn = makePillButton(title: "Apple AVPlayer testen", bg: UIColor.systemBlue.withAlphaComponent(0.35), fg: .white, action: #selector(openAVPlayerFallback))
-        let backBtn = makePillButton(title: "Zurück", bg: UIColor.white.withAlphaComponent(0.14), fg: .white, action: #selector(closeTapped))
+        let retryBtn = UIButton(type: .system)
+        retryBtn.setTitle("Erneut versuchen", for: .normal)
+        retryBtn.backgroundColor = .white
+        retryBtn.setTitleColor(.black, for: .normal)
+        retryBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
+        retryBtn.layer.cornerRadius = 18
+        retryBtn.contentEdgeInsets = UIEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
+        retryBtn.addTarget(self, action: #selector(retryTapped), for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [icon, errorHeadingLabel, errorMessageLabel, retryBtn, nextBtn, avBtn, backBtn])
+        let avBtn = UIButton(type: .system)
+        avBtn.setTitle("Apple Player testen", for: .normal)
+        avBtn.backgroundColor = UIColor.white.withAlphaComponent(0.16)
+        avBtn.setTitleColor(.white, for: .normal)
+        avBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        avBtn.layer.cornerRadius = 18
+        avBtn.contentEdgeInsets = UIEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
+        avBtn.addTarget(self, action: #selector(openAVPlayerFallback), for: .touchUpInside)
+
+        let backBtn = UIButton(type: .system)
+        backBtn.setTitle("Zurück", for: .normal)
+        backBtn.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+        backBtn.setTitleColor(.white, for: .normal)
+        backBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        backBtn.layer.cornerRadius = 18
+        backBtn.contentEdgeInsets = UIEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
+        backBtn.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+
+        let btnRow = UIStackView(arrangedSubviews: [retryBtn, avBtn, backBtn])
+        btnRow.axis = .horizontal
+        btnRow.spacing = 8
+        btnRow.distribution = .fillEqually
+
+        let stack = UIStackView(arrangedSubviews: [errorHeadingLabel, errorMessageLabel, btnRow])
         stack.axis = .vertical
-        stack.spacing = 9
-        stack.alignment = .fill
+        stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
         errorCard.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            icon.heightAnchor.constraint(equalToConstant: 30),
             errorCard.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             errorCard.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            errorCard.widthAnchor.constraint(equalToConstant: 305),
-            stack.topAnchor.constraint(equalTo: errorCard.topAnchor, constant: 18),
-            stack.bottomAnchor.constraint(equalTo: errorCard.bottomAnchor, constant: -18),
+            errorCard.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+            errorCard.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
+            errorCard.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
+            stack.topAnchor.constraint(equalTo: errorCard.topAnchor, constant: 20),
+            stack.bottomAnchor.constraint(equalTo: errorCard.bottomAnchor, constant: -20),
             stack.leadingAnchor.constraint(equalTo: errorCard.leadingAnchor, constant: 18),
             stack.trailingAnchor.constraint(equalTo: errorCard.trailingAnchor, constant: -18)
         ])
     }
 
-    // MARK: - Button Builders
-
-    private func makeCircleIconButton(systemName: String, size: CGFloat, pointSize: CGFloat, action: Selector) -> UIButton {
+    private func makeGlassIconButton(systemName: String, action: Selector) -> UIButton {
         let btn = UIButton(type: .system)
-        configureCircleIconButton(btn, systemName: systemName, size: size, pointSize: pointSize, action: action)
+        btn.setImage(UIImage(systemName: systemName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
+        styleGlassButton(btn)
+        btn.addTarget(self, action: action, for: .touchUpInside)
         return btn
     }
 
-    private func configureCircleIconButton(_ btn: UIButton, systemName: String, size: CGFloat, pointSize: CGFloat, action: Selector) {
-        let cfg = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
-        btn.setImage(UIImage(systemName: systemName, withConfiguration: cfg), for: .normal)
+    private func styleGlassButton(_ btn: UIButton) {
         btn.tintColor = .white
-        btn.backgroundColor = UIColor.black.withAlphaComponent(0.5)
-        btn.layer.cornerRadius = size / 2
-        btn.layer.borderWidth = 1
-        btn.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        btn.backgroundColor = UIColor.white.withAlphaComponent(0.16)
+        btn.layer.cornerRadius = 19
         btn.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            btn.widthAnchor.constraint(equalToConstant: 38),
+            btn.heightAnchor.constraint(equalToConstant: 38)
+        ])
+    }
+
+    private func configureCenterButton(_ btn: UIButton, systemName: String, size: CGFloat, pointSize: CGFloat, action: Selector) {
+        btn.setImage(UIImage(systemName: systemName, withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)), for: .normal)
+        btn.tintColor = .white
+        btn.backgroundColor = UIColor.white.withAlphaComponent(0.16)
+        btn.layer.cornerRadius = size / 2
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        btn.addTarget(self, action: action, for: .touchUpInside)
         NSLayoutConstraint.activate([
             btn.widthAnchor.constraint(equalToConstant: size),
             btn.heightAnchor.constraint(equalToConstant: size)
         ])
-        btn.addTarget(self, action: action, for: .touchUpInside)
     }
 
-    private func configureDeckIconButton(_ btn: UIButton, systemName: String, action: Selector) {
-        let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
-        btn.setImage(UIImage(systemName: systemName, withConfiguration: cfg), for: .normal)
-        btn.tintColor = .white
-        btn.backgroundColor = UIColor.white.withAlphaComponent(0.14)
-        btn.layer.cornerRadius = 19
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            btn.widthAnchor.constraint(equalToConstant: 40),
-            btn.heightAnchor.constraint(equalToConstant: 38)
-        ])
-        btn.addTarget(self, action: action, for: .touchUpInside)
-    }
+    // MARK: - HUD Visibility & Gestures
 
-    private func configureFeatureChip(_ btn: UIButton, systemName: String, title: String, action: Selector) {
-        let cfg = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
-        btn.setImage(UIImage(systemName: systemName, withConfiguration: cfg), for: .normal)
-        btn.setTitle(" \(title)", for: .normal)
-        btn.tintColor = .white
-        btn.setTitleColor(.white, for: .normal)
-        btn.titleLabel?.font = .systemFont(ofSize: 11, weight: .semibold)
-        btn.titleLabel?.lineBreakMode = .byTruncatingTail
-        btn.backgroundColor = UIColor.white.withAlphaComponent(0.12)
-        btn.layer.cornerRadius = 15
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        btn.heightAnchor.constraint(equalToConstant: 32).isActive = true
-        btn.addTarget(self, action: action, for: .touchUpInside)
-    }
-
-    private func makePillButton(title: String, bg: UIColor, fg: UIColor, action: Selector) -> UIButton {
-        let btn = UIButton(type: .system)
-        btn.setTitle(title, for: .normal)
-        btn.setTitleColor(fg, for: .normal)
-        btn.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-        btn.backgroundColor = bg
-        btn.layer.cornerRadius = 20
-        btn.heightAnchor.constraint(equalToConstant: 42).isActive = true
-        btn.addTarget(self, action: action, for: .touchUpInside)
-        return btn
-    }
-
-    // MARK: - HUD Visibility & Toast
-
-    private func setHudViewsHidden(_ hidden: Bool) {
-        topBar.isHidden = hidden
-        centerControls.isHidden = hidden
-        bottomDeck.isHidden = hidden
+    private func setHudHidden(_ hidden: Bool) {
         topGradientView.isHidden = hidden
         bottomGradientView.isHidden = hidden
+        topBar.isHidden = hidden
+        centerControls.isHidden = hidden
+        bottomBar.isHidden = hidden
     }
 
     private func showControls(autoHide: Bool) {
-        if isLocked {
-            unlockFloatingButton.isHidden = false
-            unlockFloatingButton.alpha = 1
-            scheduleHideControls()
-            return
-        }
         controlsVisible = true
-        setHudViewsHidden(false)
+        setHudHidden(false)
         UIView.animate(withDuration: 0.2) {
-            self.topBar.alpha = 1
-            self.centerControls.alpha = 1
-            self.bottomDeck.alpha = 1
             self.topGradientView.alpha = 1
             self.bottomGradientView.alpha = 1
+            self.topBar.alpha = 1
+            self.centerControls.alpha = 1
+            self.bottomBar.alpha = 1
         }
-        if autoHide {
-            scheduleHideControls()
-        } else {
-            hideTimer?.invalidate()
-        }
+        if autoHide { scheduleHideControls() } else { hideTimer?.invalidate() }
     }
 
     private func hideControlsAnimated() {
-        hideTimer?.invalidate()
-        if isLocked {
-            UIView.animate(withDuration: 0.22, animations: {
-                self.unlockFloatingButton.alpha = 0
-            }, completion: { _ in
-                if self.isLocked { self.unlockFloatingButton.isHidden = true }
-            })
-            return
-        }
         controlsVisible = false
+        hideTimer?.invalidate()
         UIView.animate(withDuration: 0.22, animations: {
-            self.topBar.alpha = 0
-            self.centerControls.alpha = 0
-            self.bottomDeck.alpha = 0
             self.topGradientView.alpha = 0
             self.bottomGradientView.alpha = 0
-        }, completion: { _ in
+            self.topBar.alpha = 0
+            self.centerControls.alpha = 0
+            self.bottomBar.alpha = 0
+        }) { _ in
             if !self.controlsVisible {
-                self.setHudViewsHidden(true)
+                self.setHudHidden(true)
             }
-        })
-    }
-
-    @objc private func backgroundTapped() {
-        guard errorCard.isHidden else { return }
-        if isLocked {
-            if unlockFloatingButton.isHidden || unlockFloatingButton.alpha < 0.5 {
-                showControls(autoHide: true)
-            } else {
-                hideControlsAnimated()
-            }
-            return
         }
-        if controlsVisible {
-            hideControlsAnimated()
-        } else {
-            showControls(autoHide: true)
-        }
-    }
-
-    @objc private func backgroundDoubleTapped(_ gesture: UITapGestureRecognizer) {
-        guard !isLocked, !currentItem.isLive, errorCard.isHidden else { return }
-        let pt = gesture.location(in: view)
-        if pt.x < view.bounds.width * 0.42 {
-            rewind10Tapped()
-        } else if pt.x > view.bounds.width * 0.58 {
-            forward10Tapped()
-        } else {
-            playPauseTapped()
-        }
-    }
-
-    @objc private func handleSwipeUp() {
-        guard !isLocked, currentItem.isLive, queue.count > 1 else { return }
-        nextItemTapped()
-    }
-
-    @objc private func handleSwipeDown() {
-        guard !isLocked, currentItem.isLive, queue.count > 1 else { return }
-        prevItemTapped()
     }
 
     private func scheduleHideControls() {
         hideTimer?.invalidate()
-        hideTimer = Timer.scheduledTimer(withTimeInterval: 6.5, repeats: false) { [weak self] _ in
+        hideTimer = Timer.scheduledTimer(withTimeInterval: 4.5, repeats: false) { [weak self] _ in
             guard let self = self else { return }
             let playing = self.mediaPlayer?.isPlaying ?? false
             guard playing, !self.isScrubbing, self.presentedViewController == nil, self.errorCard.isHidden else { return }
@@ -1001,120 +775,100 @@ final class NativePlayerViewController: UIViewController {
         }
     }
 
-    private func showToast(_ text: String) {
-        toastTimer?.invalidate()
-        toastLabel.text = "   \(text)   "
-        UIView.animate(withDuration: 0.16) {
-            self.toastLabel.alpha = 1
+    @objc private func backgroundTapped() {
+        if controlsVisible { hideControlsAnimated() } else { showControls(autoHide: true) }
+    }
+
+    @objc private func backgroundDoubleTapped(_ gesture: UITapGestureRecognizer) {
+        guard !currentItem.isLive else {
+            playPauseTapped()
+            return
         }
-        toastTimer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: false) { [weak self] _ in
-            UIView.animate(withDuration: 0.25) {
-                self?.toastLabel.alpha = 0
-            }
+        let x = gesture.location(in: view).x
+        if x < view.bounds.width * 0.4 {
+            rewindTapped()
+        } else if x > view.bounds.width * 0.6 {
+            forwardTapped()
+        } else {
+            playPauseTapped()
         }
     }
 
-    // MARK: - Transport & Feature Actions
+    @objc private func handleSwipeUp() {
+        guard currentItem.isLive, queue.count > 1 else { return }
+        nextTapped()
+    }
+
+    @objc private func handleSwipeDown() {
+        guard currentItem.isLive, queue.count > 1 else { return }
+        prevTapped()
+    }
+
+    private func showToast(_ text: String) {
+        toastTimer?.invalidate()
+        toastLabel.text = "   \(text)   "
+        UIView.animate(withDuration: 0.16) { self.toastLabel.alpha = 1 }
+        toastTimer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: false) { [weak self] _ in
+            UIView.animate(withDuration: 0.25) { self?.toastLabel.alpha = 0 }
+        }
+    }
+
+    // MARK: - Actions
 
     @objc private func playPauseTapped() {
         guard let player = mediaPlayer else { return }
         if player.isPlaying {
             player.pause()
-            updatePlayPauseIcons(isPlaying: false)
-            showToast("Pause")
+            updatePlayPauseIcon(isPlaying: false)
             showControls(autoHide: false)
         } else {
             player.play()
-            updatePlayPauseIcons(isPlaying: true)
-            showToast("Wiedergabe")
+            updatePlayPauseIcon(isPlaying: true)
             showControls(autoHide: true)
         }
+        refreshNowPlaying()
     }
 
-    @objc private func rewind10Tapped() {
+    @objc private func rewindTapped() {
         guard !currentItem.isLive else { return }
         mediaPlayer?.jump(by: -10)
-        showToast("⏪ -10 Sek.")
+        showToast("-10s")
         showControls(autoHide: true)
     }
 
-    @objc private func forward10Tapped() {
+    @objc private func forwardTapped() {
         guard !currentItem.isLive else { return }
         mediaPlayer?.jump(by: 10)
-        showToast("+10 Sek. ⏩")
+        showToast("+10s")
         showControls(autoHide: true)
     }
 
-    @objc private func rewind30Tapped() {
-        guard !currentItem.isLive else { return }
-        mediaPlayer?.jump(by: -30)
-        showToast("⏪ -30 Sek.")
-        showControls(autoHide: true)
-    }
-
-    @objc private func forward30Tapped() {
-        guard !currentItem.isLive else { return }
-        mediaPlayer?.jump(by: 30)
-        showToast("+30 Sek. ⏩")
-        showControls(autoHide: true)
-    }
-
-    @objc private func prevItemTapped() {
+    @objc private func prevTapped() {
         guard queue.count > 1 else { return }
         reportCurrentProgressIfNeeded()
         if currentItem.isLive {
             currentIndex = (currentIndex - 1 + queue.count) % queue.count
-        } else {
-            guard currentIndex > 0 else { return }
+        } else if currentIndex > 0 {
             currentIndex -= 1
+        } else {
+            return
         }
         loadCurrentItem(useSavedStartPosition: false)
-        showToast("⏮ \(currentItem.title)")
+        showToast(currentItem.title)
     }
 
-    @objc private func nextItemTapped() {
+    @objc private func nextTapped() {
         guard queue.count > 1 else { return }
         reportCurrentProgressIfNeeded()
         if currentItem.isLive {
             currentIndex = (currentIndex + 1) % queue.count
-        } else {
-            guard currentIndex + 1 < queue.count else { return }
+        } else if currentIndex + 1 < queue.count {
             currentIndex += 1
+        } else {
+            return
         }
         loadCurrentItem(useSavedStartPosition: false)
-        showToast("⏭ \(currentItem.title)")
-    }
-
-    @objc private func queueTapped() {
-        guard queue.count > 1 else { return }
-        hideTimer?.invalidate()
-        let heading = currentItem.isLive ? "Sender wechseln" : "Folge / Titel wählen"
-        let sheet = UIAlertController(title: heading, message: nil, preferredStyle: .actionSheet)
-        let windowStart = max(0, currentIndex - 25)
-        let windowEnd = min(queue.count, windowStart + 60)
-        for idx in windowStart..<windowEnd {
-            let entry = queue[idx]
-            let prefix = idx == currentIndex ? "▶ " : ""
-            let label = entry.subtitle.isEmpty ? "\(prefix)\(entry.title)" : "\(prefix)\(entry.title) · \(entry.subtitle)"
-            sheet.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in
-                guard let self = self else { return }
-                if idx != self.currentIndex {
-                    self.reportCurrentProgressIfNeeded()
-                    self.currentIndex = idx
-                    self.loadCurrentItem(useSavedStartPosition: false)
-                } else {
-                    self.scheduleHideControls()
-                }
-            })
-        }
-        sheet.addAction(UIAlertAction(title: "Abbrechen", style: .cancel) { [weak self] _ in
-            self?.scheduleHideControls()
-        })
-        if let pop = sheet.popoverPresentationController {
-            pop.sourceView = queueButton
-            pop.sourceRect = queueButton.bounds
-        }
-        present(sheet, animated: true)
+        showToast(currentItem.title)
     }
 
     @objc private func sliderTouchDown() {
@@ -1137,93 +891,10 @@ final class NativePlayerViewController: UIViewController {
         scheduleHideControls()
     }
 
-    @objc private func muteTapped() {
-        isMuted.toggle()
-        applyMuteState()
-        showToast(isMuted ? "Stumm" : "Ton ein")
-        showControls(autoHide: true)
-    }
-
-    private func applyMuteState() {
-        mediaPlayer?.isMuted = isMuted
-        let iconName = isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill"
-        let cfg = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
-        muteButton.setImage(UIImage(systemName: iconName, withConfiguration: cfg), for: .normal)
-        muteButton.setTitle(isMuted ? " Stumm" : " Ton", for: .normal)
-    }
-
-    @objc private func speedTapped() {
-        guard !currentItem.isLive else { return }
-        hideTimer?.invalidate()
-        let rates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
-        let sheet = UIAlertController(title: "Wiedergabegeschwindigkeit", message: nil, preferredStyle: .actionSheet)
-        for r in rates {
-            let lbl = r == 1.0 ? "1.0× (Normal)" : String(format: "%.2g×", r)
-            let prefix = abs(currentRate - r) < 0.01 ? "✓ " : ""
-            sheet.addAction(UIAlertAction(title: "\(prefix)\(lbl)", style: .default) { [weak self] _ in
-                guard let self = self else { return }
-                self.currentRate = r
-                self.mediaPlayer?.rate = r
-                let shortLbl = String(format: "%.2g×", r)
-                self.speedButton.setTitle(" \(shortLbl)", for: .normal)
-                self.showToast("Geschwindigkeit: \(shortLbl)")
-                self.scheduleHideControls()
-            })
-        }
-        sheet.addAction(UIAlertAction(title: "Abbrechen", style: .cancel) { [weak self] _ in
-            self?.scheduleHideControls()
-        })
-        if let pop = sheet.popoverPresentationController {
-            pop.sourceView = speedButton
-            pop.sourceRect = speedButton.bounds
-        }
-        present(sheet, animated: true)
-    }
-
     @objc private func zoomTapped() {
-        zoomStep = (zoomStep + 1) % 3
-        applyZoomScale()
-        let label: String
-        switch zoomStep {
-        case 1: label = "Zoom (Füllen)"
-        case 2: label = "Vollbild (Füllen)"
-        default: label = "Einpassen (Original)"
-        }
-        showToast("Bildformat: \(label)")
-        showControls(autoHide: true)
-    }
-
-    private func applyZoomScale() {
-        let fill: Bool
-        let shortTitle: String
-        switch zoomStep {
-        case 1:
-            fill = true
-            shortTitle = "Zoom"
-        case 2:
-            fill = true
-            shortTitle = "Voll"
-        default:
-            fill = false
-            shortTitle = "Format"
-        }
-        mediaPlayer?.setFill(fill)
-        zoomButton.setTitle(" \(shortTitle)", for: .normal)
-    }
-
-    @objc private func lockTapped() {
-        isLocked = true
-        setHudViewsHidden(true)
-        unlockFloatingButton.isHidden = false
-        unlockFloatingButton.alpha = 1
-        showToast("Touch-Steuerung gesperrt")
-        scheduleHideControls()
-    }
-
-    @objc private func unlockTapped() {
-        isLocked = false
-        unlockFloatingButton.isHidden = true
-        showToast("Entsperrt")
+        zoomFill.toggle()
+        mediaPlayer?.setFill(zoomFill)
+        showToast(zoomFill ? "Bildformat: Füllen" : "Bildformat: Einpassen")
         showControls(autoHide: true)
     }
 
@@ -1231,11 +902,7 @@ final class NativePlayerViewController: UIViewController {
         guard let player = mediaPlayer else { return }
         hideTimer?.invalidate()
         let tracks = player.audioTracks()
-
-        let sheet = UIAlertController(title: "Tonspur wählen", message: nil, preferredStyle: .actionSheet)
-        if tracks.isEmpty {
-            sheet.message = "Keine alternativen Tonspuren im Stream gemeldet."
-        }
+        let sheet = UIAlertController(title: "Tonspur wählen", message: tracks.isEmpty ? "Keine alternativen Tonspuren gemeldet." : nil, preferredStyle: .actionSheet)
         for t in tracks {
             let prefix = t.selected ? "✓ " : ""
             sheet.addAction(UIAlertAction(title: "\(prefix)\(t.name)", style: .default) { [weak self] _ in
@@ -1248,8 +915,8 @@ final class NativePlayerViewController: UIViewController {
             self?.scheduleHideControls()
         })
         if let pop = sheet.popoverPresentationController {
-            pop.sourceView = audioTrackButton
-            pop.sourceRect = audioTrackButton.bounds
+            pop.sourceView = audioButton
+            pop.sourceRect = audioButton.bounds
         }
         present(sheet, animated: true)
     }
@@ -1259,10 +926,8 @@ final class NativePlayerViewController: UIViewController {
         hideTimer?.invalidate()
         let tracks = player.subtitleTracks()
         let anySelected = tracks.contains { $0.selected }
-
         let sheet = UIAlertController(title: "Untertitel wählen", message: nil, preferredStyle: .actionSheet)
-        let offPrefix = anySelected ? "" : "✓ "
-        sheet.addAction(UIAlertAction(title: "\(offPrefix)Aus", style: .default) { [weak self] _ in
+        sheet.addAction(UIAlertAction(title: "\(anySelected ? "" : "✓ ")Aus", style: .default) { [weak self] _ in
             self?.mediaPlayer?.disableSubtitles()
             self?.showToast("Untertitel: Aus")
             self?.scheduleHideControls()
@@ -1279,8 +944,8 @@ final class NativePlayerViewController: UIViewController {
             self?.scheduleHideControls()
         })
         if let pop = sheet.popoverPresentationController {
-            pop.sourceView = subtitleTrackButton
-            pop.sourceRect = subtitleTrackButton.bounds
+            pop.sourceView = subtitleButton
+            pop.sourceRect = subtitleButton.bounds
         }
         present(sheet, animated: true)
     }
@@ -1319,16 +984,9 @@ final class NativePlayerViewController: UIViewController {
         dismiss(animated: true)
     }
 
-    private func updatePlayPauseIcons(isPlaying: Bool) {
-        let iconName = isPlaying ? "pause.fill" : "play.fill"
-        centerPlayPauseButton.setImage(
-            UIImage(systemName: iconName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .bold)),
-            for: .normal
-        )
-        bottomPlayPauseButton.setImage(
-            UIImage(systemName: iconName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .bold)),
-            for: .normal
-        )
+    private func updatePlayPauseIcon(isPlaying: Bool) {
+        let name = isPlaying ? "pause.fill" : "play.fill"
+        playPauseButton.setImage(UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 30, weight: .bold)), for: .normal)
     }
 
     private static func formatSeconds(_ totalSec: Int) -> String {
@@ -1339,7 +997,7 @@ final class NativePlayerViewController: UIViewController {
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%02d:%02d", m, sec)
     }
 
-    // MARK: - KSPlayer engine callbacks
+    // MARK: - KSPlayer Callbacks
 
     private func handleEngineState(_ state: EngineState) {
         guard let player = mediaPlayer else { return }
@@ -1349,7 +1007,7 @@ final class NativePlayerViewController: UIViewController {
         case .playing:
             spinner.stopAnimating()
             errorCard.isHidden = true
-            updatePlayPauseIcons(isPlaying: true)
+            updatePlayPauseIcon(isPlaying: true)
             let item = currentItem
             if !didApplyInitialSeek && !item.isLive && item.startPosition > 0.02 && item.startPosition < 0.94 && player.isSeekable && player.lengthMs > 0 {
                 didApplyInitialSeek = true
@@ -1358,7 +1016,7 @@ final class NativePlayerViewController: UIViewController {
             scheduleHideControls()
         case .paused:
             spinner.stopAnimating()
-            updatePlayPauseIcons(isPlaying: false)
+            updatePlayPauseIcon(isPlaying: false)
             hideTimer?.invalidate()
         case .ended:
             spinner.stopAnimating()
@@ -1368,17 +1026,14 @@ final class NativePlayerViewController: UIViewController {
                 if autoPlayNext && currentIndex + 1 < queue.count {
                     currentIndex += 1
                     loadCurrentItem(useSavedStartPosition: false)
-                    showToast("⏭ Nächste: \(currentItem.title)")
+                    showToast("Nächste: \(currentItem.title)")
                 } else {
                     closeTapped()
                 }
             }
         case .error:
             spinner.stopAnimating()
-            errorMessageLabel.text = "Stream konnte von KSPlayer nicht geöffnet werden. Server oder Verbindung prüfen."
             errorCard.isHidden = false
-            isLocked = false
-            unlockFloatingButton.isHidden = true
             showControls(autoHide: false)
         }
         refreshNowPlaying()
@@ -1406,7 +1061,6 @@ final class NativePlayerViewController: UIViewController {
     }
 }
 
-/// Gradient backdrop that never intercepts touch events.
 private final class GradientPassthroughView: UIView {
     override class var layerClass: AnyClass { CAGradientLayer.self }
 
@@ -1414,11 +1068,11 @@ private final class GradientPassthroughView: UIView {
         super.init(frame: .zero)
         isUserInteractionEnabled = false
         guard let grad = layer as? CAGradientLayer else { return }
-        if topToBottom {
-            grad.colors = [UIColor.black.withAlphaComponent(0.82).cgColor, UIColor.clear.cgColor]
-        } else {
-            grad.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.88).cgColor]
-        }
+        grad.colors = topToBottom
+            ? [UIColor.black.withAlphaComponent(0.75).cgColor, UIColor.clear.cgColor]
+            : [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.82).cgColor]
+        grad.startPoint = CGPoint(x: 0.5, y: 0.0)
+        grad.endPoint = CGPoint(x: 0.5, y: 1.0)
     }
 
     required init?(coder: NSCoder) {
