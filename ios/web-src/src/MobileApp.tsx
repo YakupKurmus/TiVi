@@ -506,12 +506,13 @@ export default function MobileApp() {
     if (nativePlay) {
       const pool = list.length ? list : channels;
       const fullIdx = Math.max(0, pool.findIndex((ch) => ch.id === c.id));
-      const start = Math.max(0, fullIdx - 120);
-      const slice = pool.slice(start, start + 240);
+      const start = Math.max(0, fullIdx - 400);
+      const slice = pool.slice(start, start + 800);
       const queue = slice.map((ch) => ({
         url: ch.streamUrl,
         title: `#${ch.number} ${ch.name}`,
         subtitle: ch.show ?? ch.group,
+        group: ch.group || 'Allgemein',
         live: true,
         itemId: ch.id,
         episodeId: '',
@@ -1157,7 +1158,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.10.1 (Build 201) · Multi-Plattform &amp; VLCKit
+              <Tv size={14} /> TiVi v1.10.2 (Build 202) · Multi-Plattform &amp; VLCKit
             </p>
           </div>
         )}

@@ -7,6 +7,7 @@ struct NativeQueueItem {
     let url: URL
     let title: String
     let subtitle: String
+    let group: String
     let isLive: Bool
     let itemId: String
     let episodeId: String
@@ -14,8 +15,8 @@ struct NativeQueueItem {
 }
 
 /// Native full-screen iOS video player backed by Hybrid KSPlayer (AVPlayer for HLS/MP4 + FFmpeg/Metal for MKV/TS),
-/// with original clean HUD layout, AirPlay, Chromecast, Bluetooth/AirPods remote control & background audio.
-final class NativePlayerViewController: UIViewController {
+/// with original clean HUD layout, transparent glass Live-TV playlist overlay, AirPlay, Chromecast, Bluetooth & background audio.
+final class NativePlayerViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
     private var queue: [NativeQueueItem]
     private var currentIndex: Int
     private let autoPlayNext: Bool
@@ -42,9 +43,22 @@ final class NativePlayerViewController: UIViewController {
     private let topBar = UIStackView()
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
+    private let listButton = UIButton(type: .system)
     private let audioButton = UIButton(type: .system)
     private let subtitleButton = UIButton(type: .system)
     private let zoomButton = UIButton(type: .system)
+
+    // Transparent frosted-glass playlist overlay (Groups + Channels)
+    private let playlistBackdrop = UIView()
+    private let playlistGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let playlistHeaderLabel = UILabel()
+    private let groupScrollView = UIScrollView()
+    private let groupStackView = UIStackView()
+    private let playlistTableView = UITableView(frame: .zero, style: .plain)
+    private var availableGroups: [String] = ["Alle"]
+    private var selectedGroup: String = "Alle"
+    private var filteredIndices: [Int] = []
+    private var isPlaylistVisible = false
 
     private let centerControls = UIStackView()
     private let prevButton = UIButton(type: .system)
@@ -133,12 +147,14 @@ final class NativePlayerViewController: UIViewController {
         } catch {
             // Best effort
         }
-        UIApplication.shared.beginReceivingRemoteControlEvents()
         setupRemoteCommands()
         registerSystemObservers()
     }
 
     private func setupRemoteCommands() {
+        for (cmd, token) in remoteTargets { cmd.removeTarget(token) }
+        remoteTargets.removeAll()
+
         let cc = MPRemoteCommandCenter.shared()
         func bind(_ cmd: MPRemoteCommand, _ action: @escaping () -> Void) {
             cmd.isEnabled = true
@@ -189,7 +205,6 @@ final class NativePlayerViewController: UIViewController {
         for (cmd, token) in remoteTargets { cmd.removeTarget(token) }
         remoteTargets.removeAll()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        UIApplication.shared.endReceivingRemoteControlEvents()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -384,8 +399,11 @@ final class NativePlayerViewController: UIViewController {
         swipeUp.direction = .up
         let swipeDown = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeDown))
         swipeDown.direction = .down
+        let swipeRight = UISwipeGestureRecognizer(target: self, action: #selector(playlistButtonTapped))
+        swipeRight.direction = .right
         tapBackgroundView.addGestureRecognizer(swipeUp)
         tapBackgroundView.addGestureRecognizer(swipeDown)
+        tapBackgroundView.addGestureRecognizer(swipeRight)
 
         // 3. Soft gradients
         topGradientView.translatesAutoresizingMaskIntoConstraints = false
@@ -393,8 +411,12 @@ final class NativePlayerViewController: UIViewController {
         view.addSubview(topGradientView)
         view.addSubview(bottomGradientView)
 
-        // 4. Original Top Bar: Close + Title/Subtitle + Audio + Subtitles + Zoom + AirPlay + Chromecast
+        // 4. Original Top Bar: Close + Title/Subtitle + List + Audio + Subtitles + Zoom + AirPlay + Chromecast
         let closeBtn = makeGlassIconButton(systemName: "xmark", action: #selector(closeTapped))
+
+        listButton.setImage(UIImage(systemName: "list.bullet"), for: .normal)
+        styleGlassButton(listButton)
+        listButton.addTarget(self, action: #selector(playlistButtonTapped), for: .touchUpInside)
 
         audioButton.setImage(UIImage(systemName: "speaker.wave.2.fill"), for: .normal)
         styleGlassButton(audioButton)
@@ -473,6 +495,7 @@ final class NativePlayerViewController: UIViewController {
         topBar.translatesAutoresizingMaskIntoConstraints = false
         topBar.addArrangedSubview(closeBtn)
         topBar.addArrangedSubview(titleStack)
+        topBar.addArrangedSubview(listButton)
         topBar.addArrangedSubview(audioButton)
         topBar.addArrangedSubview(subtitleButton)
         topBar.addArrangedSubview(zoomButton)
@@ -563,6 +586,7 @@ final class NativePlayerViewController: UIViewController {
         view.addSubview(toastLabel)
 
         setupErrorCard()
+        setupPlaylistOverlay()
 
         let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
@@ -1058,6 +1082,251 @@ final class NativePlayerViewController: UIViewController {
             }
             if Int(player.currentTime) % 5 == 0 { refreshNowPlaying() }
         }
+    }
+
+    // MARK: - Transparent Glass Playlist Overlay (Groups + Channels)
+
+    private func setupPlaylistOverlay() {
+        playlistBackdrop.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+        playlistBackdrop.alpha = 0
+        playlistBackdrop.isHidden = true
+        playlistBackdrop.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(playlistBackdrop)
+
+        let bgTap = UITapGestureRecognizer(target: self, action: #selector(closePlaylistOverlay))
+        bgTap.cancelsTouchesInView = false
+        let backdropTapView = UIView()
+        backdropTapView.backgroundColor = .clear
+        backdropTapView.translatesAutoresizingMaskIntoConstraints = false
+        backdropTapView.addGestureRecognizer(bgTap)
+        playlistBackdrop.addSubview(backdropTapView)
+
+        playlistGlass.layer.cornerRadius = 24
+        playlistGlass.layer.borderWidth = 1
+        playlistGlass.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
+        playlistGlass.clipsToBounds = true
+        playlistGlass.translatesAutoresizingMaskIntoConstraints = false
+        playlistBackdrop.addSubview(playlistGlass)
+
+        let content = playlistGlass.contentView
+
+        playlistHeaderLabel.text = "Senderliste"
+        playlistHeaderLabel.font = .systemFont(ofSize: 18, weight: .bold)
+        playlistHeaderLabel.textColor = .white
+
+        let closeOverlayBtn = makeGlassIconButton(systemName: "xmark", action: #selector(closePlaylistOverlay))
+        let headerRow = UIStackView(arrangedSubviews: [playlistHeaderLabel, closeOverlayBtn])
+        headerRow.axis = .horizontal
+        headerRow.alignment = .center
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(headerRow)
+
+        groupScrollView.showsHorizontalScrollIndicator = false
+        groupScrollView.translatesAutoresizingMaskIntoConstraints = false
+        groupStackView.axis = .horizontal
+        groupStackView.spacing = 8
+        groupStackView.translatesAutoresizingMaskIntoConstraints = false
+        groupScrollView.addSubview(groupStackView)
+        content.addSubview(groupScrollView)
+
+        playlistTableView.backgroundColor = .clear
+        playlistTableView.separatorColor = UIColor.white.withAlphaComponent(0.08)
+        playlistTableView.separatorInset = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
+        playlistTableView.dataSource = self
+        playlistTableView.delegate = self
+        playlistTableView.rowHeight = 56
+        playlistTableView.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(playlistTableView)
+
+        let safe = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            playlistBackdrop.topAnchor.constraint(equalTo: view.topAnchor),
+            playlistBackdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            playlistBackdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            playlistBackdrop.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            backdropTapView.topAnchor.constraint(equalTo: playlistBackdrop.topAnchor),
+            backdropTapView.leadingAnchor.constraint(equalTo: playlistBackdrop.leadingAnchor),
+            backdropTapView.trailingAnchor.constraint(equalTo: playlistBackdrop.trailingAnchor),
+            backdropTapView.bottomAnchor.constraint(equalTo: playlistBackdrop.bottomAnchor),
+
+            playlistGlass.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12),
+            playlistGlass.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -12),
+            playlistGlass.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
+            playlistGlass.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.44).withPriority(.defaultHigh),
+            playlistGlass.widthAnchor.constraint(greaterThanOrEqualToConstant: 290),
+            playlistGlass.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+            playlistGlass.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -12),
+
+            headerRow.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
+            headerRow.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            headerRow.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+
+            groupScrollView.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 10),
+            groupScrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            groupScrollView.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            groupScrollView.heightAnchor.constraint(equalToConstant: 34),
+
+            groupStackView.topAnchor.constraint(equalTo: groupScrollView.contentLayoutGuide.topAnchor),
+            groupStackView.bottomAnchor.constraint(equalTo: groupScrollView.contentLayoutGuide.bottomAnchor),
+            groupStackView.leadingAnchor.constraint(equalTo: groupScrollView.contentLayoutGuide.leadingAnchor),
+            groupStackView.trailingAnchor.constraint(equalTo: groupScrollView.contentLayoutGuide.trailingAnchor),
+            groupStackView.heightAnchor.constraint(equalTo: groupScrollView.frameLayoutGuide.heightAnchor),
+
+            playlistTableView.topAnchor.constraint(equalTo: groupScrollView.bottomAnchor, constant: 10),
+            playlistTableView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            playlistTableView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            playlistTableView.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+        ])
+    }
+
+    @objc private func playlistButtonTapped() {
+        guard queue.count > 1 else { return }
+        if isPlaylistVisible {
+            closePlaylistOverlay()
+        } else {
+            openPlaylistOverlay()
+        }
+    }
+
+    private func openPlaylistOverlay() {
+        isPlaylistVisible = true
+        hideTimer?.invalidate()
+
+        var seen = Set<String>()
+        var groups = ["Alle"]
+        for item in queue where !item.group.isEmpty {
+            if seen.insert(item.group).inserted {
+                groups.append(item.group)
+            }
+        }
+        availableGroups = groups
+        if !availableGroups.contains(selectedGroup) {
+            selectedGroup = "Alle"
+        }
+        rebuildGroupChips()
+        applyGroupFilter()
+
+        playlistBackdrop.isHidden = false
+        playlistGlass.transform = CGAffineTransform(translationX: -28, y: 0)
+        UIView.animate(withDuration: 0.22, delay: 0, options: .curveEaseOut) {
+            self.playlistBackdrop.alpha = 1
+            self.playlistGlass.transform = .identity
+        }
+
+        if let row = filteredIndices.firstIndex(of: currentIndex) {
+            playlistTableView.scrollToRow(at: IndexPath(row: row, section: 0), at: .middle, animated: false)
+        }
+    }
+
+    @objc private func closePlaylistOverlay() {
+        guard isPlaylistVisible else { return }
+        isPlaylistVisible = false
+        UIView.animate(withDuration: 0.18, animations: {
+            self.playlistBackdrop.alpha = 0
+            self.playlistGlass.transform = CGAffineTransform(translationX: -24, y: 0)
+        }) { _ in
+            self.playlistBackdrop.isHidden = true
+            self.playlistGlass.transform = .identity
+        }
+        scheduleHideControls()
+    }
+
+    private func rebuildGroupChips() {
+        for v in groupStackView.arrangedSubviews {
+            groupStackView.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        groupScrollView.isHidden = availableGroups.count <= 1
+        for (idx, grp) in availableGroups.enumerated() {
+            let btn = UIButton(type: .system)
+            btn.tag = idx
+            btn.setTitle("  \(grp)  ", for: .normal)
+            btn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+            btn.layer.cornerRadius = 15
+            let active = (grp == selectedGroup)
+            btn.backgroundColor = active ? .white : UIColor.white.withAlphaComponent(0.14)
+            btn.setTitleColor(active ? .black : .white, for: .normal)
+            btn.addTarget(self, action: #selector(groupChipTapped(_:)), for: .touchUpInside)
+            groupStackView.addArrangedSubview(btn)
+        }
+    }
+
+    @objc private func groupChipTapped(_ sender: UIButton) {
+        guard sender.tag >= 0 && sender.tag < availableGroups.count else { return }
+        selectedGroup = availableGroups[sender.tag]
+        rebuildGroupChips()
+        applyGroupFilter()
+    }
+
+    private func applyGroupFilter() {
+        if selectedGroup == "Alle" {
+            filteredIndices = Array(0..<queue.count)
+        } else {
+            filteredIndices = queue.enumerated().compactMap { $0.element.group == selectedGroup ? $0.offset : nil }
+        }
+        playlistTableView.reloadData()
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        filteredIndices.count
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let reuseId = "GlassChannelCell"
+        let cell = tableView.dequeueReusableCell(withIdentifier: reuseId)
+            ?? UITableViewCell(style: .subtitle, reuseIdentifier: reuseId)
+        let qIdx = filteredIndices[indexPath.row]
+        let item = queue[qIdx]
+        let isCurrent = (qIdx == currentIndex)
+
+        cell.backgroundColor = isCurrent ? UIColor.white.withAlphaComponent(0.16) : .clear
+        cell.selectionStyle = .none
+        cell.textLabel?.text = item.title
+        cell.textLabel?.font = .systemFont(ofSize: 14, weight: isCurrent ? .bold : .medium)
+        cell.textLabel?.textColor = .white
+
+        let sub = [item.subtitle, item.group].filter { !$0.isEmpty }.joined(separator: " · ")
+        cell.detailTextLabel?.text = sub
+        cell.detailTextLabel?.font = .systemFont(ofSize: 11, weight: .regular)
+        cell.detailTextLabel?.textColor = UIColor.white.withAlphaComponent(0.62)
+
+        if isCurrent {
+            let badge = UILabel()
+            badge.text = item.isLive ? " ● LIVE " : " ▶ "
+            badge.font = .systemFont(ofSize: 10, weight: .bold)
+            badge.textColor = .black
+            badge.backgroundColor = .white
+            badge.layer.cornerRadius = 8
+            badge.clipsToBounds = true
+            badge.sizeToFit()
+            badge.frame.size.width += 6
+            badge.frame.size.height = 18
+            cell.accessoryView = badge
+        } else {
+            cell.accessoryView = nil
+        }
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        let qIdx = filteredIndices[indexPath.row]
+        guard qIdx != currentIndex else {
+            closePlaylistOverlay()
+            return
+        }
+        reportCurrentProgressIfNeeded()
+        currentIndex = qIdx
+        closePlaylistOverlay()
+        loadCurrentItem(useSavedStartPosition: false)
+        showToast(currentItem.title)
+    }
+}
+
+private extension NSLayoutConstraint {
+    func withPriority(_ p: UILayoutPriority) -> NSLayoutConstraint {
+        priority = p
+        return self
     }
 }
 
