@@ -1,0 +1,64 @@
+name: Android Mobil (.apk)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'android-mobile/**'
+      - '.github/workflows/android-mobile.yml'
+    tags:
+      - 'android-mobile-v*'
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build Android Mobil (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build Android Mobil Web-UI bundle
+        run: |
+          npm --prefix desktop ci --prefer-offline --no-audit || npm --prefix desktop install --no-audit
+          ln -sfn ../../desktop/node_modules android-mobile/web-src/node_modules
+          npm --prefix android-mobile/web-src run build
+          rm -f android-mobile/web-src/node_modules
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.8'
+      - name: Build APK
+        working-directory: android-mobile
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TiVi-Android-Mobile-APK
+          path: android-mobile/app/build/outputs/apk/debug/app-debug.apk
+
+  release:
+    name: Publish Android Mobil Release
+    if: startsWith(github.ref, 'refs/tags/android-mobile-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TiVi-Android-Mobile-APK
+          path: release-artifacts
+      - name: Prepare & publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          cp release-artifacts/app-debug.apk "TiVi-${TAG}-Android-Mobil.apk"
+          gh release create "${TAG}" --repo "${{ github.repository }}" "TiVi-${TAG}-Android-Mobil.apk" \
+            --title "TiVi Android Mobil ${TAG}" \
+            --notes "TiVi Android Mobil Release (${TAG}) – mit iOS-Layout, Glas-Optik, Multi-Playlist & LibVLC/ExoPlayer"
