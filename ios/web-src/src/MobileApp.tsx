@@ -1084,7 +1084,7 @@ export default function MobileApp() {
                     onClick={() => setDefaultPlayer('ksplayer')}
                     className={`chip text-xs justify-center py-2 ${defaultPlayer === 'ksplayer' ? 'pill-active font-semibold' : ''}`}
                   >
-                    KSPlayer (Alle Formate)
+                    MPVKit (Alle Formate)
                   </button>
                   <button
                     onClick={() => setDefaultPlayer('apple')}
@@ -1096,7 +1096,7 @@ export default function MobileApp() {
                 <p className="text-[11px] text-white/55">
                   {defaultPlayer === 'apple'
                     ? 'Apple System-Player: Natives PiP & Video-AirPlay (optimal für HLS/.m3u8 & MP4; kein MKV/TS).'
-                    : 'KSPlayer: Spielt Live-TV (.ts/.m3u8), MKV, AVI, AC3/DTS, inkl. unterer Glas-Senderliste & Chromecast.'}
+                    : 'MPVKit (libmpv + Metal): Spielt Live-TV (.ts/.m3u8), MKV, AVI, HDR & AC3/DTS, inkl. Glas-Senderliste & Chromecast.'}
                 </p>
               </div>
               <div className="flex flex-wrap gap-2 pt-1">
@@ -1195,7 +1195,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.10.8 (Build 208) · Multi-Plattform &amp; VLCKit
+              <Tv size={14} /> TiVi v1.11.0 (Build 210) · Multi-Plattform &amp; VLCKit
             </p>
           </div>
         )}

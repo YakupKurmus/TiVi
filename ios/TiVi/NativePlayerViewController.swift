@@ -16,7 +16,7 @@ struct NativeQueueItem {
     let startPosition: Float
 }
 
-/// Native full-screen iOS video player backed by Hybrid KSPlayer (AVPlayer for HLS/MP4 + FFmpeg/Metal for MKV/TS),
+/// Native full-screen iOS video player backed by MPVKit (libmpv + MoltenVK Metal + VideoToolbox),
 /// styled after the Apple iOS System Player (frosted glass pills & circles), with a bottom-aligned frosted-glass
 /// Live-TV channel/group overlay (logos, name filter, ":" prefix stripping), AirPlay, Chromecast, Bluetooth & background audio.
 final class NativePlayerViewController: UIViewController {
@@ -25,7 +25,7 @@ final class NativePlayerViewController: UIViewController {
     private let autoPlayNext: Bool
     private let onProgressUpdate: ((String, String, Float) -> Void)?
 
-    private var mediaPlayer: KSEngine?
+    private var mediaPlayer: MPVEngine?
     private var videoContainerView = UIView()
     private var tapBackgroundView = UIView()
     private var didApplyInitialSeek = false
@@ -329,7 +329,7 @@ final class NativePlayerViewController: UIViewController {
     private func rebuildPlayer() {
         teardownPlayer()
         setupRemoteCommands()
-        let engine = KSEngine()
+        let engine = MPVEngine()
         engine.view.frame = videoContainerView.bounds
         engine.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         videoContainerView.addSubview(engine.view)
