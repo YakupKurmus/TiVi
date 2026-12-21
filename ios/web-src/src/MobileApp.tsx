@@ -182,53 +182,58 @@ const MobileVodTab: React.FC<{
 
   return (
     <div className="space-y-5 pb-4">
-      {/* Hero Showcase Banner (IMG_5048–5050) */}
+      {/* Full-bleed Apple TV Hero Banner (IMG_5154) */}
       {genre === 'Alle' && heroItem && (
         <div
-          className={`relative mx-4 rounded-3xl overflow-hidden border border-white/15 px-5 py-7 flex flex-col items-center text-center gap-2 bg-gradient-to-br ${
+          className={`relative min-h-[62dvh] flex flex-col justify-end items-center text-center px-5 pb-6 overflow-hidden bg-gradient-to-br ${
             heroItem.gradient || 'from-slate-700/60 to-zinc-950'
           }`}
+          style={{ paddingTop: 'max(72px, calc(env(safe-area-inset-top) + 56px))' }}
         >
           {heroItem.posterUrl && (
-            <img src={heroItem.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover opacity-40" />
+            <img src={heroItem.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover" />
           )}
-          <div className="absolute inset-0 bg-gradient-to-b from-black/25 via-black/60 to-black/95" />
-          <div className="relative z-10 flex flex-col items-center gap-2 w-full">
-            <span className="text-[10px] font-semibold px-2.5 py-0.5 rounded-full bg-white/15 border border-white/25">
-              {t === 'series' ? 'Neue Folge' : 'Neu'}
-            </span>
-            <h2 className="text-3xl font-black uppercase tracking-tight leading-none">{heroItem.title}</h2>
-            <p className="text-xs text-white/75">{singular} · {heroItem.genre} · {heroItem.year} · ★ {heroItem.rating}</p>
-            {heroItem.synopsis && (
-              <p className="text-xs text-white/70 line-clamp-2 max-w-xs">{heroItem.synopsis}</p>
-            )}
-            <div className="flex items-center gap-2.5 mt-1.5">
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                'linear-gradient(180deg, rgba(0,0,0,0.45) 0%, rgba(0,0,0,0.10) 35%, rgba(0,0,0,0.72) 76%, var(--tivi-bg) 100%)'
+            }}
+          />
+          <div className="relative z-10 flex flex-col items-center gap-2.5 w-full max-w-sm">
+            <h2 className="text-4xl font-black uppercase tracking-wide leading-none drop-shadow-lg line-clamp-2">
+              {heroItem.title}
+            </h2>
+            <p className="text-xs text-white/85 font-medium">
+              {singular} · {heroItem.genre}{heroItem.year !== '—' ? ` · ${heroItem.year}` : ''} · {heroItem.quality}
+            </p>
+            <div className="flex items-center justify-center gap-3 mt-1">
               <button
                 onClick={() => onOpen(heroItem)}
-                className="px-5 py-2.5 rounded-full bg-white text-black text-sm font-semibold flex items-center gap-1.5 active:scale-95 transition-transform"
+                className="px-7 py-3 rounded-full bg-white text-black text-sm font-semibold flex items-center gap-2 shadow-xl active:scale-95 transition-transform"
               >
-                <Play size={16} fill="currentColor" /> {t === 'series' ? 'Wiedergeben' : 'Weitere Infos'}
+                <Play size={16} fill="currentColor" /> Wiedergeben
               </button>
               <button
                 onClick={() => onToggleWatchlist(heroItem.id)}
                 aria-label="Merkliste"
-                className={`w-10 h-10 rounded-full border flex items-center justify-center active:scale-95 transition-transform ${
+                className={`w-11 h-11 rounded-full border backdrop-blur-md flex items-center justify-center active:scale-95 transition-transform ${
                   watchlist.has(heroItem.id)
                     ? 'bg-white text-black border-white'
                     : 'bg-white/20 border-white/25 text-white'
                 }`}
               >
-                {watchlist.has(heroItem.id) ? <Check size={18} /> : <Plus size={20} />}
+                {watchlist.has(heroItem.id) ? <Check size={19} /> : <Plus size={20} />}
               </button>
             </div>
             {heroList.length > 1 && (
-              <div className="flex items-center gap-1.5 mt-1.5">
+              <div className="flex items-center gap-1.5 mt-2">
                 {heroList.map((_, i) => (
                   <button
                     key={i}
                     onClick={() => setHeroIdx(i)}
                     aria-label={`Banner ${i + 1}`}
-                    className={`h-1.5 rounded-full transition-all ${i === heroIdx % heroList.length ? 'w-5 bg-white' : 'w-1.5 bg-white/35'}`}
+                    className={`h-1.5 rounded-full transition-all ${i === heroIdx % heroList.length ? 'w-5 bg-white' : 'w-1.5 bg-white/40'}`}
                   />
                 ))}
               </div>
@@ -944,11 +949,16 @@ export default function MobileApp() {
     }
   };
 
+  const isFullBleedVod = (tab === 'movies' || tab === 'series') && genre === 'Alle';
+
   return (
-    <div className="h-[100dvh] flex flex-col overflow-hidden">
+    <div className="h-[100dvh] flex flex-col overflow-hidden relative">
       {!(tab === 'live' && liveSelectedGroup !== null) && (
-        <header className="shrink-0 px-5 pb-2 flex items-end justify-between gap-3" style={{ paddingTop: 'max(14px, env(safe-area-inset-top))' }}>
-          <h1 className="text-[34px] font-bold tracking-tight leading-none">{titles[tab]}</h1>
+        <header
+          className={`${isFullBleedVod ? 'absolute top-0 inset-x-0 z-20 bg-gradient-to-b from-black/55 to-transparent' : 'shrink-0'} px-5 pb-2 flex items-end justify-between gap-3`}
+          style={{ paddingTop: 'max(14px, env(safe-area-inset-top))' }}
+        >
+          <h1 className="text-[34px] font-bold tracking-tight leading-none drop-shadow">{titles[tab]}</h1>
           <div className="flex items-center gap-2.5 pb-0.5">
             <button
               onClick={() => setTab('search')}
@@ -963,7 +973,7 @@ export default function MobileApp() {
       )}
 
       <main
-        className="flex-1 overflow-y-auto overscroll-contain pt-2"
+        className={`flex-1 overflow-y-auto overscroll-contain ${isFullBleedVod ? '' : 'pt-2'}`}
         style={{ paddingBottom: 'calc(96px + env(safe-area-inset-bottom))' }}
         onScroll={handleMainScroll}
       >
@@ -1606,7 +1616,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.11.13 (Build 223) · Multi-Plattform &amp; MPVKit
+              <Tv size={14} /> TiVi v1.11.14 (Build 224) · Multi-Plattform &amp; MPVKit
             </p>
           </div>
         )}
