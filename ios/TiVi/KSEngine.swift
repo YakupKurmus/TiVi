@@ -16,8 +16,9 @@ struct EngineTrack {
     let selected: Bool
 }
 
-/// Thin adapter around KSPlayer (`KSMEPlayer`: FFmpeg demux/decode + Metal video renderer).
-/// Plays MKV, AVI, MP4, TS, HLS, H.264, H.265/HEVC, AC3/EAC3/DTS, embedded & image subtitles.
+/// Hybrid KSPlayer engine for iOS:
+/// - `KSAVPlayer` (native AVPlayer) for HLS (`.m3u8`) and MP4/MOV → true native Video AirPlay, PiP & low-power background audio.
+/// - `KSMEPlayer` (FFmpeg + Metal renderer) automatically for MKV, AVI, MPEG-TS (`.ts`), AC3/EAC3/DTS & fallback.
 @MainActor
 final class KSEngine: NSObject, KSPlayerLayerDelegate {
     let view = UIView()
@@ -42,11 +43,11 @@ final class KSEngine: NSObject, KSPlayerLayerDelegate {
     private static func configureOnce() {
         guard !didConfigure else { return }
         didConfigure = true
-        // Metal-basierter FFmpeg-Player für alle Formate (Live, Filme, Serien).
-        KSOptions.firstPlayerType = KSMEPlayer.self
-        KSOptions.secondPlayerType = nil
+        KSOptions.firstPlayerType = KSAVPlayer.self
+        KSOptions.secondPlayerType = KSMEPlayer.self
         KSOptions.isAutoPlay = true
         KSOptions.hardwareDecode = true
+        KSOptions.canStartPictureInPictureAutomaticallyFromInline = true
     }
 
     // MARK: - Lifecycle
@@ -55,24 +56,36 @@ final class KSEngine: NSObject, KSPlayerLayerDelegate {
         stop()
         currentTime = 0
         duration = 0
+
+        let ext = url.pathExtension.lowercased()
+        let forceMetalFFmpeg = ["mkv", "avi", "ts", "flv", "wmv", "divx", "mpeg", "mpg"].contains(ext)
+        KSOptions.firstPlayerType = forceMetalFFmpeg ? KSMEPlayer.self : KSAVPlayer.self
+        KSOptions.secondPlayerType = forceMetalFFmpeg ? KSAVPlayer.self : KSMEPlayer.self
+
         let options = KSOptions()
-        options.registerRemoteControll = false // AirPods/Sperrbildschirm steuert NativePlayerViewController
+        options.registerRemoteControll = false // Managed centrally by NativePlayerViewController (Bluetooth / Lock Screen)
         options.userAgent = "VLC/3.0.20 LibVLC/3.0.20"
         options.startPlayRate = rateValue
         options.isAccurateSeek = false
         if isLive {
             options.isSecondOpen = true
         }
+
         let l = KSPlayerLayer(url: url, options: options, delegate: self)
         layer = l
-        if let v = l.player.view {
-            v.frame = view.bounds
-            v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            v.isUserInteractionEnabled = false
-            view.addSubview(v)
-        }
+        attachPlayerView(l)
+        l.player.allowsExternalPlayback = true
+        l.player.usesExternalPlaybackWhileExternalScreenIsActive = true
         l.player.isMuted = muted
         applyContentMode()
+    }
+
+    private func attachPlayerView(_ l: KSPlayerLayer) {
+        guard let v = l.player.view else { return }
+        v.frame = view.bounds
+        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        v.isUserInteractionEnabled = false
+        view.addSubview(v)
     }
 
     func stop() {
@@ -80,6 +93,19 @@ final class KSEngine: NSObject, KSPlayerLayerDelegate {
         layer?.stop()
         layer?.player.view?.removeFromSuperview()
         layer = nil
+    }
+
+    // MARK: - Background / Foreground
+
+    func handleEnterBackground() {
+        layer?.player.enterBackground()
+    }
+
+    func handleEnterForeground() {
+        layer?.player.enterForeground()
+        if let l = layer, l.player.view?.superview == nil {
+            attachPlayerView(l)
+        }
     }
 
     // MARK: - Transport
@@ -130,7 +156,6 @@ final class KSEngine: NSObject, KSPlayerLayerDelegate {
         }
     }
 
-    /// 0 = Einpassen, 1/2 = Füllen
     func setFill(_ fill: Bool) {
         fillMode = fill
         applyContentMode()
@@ -170,6 +195,16 @@ final class KSEngine: NSObject, KSPlayerLayerDelegate {
     // MARK: - KSPlayerLayerDelegate
 
     func player(layer: KSPlayerLayer, state: KSPlayerState) {
+        // Ensure Metal/AVPlayer fallback view is attached if KSPlayer switched engines internally
+        if let v = layer.player.view, v.superview !== view {
+            v.frame = view.bounds
+            v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            v.isUserInteractionEnabled = false
+            view.addSubview(v)
+        }
+        layer.player.allowsExternalPlayback = true
+        layer.player.usesExternalPlaybackWhileExternalScreenIsActive = true
+
         switch state {
         case .initialized, .preparing, .buffering:
             onState?(.opening)

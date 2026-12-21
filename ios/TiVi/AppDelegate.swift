@@ -9,10 +9,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
-        // Enable playback audio even when mute switch is on & allow native PiP background audio
+        // Enable background audio & playback even when hardware mute switch is active
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .moviePlayback, options: [])
         try? session.setActive(true)
+
+        // Initialize Google Cast discovery
+        CastManager.shared.configureIfNeeded()
 
         let win = UIWindow(frame: UIScreen.main.bounds)
         win.backgroundColor = UIColor(red: 10.0 / 255.0, green: 10.0 / 255.0, blue: 13.0 / 255.0, alpha: 1.0)

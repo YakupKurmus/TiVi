@@ -341,6 +341,20 @@ final class NativePlayerViewController: UIViewController {
         updateHeaderAndModeUI()
         rebuildPlayer()
 
+        if CastManager.shared.isCasting {
+            spinner.stopAnimating()
+            CastManager.shared.castMedia(
+                url: item.url,
+                title: item.title,
+                subtitle: item.subtitle,
+                isLive: item.isLive,
+                startTime: 0
+            )
+            updatePlayPauseIcons(isPlaying: false)
+            showControls(autoHide: true)
+            return
+        }
+
         if currentRate != 1.0 && !item.isLive {
             mediaPlayer?.rate = currentRate
         }
@@ -475,6 +489,41 @@ final class NativePlayerViewController: UIViewController {
             routePicker.heightAnchor.constraint(equalToConstant: 40)
         ])
 
+        let castButton = CastManager.shared.makeCastButton()
+        castButton.backgroundColor = UIColor.white.withAlphaComponent(0.16)
+        castButton.layer.cornerRadius = 20
+        castButton.translatesAutoresizingMaskIntoConstraints = false
+        castButton.accessibilityLabel = "Chromecast"
+        NSLayoutConstraint.activate([
+            castButton.widthAnchor.constraint(equalToConstant: 40),
+            castButton.heightAnchor.constraint(equalToConstant: 40)
+        ])
+
+        CastManager.shared.onCastStarted = { [weak self] in
+            guard let self = self else { return }
+            let item = self.currentItem
+            let pos = self.mediaPlayer?.currentTime ?? 0
+            self.mediaPlayer?.pause()
+            self.updatePlayPauseIcons(isPlaying: false)
+            CastManager.shared.castMedia(
+                url: item.url,
+                title: item.title,
+                subtitle: item.subtitle,
+                isLive: item.isLive,
+                startTime: pos
+            )
+            self.showToast("Übertragung an Chromecast gestartet")
+        }
+        CastManager.shared.onCastEnded = { [weak self] resumePos in
+            guard let self = self else { return }
+            if !self.currentItem.isLive && resumePos > 1 {
+                self.mediaPlayer?.seek(toSeconds: resumePos)
+            }
+            self.mediaPlayer?.play()
+            self.updatePlayPauseIcons(isPlaying: true)
+            self.showToast("Wiedergabe wieder auf iPhone")
+        }
+
         configureCircleIconButton(lockButton, systemName: "lock.open.fill", size: 40, pointSize: 15, action: #selector(lockTapped))
         lockButton.accessibilityLabel = "Touch-Sperre"
 
@@ -486,6 +535,7 @@ final class NativePlayerViewController: UIViewController {
         topBar.addArrangedSubview(titleStack)
         topBar.addArrangedSubview(queueButton)
         topBar.addArrangedSubview(routePicker)
+        topBar.addArrangedSubview(castButton)
         topBar.addArrangedSubview(lockButton)
         view.addSubview(topBar)
 
