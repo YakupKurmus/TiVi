@@ -119,11 +119,13 @@ fun VodCatalogScreen(
         }
     }
 
-    val heroItems = remember(typeItems) { typeItems.take(6) }
-    var heroIndex by remember(vodType) { mutableIntStateOf(0) }
+    val heroItems = remember(filtered, typeItems) {
+        filtered.ifEmpty { typeItems }.take(6)
+    }
+    var heroIndex by remember(vodType, selectedGenre) { mutableIntStateOf(0) }
 
     LaunchedEffect(heroItems.size, selectedGenre, sortOrder) {
-        if (selectedGenre == "Alle" && sortOrder == VodSortOrder.DEFAULT && heroItems.size > 1) {
+        if (heroItems.size > 1) {
             while (true) {
                 delay(7_500L)
                 heroIndex = (heroIndex + 1) % heroItems.size
@@ -131,28 +133,54 @@ fun VodCatalogScreen(
         }
     }
 
-    val top10Items = remember(typeItems) {
-        typeItems.sortedByDescending { it.rating.toDoubleOrNull() ?: 0.0 }.take(10)
-    }
+    val continueItems = remember(typeItems) { typeItems.filter { it.progress > 0.02f } }
     val newItems = remember(typeItems) {
         typeItems.sortedByDescending { it.year.toIntOrNull() ?: 0 }.take(20)
     }
-    val highlightItems = remember(typeItems) { typeItems.take(20) }
+    val topRatedItems = remember(typeItems) {
+        typeItems.sortedByDescending { it.rating.toDoubleOrNull() ?: 0.0 }.take(30)
+    }
+    val genreGroups = remember(typeItems) {
+        typeItems
+            .groupBy { it.genre.substringBefore("•").trim().ifBlank { "Weitere" } }
+            .entries
+            .sortedByDescending { it.value.size }
+            .take(10)
+    }
 
     val typePlural = if (vodType == VodType.SERIES) "Serien" else "Filme"
     val typeLabel = if (vodType == VodType.SERIES) "Serie" else "Film"
 
-    if (selectedGenre != "Alle" || sortOrder != VodSortOrder.DEFAULT) {
-        // Genre, Sorted, or Merkliste (Watchlist) Grid View
-        Column(
-            modifier = modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        contentPadding = PaddingValues(bottom = 32.dp)
+    ) {
+        // 1. Edge-to-edge Apple TV Hero Banner
+        if (heroItems.isNotEmpty()) {
+            val safeIdx = heroIndex.coerceIn(0, heroItems.lastIndex)
+            val hero = heroItems[safeIdx]
+            item(key = "hero") {
+                VodHeroBanner(
+                    item = hero,
+                    typeLabel = typeLabel,
+                    count = heroItems.size,
+                    activeIndex = safeIdx,
+                    onPrev = { heroIndex = (safeIdx - 1 + heroItems.size) % heroItems.size },
+                    onNext = { heroIndex = (safeIdx + 1) % heroItems.size },
+                    onPrimaryClick = { onOpenDetail(hero) },
+                    onPlusClick = { onToggleWatchlist(hero) }
+                )
+            }
+        }
+
+        // 2. Genre Chips
+        item(key = "genre_chips") {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(vertical = 2.dp)
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 2.dp)
             ) {
-                items(genres) { genre ->
+                items(genres, key = { "genre_chip_$it" }) { genre ->
                     TvGlassPillItem(
                         text = genre,
                         selected = genre == selectedGenre,
@@ -161,11 +189,15 @@ fun VodCatalogScreen(
                     )
                 }
             }
+        }
+
+        // 3. Sorting Chips
+        item(key = "sort_chips") {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(vertical = 2.dp)
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 2.dp)
             ) {
-                items(VodSortOrder.entries) { order ->
+                items(VodSortOrder.entries, key = { "sort_${it.name}" }) { order ->
                     TvGlassPillItem(
                         text = "Sort: ${order.label}",
                         selected = order == sortOrder,
@@ -174,20 +206,23 @@ fun VodCatalogScreen(
                     )
                 }
             }
+        }
 
+        // 4. Horizontal Shelves
+        if (selectedGenre != "Alle" || sortOrder != VodSortOrder.DEFAULT) {
             if (filtered.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
+                item(key = "empty_filtered") {
                     Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 40.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
                             text = if (selectedGenre == "Merkliste") "Deine Merkliste ist leer" else "Keine Inhalte in dieser Kategorie",
                             color = TiViColors.TextPrimary,
-                            fontSize = 22.sp,
+                            fontSize = 20.sp,
                             fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.Center
                         )
@@ -204,96 +239,62 @@ fun VodCatalogScreen(
                     }
                 }
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(5),
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(22.dp),
-                    contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp, start = 4.dp, end = 4.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(filtered, key = { it.id }) { item ->
-                        VodPosterCard(item = item, onClick = { onOpenDetail(item) })
+                item(key = "filtered_shelf") {
+                    val shelfTitle = if (selectedGenre == "Alle") {
+                        "$typePlural · ${sortOrder.label}"
+                    } else {
+                        selectedGenre
                     }
-                }
-            }
-        }
-        val continueItems = remember(typeItems) { typeItems.filter { it.progress > 0.02f } }
-        val topRatedItems = remember(typeItems) {
-            typeItems.sortedByDescending { it.rating.toDoubleOrNull() ?: 0.0 }.take(30)
-        }
-        val genreGroups = remember(typeItems) {
-            typeItems
-                .groupBy { it.genre.substringBefore("•").trim().ifBlank { "Weitere" } }
-                .entries
-                .sortedByDescending { it.value.size }
-                .take(10)
-        }
-
-        // StreamQuart VOD Showcase View (Hero + Expanding 16:9 Focus Rows)
-        LazyColumn(
-            modifier = modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(22.dp),
-            contentPadding = PaddingValues(bottom = 28.dp)
-        ) {
-            // 1. Hero Showcase Banner
-            if (heroItems.isNotEmpty()) {
-                val safeIdx = heroIndex.coerceIn(0, heroItems.lastIndex)
-                val hero = heroItems[safeIdx]
-                item(key = "hero") {
-                    VodHeroBanner(
-                        item = hero,
-                        typeLabel = typeLabel,
-                        count = heroItems.size,
-                        activeIndex = safeIdx,
-                        onPrev = { heroIndex = (safeIdx - 1 + heroItems.size) % heroItems.size },
-                        onNext = { heroIndex = (safeIdx + 1) % heroItems.size },
-                        onPrimaryClick = { onOpenDetail(hero) },
-                        onPlusClick = { onToggleWatchlist(hero) }
+                    StreamQuartExpandingVodRow(
+                        title = shelfTitle,
+                        items = filtered,
+                        onOpenDetail = onOpenDetail,
+                        modifier = Modifier.padding(horizontal = 20.dp)
                     )
                 }
             }
-
-            // 2. Weiter schauen (if any progress)
+        } else {
             if (continueItems.isNotEmpty()) {
                 item(key = "continue") {
                     StreamQuartExpandingVodRow(
                         title = "Weiter schauen",
                         items = continueItems,
-                        onOpenDetail = onOpenDetail
+                        onOpenDetail = onOpenDetail,
+                        modifier = Modifier.padding(horizontal = 20.dp)
                     )
                 }
             }
 
-            // 3. Neu & aktuell
             if (newItems.isNotEmpty()) {
                 item(key = "new") {
                     StreamQuartExpandingVodRow(
                         title = "Neu & aktuell",
                         items = newItems,
-                        onOpenDetail = onOpenDetail
+                        onOpenDetail = onOpenDetail,
+                        modifier = Modifier.padding(horizontal = 20.dp)
                     )
                 }
             }
 
-            // 4. Bestbewertet
             if (topRatedItems.isNotEmpty()) {
                 item(key = "topRated") {
                     StreamQuartExpandingVodRow(
                         title = "Bestbewertet",
                         items = topRatedItems,
-                        onOpenDetail = onOpenDetail
+                        onOpenDetail = onOpenDetail,
+                        modifier = Modifier.padding(horizontal = 20.dp)
                     )
                 }
             }
 
-            // 5. Genre rows
             genreGroups.forEach { (genreName, list) ->
                 if (list.isNotEmpty()) {
                     item(key = "genre_$genreName") {
                         StreamQuartExpandingVodRow(
                             title = genreName,
                             items = list,
-                            onOpenDetail = onOpenDetail
+                            onOpenDetail = onOpenDetail,
+                            modifier = Modifier.padding(horizontal = 20.dp)
                         )
                     }
                 }
@@ -313,21 +314,27 @@ private fun VodHeroBanner(
     onPrimaryClick: () -> Unit,
     onPlusClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(26.dp)
     val playInteraction = remember { MutableInteractionSource() }
     val playFocused by playInteraction.collectIsFocusedAsState()
     val plusInteraction = remember { MutableInteractionSource() }
     val plusFocused by plusInteraction.collectIsFocusedAsState()
 
+    val metaLine = remember(item, typeLabel) {
+        listOfNotNull(
+            typeLabel,
+            item.genre.takeIf { it.isNotBlank() },
+            item.year.takeIf { it.isNotBlank() },
+            item.quality.takeIf { it.isNotBlank() }
+        ).joinToString("  ·  ")
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(276.dp)
-            .clip(shape)
+            .height(430.dp)
             .background(
                 Brush.linearGradient(listOf(Color(item.accentHex), TiViColors.ObsidianBg))
             )
-            .border(1.dp, TiViColors.GlassBorder, shape)
             .onPreviewKeyEvent { ev ->
                 val n = ev.nativeKeyEvent
                 if (n.action == KeyEvent.ACTION_DOWN) {
@@ -354,21 +361,22 @@ private fun VodHeroBanner(
                 model = item.backdropUrl.ifBlank { item.posterUrl },
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
-                alpha = 0.45f,
+                alpha = 0.85f,
                 modifier = Modifier.fillMaxSize()
             )
         }
 
-        // Apple TV soft dark scrim
+        // Apple TV edge-to-edge bottom scrim blending seamlessly into ObsidianBg
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.0f to Color(0x44000000),
-                            0.55f to Color(0x9908080C),
-                            1.0f to Color(0xF008080C)
+                            0.0f to Color(0x18000000),
+                            0.45f to Color(0x55080A10),
+                            0.78f to Color(0xCC080A10),
+                            1.0f to TiViColors.ObsidianBg
                         )
                     )
                 )
@@ -376,48 +384,36 @@ private fun VodHeroBanner(
 
         Column(
             modifier = Modifier
-                .align(Alignment.Center)
+                .align(Alignment.BottomCenter)
                 .fillMaxWidth(0.76f)
-                .padding(horizontal = 24.dp, vertical = 20.dp),
+                .padding(horizontal = 24.dp, vertical = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            GlassBadge(if (item.type == VodType.SERIES) "NEUE FOLGEN" else "NEU")
-
             Text(
-                text = item.title.uppercase(),
+                text = item.title,
                 color = Color.White,
-                fontSize = 36.sp,
+                fontSize = 38.sp,
                 fontWeight = FontWeight.Black,
                 letterSpacing = (-0.8).sp,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
 
             Text(
-                text = "$typeLabel  ·  ${item.genre}  ·  ${item.year}  ·  ★ ${item.rating}",
+                text = metaLine,
                 color = TiViColors.TextSecondary,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
             )
 
-            if (item.synopsis.isNotBlank()) {
-                Text(
-                    text = item.synopsis,
-                    color = TiViColors.TextSecondary,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center
-                )
-            }
+            Spacer(Modifier.height(2.dp))
 
-            Spacer(Modifier.height(4.dp))
-
-            // Primary white CTA pill + circular glass '+' button (IMG_5048–5050)
+            // Frosted glass ▶ Wiedergeben button + round glass '+' button
             Row(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -427,7 +423,12 @@ private fun VodHeroBanner(
                         .scale(if (playFocused) 1.06f else 1f)
                         .shadow(if (playFocused) 18.dp else 8.dp, CircleShape)
                         .clip(CircleShape)
-                        .background(Color.White)
+                        .background(if (playFocused) TiViColors.FocusWhite else Color(0x38FFFFFF))
+                        .border(
+                            width = 1.dp,
+                            color = if (playFocused) TiViColors.FocusWhite else Color(0x66FFFFFF),
+                            shape = CircleShape
+                        )
                         .clickable(
                             interactionSource = playInteraction,
                             indication = null,
@@ -438,14 +439,14 @@ private fun VodHeroBanner(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = if (item.type == VodType.SERIES) Icons.Rounded.PlayArrow else Icons.Rounded.Info,
+                        imageVector = Icons.Rounded.PlayArrow,
                         contentDescription = null,
-                        tint = Color(0xFF0E0E12),
+                        tint = if (playFocused) TiViColors.FocusDarkText else Color.White,
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = if (item.type == VodType.SERIES) "Wiedergeben" else "Weitere Infos",
-                        color = Color(0xFF0E0E12),
+                        text = "Wiedergeben",
+                        color = if (playFocused) TiViColors.FocusDarkText else Color.White,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -456,8 +457,12 @@ private fun VodHeroBanner(
                         .size(44.dp)
                         .scale(if (plusFocused) 1.1f else 1f)
                         .clip(CircleShape)
-                        .background(if (plusFocused) Color.White else Color(0x4DFFFFFF))
-                        .border(1.dp, Color(0x55FFFFFF), CircleShape)
+                        .background(if (plusFocused) TiViColors.FocusWhite else Color(0x38FFFFFF))
+                        .border(
+                            width = 1.dp,
+                            color = if (plusFocused) TiViColors.FocusWhite else Color(0x66FFFFFF),
+                            shape = CircleShape
+                        )
                         .clickable(
                             interactionSource = plusInteraction,
                             indication = null,
@@ -468,7 +473,7 @@ private fun VodHeroBanner(
                     Icon(
                         imageVector = if (item.isInWatchlist) Icons.Rounded.Check else Icons.Rounded.Add,
                         contentDescription = "Merkliste",
-                        tint = if (plusFocused) Color(0xFF0E0E12) else Color.White,
+                        tint = if (plusFocused) TiViColors.FocusDarkText else Color.White,
                         modifier = Modifier.size(22.dp)
                     )
                 }
@@ -547,12 +552,13 @@ private fun VodShelfHeader(
 private fun StreamQuartExpandingVodRow(
     title: String,
     items: List<VodItem>,
-    onOpenDetail: (VodItem) -> Unit
+    onOpenDetail: (VodItem) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var focusedItem by remember(items) { mutableStateOf<VodItem?>(null) }
     var rowHasFocus by remember { mutableStateOf(false) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),

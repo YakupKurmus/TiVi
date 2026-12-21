@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -23,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.unit.dp
 import com.tivi.app.data.model.AppTab
@@ -32,7 +34,6 @@ import com.tivi.app.data.model.VodType
 import com.tivi.app.ui.components.GlassAmbientBackground
 import com.tivi.app.ui.components.StreamQuartLeftRail
 import com.tivi.app.ui.components.StreamQuartToastBar
-import com.tivi.app.ui.components.TopPillNavBar
 import com.tivi.app.ui.epg.MainEpgScreen
 import com.tivi.app.ui.home.HomeDashboardScreen
 import com.tivi.app.ui.player.LivePlayerScreen
@@ -105,11 +106,11 @@ class MainActivity : ComponentActivity() {
                         onShowToast = viewModel::showToast
                     )
                 } else {
-                    // Remote Back behavior: Detail -> Start -> Double-Back to exit
+                    // Remote Back behavior: Detail -> Live TV -> Double-Back to exit
                     BackHandler {
                         when {
                             state.selectedVodItem != null -> viewModel.closeVodDetail()
-                            state.activeTab != AppTab.HOME -> viewModel.selectTab(AppTab.HOME)
+                            state.activeTab != AppTab.LIVE_TV -> viewModel.selectTab(AppTab.LIVE_TV)
                             else -> {
                                 val now = System.currentTimeMillis()
                                 if (now - lastBackPressMs < 2_000L) {
@@ -134,12 +135,51 @@ class MainActivity : ComponentActivity() {
                         (state.activeTab == AppTab.MOVIES || state.activeTab == AppTab.SERIES) &&
                             state.selectedVodItem == null
 
+                    val liveTvFocusRequester = remember { FocusRequester() }
+                    LaunchedEffect(Unit) {
+                        runCatching { liveTvFocusRequester.requestFocus() }
+                    }
+
+                    val sidebarGroups = remember(state.activeTab, state.groups, state.vodItems) {
+                        when (state.activeTab) {
+                            AppTab.LIVE_TV -> state.groups
+                            AppTab.MOVIES, AppTab.SERIES -> {
+                                val vType = if (state.activeTab == AppTab.SERIES) VodType.SERIES else VodType.MOVIE
+                                val core = listOf("Action", "Komödie", "Drama", "Thriller", "Dokumentation")
+                                val present = state.vodItems
+                                    .filter { it.type == vType }
+                                    .map { it.genre }
+                                    .filter { it.isNotBlank() }
+                                    .distinct()
+                                val extras = core.filter { c -> present.none { it.equals(c, ignoreCase = true) } }
+                                listOf("Alle", "Merkliste") + present + extras
+                            }
+                            else -> emptyList()
+                        }
+                    }
+                    val sidebarSelectedGroup = when (state.activeTab) {
+                        AppTab.LIVE_TV -> state.selectedGroup
+                        AppTab.MOVIES, AppTab.SERIES -> state.selectedVodGenre
+                        else -> ""
+                    }
+                    val onSelectSidebarGroup: (String) -> Unit = { grp ->
+                        when (state.activeTab) {
+                            AppTab.LIVE_TV -> viewModel.selectGroup(grp)
+                            AppTab.MOVIES, AppTab.SERIES -> viewModel.selectVodGenre(grp)
+                            else -> Unit
+                        }
+                    }
+
                     GlassAmbientBackground {
                         Row(modifier = Modifier.fillMaxSize()) {
-                            if (isStreamQuartVod) {
+                            if (state.selectedVodItem == null) {
                                 StreamQuartLeftRail(
                                     activeTab = state.activeTab,
-                                    onSelectTab = viewModel::selectTab
+                                    onSelectTab = viewModel::selectTab,
+                                    focusRequester = liveTvFocusRequester,
+                                    groups = sidebarGroups,
+                                    selectedGroup = sidebarSelectedGroup,
+                                    onSelectGroup = onSelectSidebarGroup
                                 )
                             }
                             Column(
@@ -152,7 +192,7 @@ class MainActivity : ComponentActivity() {
                                         when (native.keyCode) {
                                             KeyEvent.KEYCODE_MENU -> {
                                                 viewModel.selectTab(
-                                                    if (state.activeTab == AppTab.SETTINGS) AppTab.HOME else AppTab.SETTINGS
+                                                    if (state.activeTab == AppTab.SETTINGS) AppTab.LIVE_TV else AppTab.SETTINGS
                                                 )
                                                 true
                                             }
@@ -178,18 +218,19 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     .padding(
-                                        horizontal = if (isImmersiveTiviMateGuide || isStreamQuartVod) 20.dp else 48.dp,
-                                        vertical = if (isImmersiveTiviMateGuide || isStreamQuartVod) 14.dp else 27.dp
+                                        horizontal = when {
+                                            isStreamQuartVod -> 0.dp
+                                            isImmersiveTiviMateGuide -> 20.dp
+                                            else -> 36.dp
+                                        },
+                                        vertical = when {
+                                            isStreamQuartVod -> 0.dp
+                                            isImmersiveTiviMateGuide -> 14.dp
+                                            else -> 24.dp
+                                        }
                                     ),
-                                verticalArrangement = Arrangement.spacedBy(if (isImmersiveTiviMateGuide || isStreamQuartVod) 0.dp else 16.dp)
+                                verticalArrangement = Arrangement.spacedBy(0.dp)
                             ) {
-                                if (!isImmersiveTiviMateGuide && !isStreamQuartVod) {
-                                    TopPillNavBar(
-                                        activeTab = state.activeTab,
-                                        onSelectTab = viewModel::selectTab
-                                    )
-                                }
-
                                 Box(modifier = Modifier.weight(1f)) {
                                 val currentVod = state.selectedVodItem
                                 if (currentVod != null) {

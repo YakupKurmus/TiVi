@@ -39,7 +39,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 data class TiViUiState(
-    val activeTab: AppTab = AppTab.HOME,
+    val activeTab: AppTab = AppTab.LIVE_TV,
     val channels: List<Channel> = emptyList(),
     val filteredChannels: List<Channel> = emptyList(),
     val recentChannels: List<Channel> = emptyList(),

@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -137,11 +139,14 @@ fun StreamQuartLeftRail(
     activeTab: AppTab,
     onSelectTab: (AppTab) -> Unit,
     modifier: Modifier = Modifier,
-    focusRequester: FocusRequester? = null
+    focusRequester: FocusRequester? = null,
+    groups: List<String> = emptyList(),
+    selectedGroup: String = "",
+    onSelectGroup: (String) -> Unit = {}
 ) {
     var railFocused by remember { mutableStateOf(false) }
     val width by animateDpAsState(
-        targetValue = if (railFocused) 208.dp else 64.dp,
+        targetValue = if (railFocused) 224.dp else 64.dp,
         animationSpec = tween(180),
         label = "railWidth"
     )
@@ -149,7 +154,7 @@ fun StreamQuartLeftRail(
     val items = remember {
         listOf(
             Triple(AppTab.SEARCH, "Suchen", Icons.Rounded.Search),
-            Triple(AppTab.LIVE_TV, "TV", Icons.Rounded.LiveTv),
+            Triple(AppTab.LIVE_TV, "Live TV", Icons.Rounded.LiveTv),
             Triple(AppTab.MOVIES, "Filme", Icons.Rounded.Movie),
             Triple(AppTab.SERIES, "Serien", Icons.Rounded.Tv),
             Triple(AppTab.HOME, "Home Theater", Icons.Rounded.Home),
@@ -167,7 +172,12 @@ fun StreamQuartLeftRail(
             .padding(vertical = 20.dp, horizontal = 10.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             // Brand wordmark
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -182,22 +192,60 @@ fun StreamQuartLeftRail(
                 )
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
 
-            items.dropLast(1).forEachIndexed { idx, (tab, label, icon) ->
-                val itemModifier = if (idx == 0 && focusRequester != null) {
-                    Modifier.focusRequester(focusRequester)
-                } else Modifier
-                RailNavItem(
-                    icon = icon,
-                    label = label,
-                    selected = activeTab == tab,
-                    expanded = railFocused,
-                    onClick = { onSelectTab(tab) },
-                    modifier = itemModifier
-                )
+            androidx.compose.foundation.lazy.LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(items.dropLast(1), key = { it.first.name }) { (tab, label, icon) ->
+                    val itemModifier = if (tab == AppTab.LIVE_TV && focusRequester != null) {
+                        Modifier.focusRequester(focusRequester)
+                    } else Modifier
+                    RailNavItem(
+                        icon = icon,
+                        label = label,
+                        selected = activeTab == tab,
+                        expanded = railFocused,
+                        onClick = { onSelectTab(tab) },
+                        modifier = itemModifier
+                    )
+                }
+
+                if (railFocused && groups.isNotEmpty()) {
+                    item(key = "groups_divider") {
+                        Column(modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(Color(0x1FFFFFFF))
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "GRUPPEN",
+                                color = TiViColors.TextMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp)
+                            )
+                        }
+                    }
+                    items(groups, key = { "rail_grp_$it" }) { group ->
+                        RailGroupItem(
+                            label = group,
+                            selected = group == selectedGroup,
+                            onClick = { onSelectGroup(group) }
+                        )
+                    }
+                }
             }
         }
+
+        Spacer(Modifier.height(8.dp))
 
         val (settingsTab, settingsLabel, settingsIcon) = items.last()
         RailNavItem(
@@ -206,6 +254,48 @@ fun StreamQuartLeftRail(
             selected = activeTab == settingsTab,
             expanded = railFocused,
             onClick = { onSelectTab(settingsTab) }
+        )
+    }
+}
+
+@Composable
+private fun RailGroupItem(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val bg by animateColorAsState(
+        targetValue = when {
+            focused -> Color(0x28E6C97A)
+            selected -> Color(0x1CFFFFFF)
+            else -> Color.Transparent
+        },
+        label = "railGrpBg"
+    )
+    val border = if (focused) TiViColors.Accent else Color.Transparent
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(38.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(8.dp))
+            .focusable(interactionSource = interaction)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            color = if (focused || selected) TiViColors.TextPrimary else TiViColors.TextSecondary,
+            fontSize = 13.sp,
+            fontWeight = if (focused || selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

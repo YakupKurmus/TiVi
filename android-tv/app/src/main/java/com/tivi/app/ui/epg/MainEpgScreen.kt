@@ -303,8 +303,8 @@ private fun TiviMateGuideScreen(
     val headerDateFmt = remember { SimpleDateFormat("EE., d. MMM, HH:mm", Locale.GERMANY) }
 
     val showGroups = activeMode == EpgDesignMode.EPG_GROUPS || activeMode == EpgDesignMode.EPG_GROUPS_SETTINGS
-    val showExpandedMenu = activeMode == EpgDesignMode.EPG_GROUPS_SETTINGS
-    val showIconRail = activeMode == EpgDesignMode.EPG_GROUPS
+    val showExpandedMenu = false
+    val showIconRail = false
 
     val epgFirstFocus = remember { FocusRequester() }
     val groupFocus = remember { FocusRequester() }
@@ -317,7 +317,12 @@ private fun TiviMateGuideScreen(
         channels.indexOfFirst { it.id == activeChannel?.id }.coerceAtLeast(0)
     }
 
+    var isInitialGuideLaunch by remember { mutableStateOf(true) }
     LaunchedEffect(activeMode) {
+        if (isInitialGuideLaunch) {
+            isInitialGuideLaunch = false
+            return@LaunchedEffect
+        }
         when (activeMode) {
             EpgDesignMode.PLAYLIST_EPG -> {
                 if (channels.isNotEmpty()) channelListState.scrollToItem(activeChannelIndex)
@@ -332,7 +337,7 @@ private fun TiviMateGuideScreen(
             }
             EpgDesignMode.EPG_GROUPS_SETTINGS -> {
                 delay(80)
-                runCatching { menuTvFocus.requestFocus() }
+                runCatching { groupFocus.requestFocus() }
             }
             EpgDesignMode.APPLE_GLASS -> Unit
         }
@@ -1425,10 +1430,6 @@ private fun AppleGlassEpgScreen(
     val now = remember { System.currentTimeMillis() }
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.GERMANY) }
     val firstChannelFocus = remember { FocusRequester() }
-
-    LaunchedEffect(Unit) {
-        runCatching { firstChannelFocus.requestFocus() }
-    }
 
     Column(
         modifier = modifier.fillMaxSize(),
