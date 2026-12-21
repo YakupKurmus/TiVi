@@ -366,15 +366,20 @@ export async function loadXtream(
 
   if (fmt === 'm3u_plus') {
     onProgress?.('Lade komplette M3U8+ (m3u_plus) Playlist …');
-    const raw = await fetchTextMaybeGzip(`${host}/get.php?${q}&type=m3u_plus&output=m3u8`);
-    const parsed = parseM3uWithMeta(raw);
-    if (parsed.channels.length || parsed.vod.length) {
-      return {
-        channels: parsed.channels,
-        vod: parsed.vod,
-        movieCount: parsed.movieCount,
-        seriesCount: parsed.seriesCount
-      };
+    try {
+      const raw = await fetchTextMaybeGzip(`${host}/get.php?${q}&type=m3u_plus&output=m3u8`);
+      const parsed = parseM3uWithMeta(raw);
+      if (parsed.channels.length || parsed.vod.length) {
+        return {
+          channels: parsed.channels,
+          vod: parsed.vod,
+          movieCount: parsed.movieCount,
+          seriesCount: parsed.seriesCount
+        };
+      }
+    } catch {
+      // Many Xtream servers rate-limit get.php (HTTP 429); fall back seamlessly to player_api.php
+      onProgress?.('M3U8+ Direktabruf limitiert – lade komplett über Xtream-API (.m3u8) …');
     }
   }
 

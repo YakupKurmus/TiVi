@@ -1086,14 +1086,14 @@ export default function MobileApp() {
                   <input className="field" inputMode="url" autoCapitalize="none" autoCorrect="off" placeholder="Server (http://host:port)" value={cfg.xtreamHost} onChange={(e) => setCfg({ ...cfg, xtreamHost: e.target.value })} />
                   <input className="field" autoCapitalize="none" autoCorrect="off" placeholder="Benutzername" value={cfg.xtreamUser} onChange={(e) => setCfg({ ...cfg, xtreamUser: e.target.value })} />
                   <input className="field" type="password" placeholder="Passwort" value={cfg.xtreamPass} onChange={(e) => setCfg({ ...cfg, xtreamPass: e.target.value })} />
-                  <div className="flex gap-2">
+                  <div className="grid grid-cols-3 gap-1.5">
                     {(['m3u8', 'm3u_plus', 'ts'] as const).map((fmt) => (
                       <button
                         key={fmt}
                         onClick={() => setCfg({ ...cfg, xtreamFormat: fmt })}
-                        className={`chip flex-1 justify-center text-xs ${(cfg.xtreamFormat || 'm3u8') === fmt ? 'pill-active' : ''}`}
+                        className={`chip justify-center text-xs px-2 ${(cfg.xtreamFormat || 'm3u8') === fmt ? 'pill-active' : ''}`}
                       >
-                        {fmt === 'm3u8' ? 'HLS (.m3u8)' : fmt === 'm3u_plus' ? 'M3U8+ (Plus)' : 'MPEG-TS (.ts)'}
+                        {fmt === 'm3u8' ? 'HLS (.m3u8)' : fmt === 'm3u_plus' ? 'M3U8+' : 'MPEG-TS (.ts)'}
                       </button>
                     ))}
                   </div>
@@ -1243,7 +1243,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.11.5 (Build 215) · Multi-Plattform &amp; MPVKit
+              <Tv size={14} /> TiVi v1.11.6 (Build 216) · Multi-Plattform &amp; MPVKit
             </p>
           </div>
         )}
