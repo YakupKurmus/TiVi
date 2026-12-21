@@ -42,24 +42,25 @@ private final class MPVMetalLayer: CAMetalLayer {
 }
 
 private final class MPVSurfaceView: UIView {
-    override class var layerClass: AnyClass { MPVMetalLayer.self }
-
-    var metalLayer: CAMetalLayer {
-        layer as! CAMetalLayer
-    }
+    let metalLayer = MPVMetalLayer()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
         isUserInteractionEnabled = false
         autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        metalLayer.contentsScale = UIScreen.main.scale
+        metalLayer.contentsScale = UIScreen.main.nativeScale
         metalLayer.framebufferOnly = true
+        metalLayer.backgroundColor = UIColor.black.cgColor
+        metalLayer.frame = bounds
+        layer.addSublayer(metalLayer)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let scale = window?.screen.scale ?? UIScreen.main.scale
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let scale = window?.screen.nativeScale ?? UIScreen.main.nativeScale
         metalLayer.contentsScale = scale
         metalLayer.frame = bounds
         let w = bounds.width * scale
@@ -67,6 +68,7 @@ private final class MPVSurfaceView: UIView {
         if w > 1 && h > 1 {
             metalLayer.drawableSize = CGSize(width: w, height: h)
         }
+        CATransaction.commit()
     }
 
     required init?(coder: NSCoder) {
@@ -112,7 +114,6 @@ final class MPVEngine: NSObject {
     // MARK: - Lifecycle
 
     func open(url: URL, isLive: Bool) {
-        stop()
         isDestroyed = false
         isLiveStream = isLive
         currentTime = 0
@@ -120,57 +121,57 @@ final class MPVEngine: NSObject {
         isPlaying = false
         isSeekable = !isLive
 
-        guard let ctx = mpv_create() else {
-            onState?(.error)
-            return
-        }
-        mpv = ctx
+        if mpv == nil {
+            guard let ctx = mpv_create() else {
+                onState?(.error)
+                return
+            }
+            mpv = ctx
 
-        var layerPtr = Unmanaged.passUnretained(surfaceView.metalLayer).toOpaque()
-        mpv_set_option(ctx, "wid", MPV_FORMAT_INT64, &layerPtr)
-        mpv_set_option_string(ctx, "vo", "gpu-next")
-        mpv_set_option_string(ctx, "gpu-api", "vulkan")
-        mpv_set_option_string(ctx, "gpu-context", "moltenvk")
-        mpv_set_option_string(ctx, "hwdec", "videotoolbox")
-        mpv_set_option_string(ctx, "video-rotate", "no")
-        mpv_set_option_string(ctx, "subs-match-os-language", "yes")
-        mpv_set_option_string(ctx, "subs-fallback", "yes")
-        mpv_set_option_string(ctx, "user-agent", "VLC/3.0.20 LibVLC/3.0.20")
-        mpv_set_option_string(ctx, "keep-open", "no")
-        mpv_set_option_string(ctx, "cache", "yes")
-        mpv_set_option_string(ctx, "demuxer-max-bytes", isLive ? "32MiB" : "80MiB")
-        mpv_set_option_string(ctx, "demuxer-readahead-secs", isLive ? "5" : "20")
-        mpv_set_option_string(ctx, "network-timeout", "15")
-        if fillMode {
-            mpv_set_option_string(ctx, "panscan", "1.0")
+            var layerPtr = Unmanaged.passUnretained(surfaceView.metalLayer).toOpaque()
+            mpv_set_option(ctx, "wid", MPV_FORMAT_INT64, &layerPtr)
+            mpv_set_option_string(ctx, "vo", "gpu-next")
+            mpv_set_option_string(ctx, "gpu-api", "vulkan")
+            mpv_set_option_string(ctx, "gpu-context", "moltenvk")
+            mpv_set_option_string(ctx, "hwdec", "videotoolbox")
+            mpv_set_option_string(ctx, "video-rotate", "no")
+            mpv_set_option_string(ctx, "subs-match-os-language", "yes")
+            mpv_set_option_string(ctx, "subs-fallback", "yes")
+            mpv_set_option_string(ctx, "user-agent", "VLC/3.0.20 LibVLC/3.0.20")
+            mpv_set_option_string(ctx, "keep-open", "no")
+            mpv_set_option_string(ctx, "cache", "yes")
+            mpv_set_option_string(ctx, "network-timeout", "15")
+
+            guard mpv_initialize(ctx) >= 0 else {
+                mpv_terminate_destroy(ctx)
+                mpv = nil
+                onState?(.error)
+                return
+            }
+
+            mpv_observe_property(ctx, 1, "time-pos", MPV_FORMAT_DOUBLE)
+            mpv_observe_property(ctx, 2, "duration", MPV_FORMAT_DOUBLE)
+            mpv_observe_property(ctx, 3, "pause", MPV_FORMAT_FLAG)
+            mpv_observe_property(ctx, 4, "paused-for-cache", MPV_FORMAT_FLAG)
+            mpv_observe_property(ctx, 5, "seekable", MPV_FORMAT_FLAG)
+
+            let weakSelf = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+            mpv_set_wakeup_callback(ctx, { raw in
+                guard let raw = raw else { return }
+                let engine = Unmanaged<MPVEngine>.fromOpaque(raw).takeUnretainedValue()
+                engine.scheduleEventDrain()
+            }, weakSelf)
         }
 
-        guard mpv_initialize(ctx) >= 0 else {
-            mpv_terminate_destroy(ctx)
-            mpv = nil
-            onState?(.error)
-            return
+        if let ctx = mpv {
+            mpv_set_property_string(ctx, "demuxer-max-bytes", isLive ? "32MiB" : "80MiB")
+            mpv_set_property_string(ctx, "demuxer-readahead-secs", isLive ? "5" : "20")
+            mpv_set_property_string(ctx, "pause", "no")
         }
 
-        mpv_observe_property(ctx, 1, "time-pos", MPV_FORMAT_DOUBLE)
-        mpv_observe_property(ctx, 2, "duration", MPV_FORMAT_DOUBLE)
-        mpv_observe_property(ctx, 3, "pause", MPV_FORMAT_FLAG)
-        mpv_observe_property(ctx, 4, "paused-for-cache", MPV_FORMAT_FLAG)
-        mpv_observe_property(ctx, 5, "seekable", MPV_FORMAT_FLAG)
-
-        let weakSelf = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
-        mpv_set_wakeup_callback(ctx, { raw in
-            guard let raw = raw else { return }
-            let engine = Unmanaged<MPVEngine>.fromOpaque(raw).takeUnretainedValue()
-            engine.scheduleEventDrain()
-        }, weakSelf)
-
-        if muted {
-            setFlag("mute", true)
-        }
-        if !isLive && rateValue != 1.0 {
-            setDouble("speed", Double(rateValue))
-        }
+        setFlag("mute", muted)
+        setDouble("panscan", fillMode ? 1.0 : 0.0)
+        setDouble("speed", isLive ? 1.0 : Double(rateValue))
 
         onState?(.opening)
         command("loadfile", args: [url.absoluteString, "replace"])

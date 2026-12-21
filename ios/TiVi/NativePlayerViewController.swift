@@ -130,6 +130,13 @@ final class NativePlayerViewController: UIViewController {
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .allButUpsideDown }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        mediaPlayer?.view.frame = videoContainerView.bounds
+        mediaPlayer?.view.setNeedsLayout()
+        mediaPlayer?.view.layoutIfNeeded()
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
@@ -332,7 +339,10 @@ final class NativePlayerViewController: UIViewController {
     }
 
     private func rebuildPlayer() {
-        teardownPlayer()
+        if mediaPlayer != nil {
+            view.layoutIfNeeded()
+            return
+        }
         let engine = MPVEngine()
         engine.view.translatesAutoresizingMaskIntoConstraints = false
         videoContainerView.addSubview(engine.view)
