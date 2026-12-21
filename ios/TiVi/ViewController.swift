@@ -391,7 +391,7 @@ private final class NativeFetchHandler: NSObject, WKScriptMessageHandlerWithRepl
 
 /// Native Apple iOS System-Player (`AVPlayerViewController`) with full-group glass playlist, AirPlay, PiP,
 /// Bluetooth remote control, background audio playback & progress reporting.
-private final class AppleSystemPlayerViewController: AVPlayerViewController {
+private final class AppleSystemPlayerViewController: AVPlayerViewController, UIGestureRecognizerDelegate {
     private let queue: [NativeQueueItem]
     private var currentIndex: Int
     private let onProgressUpdate: ((String, String, Float) -> Void)?
@@ -403,8 +403,9 @@ private final class AppleSystemPlayerViewController: AVPlayerViewController {
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private var wasPlayingBeforeBackground = false
 
-    private let listPill = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
     private let playlistOverlay = GlassPlaylistOverlayView()
+    private let toastLabel = UILabel()
+    private var toastTimer: Timer?
 
     private var currentItem: NativeQueueItem {
         let idx = max(0, min(currentIndex, max(0, queue.count - 1)))
@@ -433,7 +434,7 @@ private final class AppleSystemPlayerViewController: AVPlayerViewController {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
 
-        setupPlaylistButtonAndOverlay()
+        setupGesturesAndOverlay()
         setupRemoteCommands()
         registerBackgroundObservers()
         loadCurrentItem()
@@ -447,6 +448,8 @@ private final class AppleSystemPlayerViewController: AVPlayerViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         UIApplication.shared.isIdleTimerDisabled = false
+        toastTimer?.invalidate()
+        toastTimer = nil
     }
 
     deinit {
@@ -462,56 +465,108 @@ private final class AppleSystemPlayerViewController: AVPlayerViewController {
         activePlayer = nil
     }
 
-    private func setupPlaylistButtonAndOverlay() {
+    private func setupGesturesAndOverlay() {
+        toastLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        toastLabel.textColor = .white
+        toastLabel.backgroundColor = UIColor.black.withAlphaComponent(0.72)
+        toastLabel.layer.cornerRadius = 16
+        toastLabel.clipsToBounds = true
+        toastLabel.textAlignment = .center
+        toastLabel.alpha = 0
+        toastLabel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(toastLabel)
+
+        let safe = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            toastLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            toastLabel.topAnchor.constraint(equalTo: safe.topAnchor, constant: 14),
+            toastLabel.heightAnchor.constraint(equalToConstant: 32)
+        ])
+
         guard queue.count > 1 else { return }
-
-        listPill.layer.cornerRadius = 17
-        listPill.layer.borderWidth = 0.75
-        listPill.layer.borderColor = UIColor.white.withAlphaComponent(0.2).cgColor
-        listPill.clipsToBounds = true
-        listPill.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(listPill)
-
-        let btn = UIButton(type: .system)
-        btn.setImage(UIImage(systemName: "list.bullet", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
-        btn.setTitle("  Senderliste", for: .normal)
-        btn.tintColor = .white
-        btn.setTitleColor(.white, for: .normal)
-        btn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-        btn.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 14)
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        btn.addTarget(self, action: #selector(openPlaylist), for: .touchUpInside)
-        listPill.contentView.addSubview(btn)
 
         playlistOverlay.translatesAutoresizingMaskIntoConstraints = false
         playlistOverlay.onSelectIndex = { [weak self] idx in
             guard let self = self, idx != self.currentIndex else { return }
             self.currentIndex = idx
             self.loadCurrentItem()
+            self.showToast(GlassPlaylistOverlayView.cleanTitle(self.currentItem.title))
         }
         view.addSubview(playlistOverlay)
-
-        let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            listPill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            listPill.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
-            listPill.heightAnchor.constraint(equalToConstant: 34),
-
-            btn.topAnchor.constraint(equalTo: listPill.contentView.topAnchor),
-            btn.bottomAnchor.constraint(equalTo: listPill.contentView.bottomAnchor),
-            btn.leadingAnchor.constraint(equalTo: listPill.contentView.leadingAnchor),
-            btn.trailingAnchor.constraint(equalTo: listPill.contentView.trailingAnchor),
-
             playlistOverlay.topAnchor.constraint(equalTo: view.topAnchor),
             playlistOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             playlistOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             playlistOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
+
+        let swipeUp = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeUp))
+        swipeUp.direction = .up
+        swipeUp.delegate = self
+
+        let swipeDown = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeDown))
+        swipeDown.direction = .down
+        swipeDown.delegate = self
+
+        let swipeRight = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeRight))
+        swipeRight.direction = .right
+        swipeRight.delegate = self
+
+        let swipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeLeft))
+        swipeLeft.direction = .left
+        swipeLeft.delegate = self
+
+        view.addGestureRecognizer(swipeUp)
+        view.addGestureRecognizer(swipeDown)
+        view.addGestureRecognizer(swipeRight)
+        view.addGestureRecognizer(swipeLeft)
     }
 
-    @objc private func openPlaylist() {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+
+    @objc private func handleSwipeUp() {
+        guard queue.count > 1, playlistOverlay.isHidden else { return }
         let title = currentItem.isLive ? "Senderliste" : "Wiedergabeliste"
         playlistOverlay.show(queue: queue, currentIndex: currentIndex, title: title)
+    }
+
+    @objc private func handleSwipeDown() {
+        guard !playlistOverlay.isHidden else { return }
+        playlistOverlay.hide()
+    }
+
+    @objc private func handleSwipeRight() {
+        guard playlistOverlay.isHidden else { return }
+        stepItem(-1)
+    }
+
+    @objc private func handleSwipeLeft() {
+        guard playlistOverlay.isHidden else { return }
+        stepItem(1)
+    }
+
+    private func stepItem(_ delta: Int) {
+        guard queue.count > 1 else { return }
+        if currentItem.isLive {
+            currentIndex = (currentIndex + delta + queue.count) % queue.count
+        } else {
+            let next = currentIndex + delta
+            guard next >= 0 && next < queue.count else { return }
+            currentIndex = next
+        }
+        loadCurrentItem()
+        showToast(GlassPlaylistOverlayView.cleanTitle(currentItem.title))
+    }
+
+    private func showToast(_ text: String) {
+        toastTimer?.invalidate()
+        toastLabel.text = "   \(text)   "
+        UIView.animate(withDuration: 0.16) { self.toastLabel.alpha = 1 }
+        toastTimer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: false) { [weak self] _ in
+            UIView.animate(withDuration: 0.25) { self?.toastLabel.alpha = 0 }
+        }
     }
 
     private func loadCurrentItem() {

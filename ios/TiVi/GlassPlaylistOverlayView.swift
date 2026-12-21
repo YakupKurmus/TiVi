@@ -1,8 +1,8 @@
 import UIKit
 
-/// Shared bottom-aligned frosted-glass Playlist Overlay (all groups, channel logos, name filter, ":" prefix stripping).
-/// Used by both KSPlayer (`NativePlayerViewController`) and Apple iOS System-Player (`AppleSystemPlayerViewController`).
-final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate {
+/// Shared full-height frosted-glass Playlist Overlay (Group Dropdown, channel logos, name filter, ":" prefix stripping).
+/// Animates flying in from bottom to top, and out from top to bottom.
+final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate {
     var onSelectIndex: ((Int) -> Void)?
     var onClose: (() -> Void)?
 
@@ -16,9 +16,8 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
     private let backdropTapView = UIView()
     private let glassPanel = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
     private let headerLabel = UILabel()
+    private let groupDropdownButton = UIButton(type: .system)
     private let searchField = UITextField()
-    private let groupScrollView = UIScrollView()
-    private let groupStackView = UIStackView()
     private let tableView = UITableView(frame: .zero, style: .plain)
 
     private static let logoCache = NSCache<NSString, UIImage>()
@@ -62,29 +61,40 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
         backdropTapView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(closeTapped)))
         addSubview(backdropTapView)
 
-        glassPanel.layer.cornerRadius = 24
+        glassPanel.layer.cornerRadius = 26
         glassPanel.layer.borderWidth = 1
         glassPanel.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
         glassPanel.clipsToBounds = true
         glassPanel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(glassPanel)
 
+        let swipeDown = UISwipeGestureRecognizer(target: self, action: #selector(closeTapped))
+        swipeDown.direction = .down
+        swipeDown.delegate = self
+        glassPanel.addGestureRecognizer(swipeDown)
+
         let content = glassPanel.contentView
 
+        let grabber = UIView()
+        grabber.backgroundColor = UIColor.white.withAlphaComponent(0.32)
+        grabber.layer.cornerRadius = 2.5
+        grabber.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(grabber)
+
         headerLabel.text = "Senderliste"
-        headerLabel.font = .systemFont(ofSize: 17, weight: .bold)
+        headerLabel.font = .systemFont(ofSize: 18, weight: .bold)
         headerLabel.textColor = .white
 
         let closeBtn = UIButton(type: .system)
         closeBtn.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)), for: .normal)
         closeBtn.tintColor = .white
         closeBtn.backgroundColor = UIColor.white.withAlphaComponent(0.14)
-        closeBtn.layer.cornerRadius = 15
+        closeBtn.layer.cornerRadius = 16
         closeBtn.translatesAutoresizingMaskIntoConstraints = false
         closeBtn.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         NSLayoutConstraint.activate([
-            closeBtn.widthAnchor.constraint(equalToConstant: 30),
-            closeBtn.heightAnchor.constraint(equalToConstant: 30)
+            closeBtn.widthAnchor.constraint(equalToConstant: 32),
+            closeBtn.heightAnchor.constraint(equalToConstant: 32)
         ])
 
         let headerRow = UIStackView(arrangedSubviews: [headerLabel, closeBtn])
@@ -93,6 +103,26 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
         headerRow.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(headerRow)
 
+        // Group Dropdown Button (UIMenu)
+        groupDropdownButton.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+        groupDropdownButton.tintColor = .white
+        groupDropdownButton.setTitleColor(.white, for: .normal)
+        groupDropdownButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        groupDropdownButton.contentHorizontalAlignment = .leading
+        groupDropdownButton.layer.cornerRadius = 14
+        groupDropdownButton.layer.borderWidth = 0.75
+        groupDropdownButton.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        groupDropdownButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
+        groupDropdownButton.showsMenuAsPrimaryAction = true
+        groupDropdownButton.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(groupDropdownButton)
+
+        let chevron = UIImageView(image: UIImage(systemName: "chevron.up.chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
+        chevron.tintColor = UIColor.white.withAlphaComponent(0.75)
+        chevron.translatesAutoresizingMaskIntoConstraints = false
+        groupDropdownButton.addSubview(chevron)
+
+        // Filter search bar
         searchField.delegate = self
         searchField.backgroundColor = UIColor.white.withAlphaComponent(0.12)
         searchField.textColor = .white
@@ -117,14 +147,6 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
         searchField.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(searchField)
 
-        groupScrollView.showsHorizontalScrollIndicator = false
-        groupScrollView.translatesAutoresizingMaskIntoConstraints = false
-        groupStackView.axis = .horizontal
-        groupStackView.spacing = 8
-        groupStackView.translatesAutoresizingMaskIntoConstraints = false
-        groupScrollView.addSubview(groupStackView)
-        content.addSubview(groupScrollView)
-
         tableView.backgroundColor = .clear
         tableView.separatorColor = UIColor.white.withAlphaComponent(0.08)
         tableView.separatorInset = UIEdgeInsets(top: 0, left: 66, bottom: 0, right: 14)
@@ -136,43 +158,41 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
         content.addSubview(tableView)
 
         let safe = safeAreaLayoutGuide
-        let heightPref = glassPanel.heightAnchor.constraint(equalTo: heightAnchor, multiplier: 0.56)
-        heightPref.priority = .defaultHigh
-
         NSLayoutConstraint.activate([
             backdropTapView.topAnchor.constraint(equalTo: topAnchor),
             backdropTapView.leadingAnchor.constraint(equalTo: leadingAnchor),
             backdropTapView.trailingAnchor.constraint(equalTo: trailingAnchor),
             backdropTapView.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            glassPanel.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
-            glassPanel.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
-            glassPanel.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -10),
-            heightPref,
-            glassPanel.heightAnchor.constraint(lessThanOrEqualToConstant: 480),
-            glassPanel.heightAnchor.constraint(greaterThanOrEqualToConstant: 260),
+            // Full-screen height glass panel
+            glassPanel.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
+            glassPanel.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 10),
+            glassPanel.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -10),
+            glassPanel.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8),
 
-            headerRow.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
+            grabber.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
+            grabber.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            grabber.widthAnchor.constraint(equalToConstant: 40),
+            grabber.heightAnchor.constraint(equalToConstant: 5),
+
+            headerRow.topAnchor.constraint(equalTo: grabber.bottomAnchor, constant: 10),
             headerRow.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
             headerRow.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
 
-            searchField.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 10),
+            groupDropdownButton.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 12),
+            groupDropdownButton.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            groupDropdownButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            groupDropdownButton.heightAnchor.constraint(equalToConstant: 40),
+
+            chevron.trailingAnchor.constraint(equalTo: groupDropdownButton.trailingAnchor, constant: -14),
+            chevron.centerYAnchor.constraint(equalTo: groupDropdownButton.centerYAnchor),
+
+            searchField.topAnchor.constraint(equalTo: groupDropdownButton.bottomAnchor, constant: 10),
             searchField.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
             searchField.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
-            searchField.heightAnchor.constraint(equalToConstant: 36),
+            searchField.heightAnchor.constraint(equalToConstant: 38),
 
-            groupScrollView.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
-            groupScrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            groupScrollView.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
-            groupScrollView.heightAnchor.constraint(equalToConstant: 32),
-
-            groupStackView.topAnchor.constraint(equalTo: groupScrollView.contentLayoutGuide.topAnchor),
-            groupStackView.bottomAnchor.constraint(equalTo: groupScrollView.contentLayoutGuide.bottomAnchor),
-            groupStackView.leadingAnchor.constraint(equalTo: groupScrollView.contentLayoutGuide.leadingAnchor),
-            groupStackView.trailingAnchor.constraint(equalTo: groupScrollView.contentLayoutGuide.trailingAnchor),
-            groupStackView.heightAnchor.constraint(equalTo: groupScrollView.frameLayoutGuide.heightAnchor),
-
-            tableView.topAnchor.constraint(equalTo: groupScrollView.bottomAnchor, constant: 8),
+            tableView.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
             tableView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: content.bottomAnchor)
@@ -195,12 +215,15 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
         if !availableGroups.contains(selectedGroup) {
             selectedGroup = "Alle"
         }
-        rebuildGroupChips()
+        rebuildGroupMenu()
         applyFilter()
 
+        layoutIfNeeded()
+        let travel = max(bounds.height, UIScreen.main.bounds.height)
         isHidden = false
-        glassPanel.transform = CGAffineTransform(translationX: 0, y: 40)
-        UIView.animate(withDuration: 0.22, delay: 0, options: .curveEaseOut) {
+        alpha = 0
+        glassPanel.transform = CGAffineTransform(translationX: 0, y: travel)
+        UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.88, initialSpringVelocity: 0.4, options: .curveEaseOut) {
             self.alpha = 1
             self.glassPanel.transform = .identity
         }
@@ -213,9 +236,10 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
     func hide() {
         guard !isHidden else { return }
         searchField.resignFirstResponder()
-        UIView.animate(withDuration: 0.18, animations: {
+        let travel = max(bounds.height, UIScreen.main.bounds.height)
+        UIView.animate(withDuration: 0.28, delay: 0, options: .curveEaseIn, animations: {
             self.alpha = 0
-            self.glassPanel.transform = CGAffineTransform(translationX: 0, y: 32)
+            self.glassPanel.transform = CGAffineTransform(translationX: 0, y: travel)
         }) { _ in
             self.isHidden = true
             self.glassPanel.transform = .identity
@@ -227,31 +251,18 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
         onClose?()
     }
 
-    private func rebuildGroupChips() {
-        for v in groupStackView.arrangedSubviews {
-            groupStackView.removeArrangedSubview(v)
-            v.removeFromSuperview()
+    private func rebuildGroupMenu() {
+        groupDropdownButton.isHidden = availableGroups.count <= 1
+        groupDropdownButton.setTitle("Gruppe: \(selectedGroup)", for: .normal)
+        let actions = availableGroups.map { grp in
+            UIAction(title: grp, state: grp == selectedGroup ? .on : .off) { [weak self] _ in
+                guard let self = self else { return }
+                self.selectedGroup = grp
+                self.rebuildGroupMenu()
+                self.applyFilter()
+            }
         }
-        groupScrollView.isHidden = availableGroups.count <= 1
-        for (idx, grp) in availableGroups.enumerated() {
-            let btn = UIButton(type: .system)
-            btn.tag = idx
-            btn.setTitle("  \(grp)  ", for: .normal)
-            btn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
-            btn.layer.cornerRadius = 14
-            let active = (grp == selectedGroup)
-            btn.backgroundColor = active ? .white : UIColor.white.withAlphaComponent(0.14)
-            btn.setTitleColor(active ? .black : .white, for: .normal)
-            btn.addTarget(self, action: #selector(groupChipTapped(_:)), for: .touchUpInside)
-            groupStackView.addArrangedSubview(btn)
-        }
-    }
-
-    @objc private func groupChipTapped(_ sender: UIButton) {
-        guard sender.tag >= 0 && sender.tag < availableGroups.count else { return }
-        selectedGroup = availableGroups[sender.tag]
-        rebuildGroupChips()
-        applyFilter()
+        groupDropdownButton.menu = UIMenu(title: "Gruppe wählen", children: actions)
     }
 
     @objc private func searchChanged() {
@@ -261,6 +272,14 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         textField.resignFirstResponder()
+        return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        // Allow swipe down when tableView is at top
+        if otherGestureRecognizer.view === tableView {
+            return tableView.contentOffset.y <= 1
+        }
         return true
     }
 
