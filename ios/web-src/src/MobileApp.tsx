@@ -851,23 +851,29 @@ export default function MobileApp() {
 
   return (
     <div className="h-[100dvh] flex flex-col overflow-hidden">
-      <header className="shrink-0 px-5 pb-2 flex items-end justify-between gap-3" style={{ paddingTop: 'max(14px, env(safe-area-inset-top))' }}>
-        <h1 className="text-[34px] font-bold tracking-tight leading-none">{titles[tab]}</h1>
-        <div className="flex items-center gap-2.5 pb-0.5">
+      <header className="shrink-0 px-5 pb-2 flex items-center justify-between gap-3" style={{ paddingTop: 'max(14px, env(safe-area-inset-top))' }}>
+        <h1 className="text-[32px] font-bold tracking-tight leading-none">{titles[tab]}</h1>
+        <div className="flex items-center gap-2.5">
           <button
             onClick={() => setTab('search')}
             aria-label="Suche"
-            className={`btn-round !w-9 !h-9 ${tab === 'search' ? 'pill-active' : ''}`}
+            className={`btn-round !w-10 !h-10 !bg-white/10 border border-white/15 ${tab === 'search' ? 'pill-active' : ''}`}
           >
             <Search size={18} />
           </button>
-          <span className="text-white/60 text-sm tabular-nums">{clock}</span>
+          <button
+            onClick={() => setTab('settings')}
+            aria-label="Einstellungen"
+            className="w-10 h-10 rounded-full bg-[#3b82f6] text-white font-bold text-sm flex items-center justify-center shadow-lg active:scale-95 transition-transform"
+          >
+            {(cfg.name || 'T').trim().charAt(0).toUpperCase()}
+          </button>
         </div>
       </header>
 
       <main
         className="flex-1 overflow-y-auto overscroll-contain pt-2"
-        style={{ paddingBottom: 'calc(84px + env(safe-area-inset-bottom))' }}
+        style={{ paddingBottom: 'calc(96px + env(safe-area-inset-bottom))' }}
         onScroll={handleMainScroll}
       >
         {tab === 'home' && (
@@ -882,6 +888,10 @@ export default function MobileApp() {
             onOpenVod={openDetail}
             onToggleWatchlist={toggleWatchlist}
             onToggleFavorite={toggleFav}
+            onOpenChannelGroup={(g) => {
+              setGroup(g);
+              setTab('live');
+            }}
             onGoToTab={(t) => {
               setTab(t);
               setGenre('Alle');
@@ -1243,29 +1253,34 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.11.7 (Build 217) · Multi-Plattform &amp; MPVKit
+              <Tv size={14} /> TiVi v1.11.8 (Build 218) · Multi-Plattform &amp; MPVKit
             </p>
           </div>
         )}
       </main>
 
       <nav
-        className="glass-strong fixed bottom-0 inset-x-0 z-20 grid grid-cols-5 rounded-t-3xl"
-        style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+        className="fixed inset-x-4 z-20 grid grid-cols-5 rounded-full bg-[#141416]/82 backdrop-blur-2xl border border-white/15 shadow-2xl p-1"
+        style={{ bottom: 'max(10px, env(safe-area-inset-bottom))' }}
       >
-        {TABS.map((t) => (
-          <button
-            key={t.id}
-            onClick={() => {
-              setTab(t.id);
-              setGenre('Alle');
-            }}
-            className={`min-h-[56px] flex flex-col items-center justify-center gap-0.5 text-[11px] ${tab === t.id ? 'text-white' : 'text-white/45'}`}
-          >
-            {t.icon}
-            {t.label}
-          </button>
-        ))}
+        {TABS.map((t) => {
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              onClick={() => {
+                setTab(t.id);
+                setGenre('Alle');
+              }}
+              className={`min-h-[50px] rounded-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-all ${
+                active ? 'bg-white/12 text-amber-400' : 'text-white/60'
+              }`}
+            >
+              {t.icon}
+              {t.label}
+            </button>
+          );
+        })}
       </nav>
 
       {detail && (() => {
