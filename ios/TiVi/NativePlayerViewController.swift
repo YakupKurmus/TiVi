@@ -231,13 +231,14 @@ final class NativePlayerViewController: UIViewController {
         NotificationCenter.default.removeObserver(self)
     }
 
-    private func refreshNowPlaying() {
+    private func refreshNowPlaying(forcePlaying: Bool? = nil) {
         guard let p = mediaPlayer else { return }
+        let playing = forcePlaying ?? p.isPlaying
         let item = currentItem
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: Self.cleanChannelName(item.title),
             MPNowPlayingInfoPropertyIsLiveStream: item.isLive,
-            MPNowPlayingInfoPropertyPlaybackRate: p.isPlaying ? Double(p.rate) : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: playing ? Double(p.rate) : 0.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
         ]
         if !item.subtitle.isEmpty { info[MPMediaItemPropertyArtist] = item.subtitle }
@@ -248,7 +249,7 @@ final class NativePlayerViewController: UIViewController {
             if total > 0 { info[MPMediaItemPropertyPlaybackDuration] = total }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        MPNowPlayingInfoCenter.default().playbackState = p.isPlaying ? .playing : .paused
+        MPNowPlayingInfoCenter.default().playbackState = playing ? .playing : .paused
         let cc = MPRemoteCommandCenter.shared()
         cc.nextTrackCommand.isEnabled = currentIndex + 1 < queue.count
         cc.previousTrackCommand.isEnabled = currentIndex > 0
@@ -273,16 +274,20 @@ final class NativePlayerViewController: UIViewController {
         guard let p = mediaPlayer else { return }
         wasPlayingBeforeBackground = p.isPlaying
         p.handleEnterBackground()
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
+        refreshNowPlaying(forcePlaying: wasPlayingBeforeBackground)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self = self, let p = self.mediaPlayer else { return }
             if self.wasPlayingBeforeBackground && !p.isPlaying { p.play() }
-            self.refreshNowPlaying()
+            self.refreshNowPlaying(forcePlaying: self.wasPlayingBeforeBackground)
         }
     }
 
     @objc private func appWillEnterForeground() {
         mediaPlayer?.handleEnterForeground()
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
         refreshNowPlaying()
     }
 
@@ -328,11 +333,16 @@ final class NativePlayerViewController: UIViewController {
 
     private func rebuildPlayer() {
         teardownPlayer()
-        setupRemoteCommands()
         let engine = MPVEngine()
-        engine.view.frame = videoContainerView.bounds
-        engine.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        engine.view.translatesAutoresizingMaskIntoConstraints = false
         videoContainerView.addSubview(engine.view)
+        NSLayoutConstraint.activate([
+            engine.view.topAnchor.constraint(equalTo: videoContainerView.topAnchor),
+            engine.view.leadingAnchor.constraint(equalTo: videoContainerView.leadingAnchor),
+            engine.view.trailingAnchor.constraint(equalTo: videoContainerView.trailingAnchor),
+            engine.view.bottomAnchor.constraint(equalTo: videoContainerView.bottomAnchor)
+        ])
+        view.layoutIfNeeded()
         engine.onState = { [weak self] st in self?.handleEngineState(st) }
         engine.onTick = { [weak self] in self?.handleEngineTick() }
         mediaPlayer = engine

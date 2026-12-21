@@ -13,6 +13,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .moviePlayback, options: [])
         try? session.setActive(true)
+        application.beginReceivingRemoteControlEvents()
 
         // Initialize Google Cast discovery
         CastManager.shared.configureIfNeeded()

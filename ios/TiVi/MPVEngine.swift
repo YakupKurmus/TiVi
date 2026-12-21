@@ -52,8 +52,21 @@ private final class MPVSurfaceView: UIView {
         super.init(frame: frame)
         backgroundColor = .black
         isUserInteractionEnabled = false
+        autoresizingMask = [.flexibleWidth, .flexibleHeight]
         metalLayer.contentsScale = UIScreen.main.scale
         metalLayer.framebufferOnly = true
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        metalLayer.contentsScale = scale
+        metalLayer.frame = bounds
+        let w = bounds.width * scale
+        let h = bounds.height * scale
+        if w > 1 && h > 1 {
+            metalLayer.drawableSize = CGSize(width: w, height: h)
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -177,12 +190,12 @@ final class MPVEngine: NSObject {
     func handleEnterBackground() {
         guard let ctx = mpv else { return }
         // Disable video decoding/rendering in background so Metal does not crash & audio keeps playing
-        mpv_set_option_string(ctx, "vid", "no")
+        mpv_set_property_string(ctx, "vid", "no")
     }
 
     func handleEnterForeground() {
         guard let ctx = mpv else { return }
-        mpv_set_option_string(ctx, "vid", "auto")
+        mpv_set_property_string(ctx, "vid", "auto")
     }
 
     // MARK: - Transport
