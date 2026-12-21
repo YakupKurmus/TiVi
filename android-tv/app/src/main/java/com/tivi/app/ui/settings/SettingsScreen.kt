@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircle
@@ -54,8 +55,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tivi.app.data.model.AppColorTheme
+import com.tivi.app.data.model.ChannelNameCleanerConfig
 import com.tivi.app.data.model.DesignConfig
 import com.tivi.app.data.model.EpgDesignMode
+import com.tivi.app.data.model.ParentalControlConfig
 import com.tivi.app.data.model.PlayerOverlayDesign
 import com.tivi.app.data.model.PlaylistConfig
 import com.tivi.app.data.model.PlaylistType
@@ -64,6 +67,8 @@ import com.tivi.app.data.model.RemoteButton
 import com.tivi.app.data.model.RemoteContext
 import com.tivi.app.ui.components.GlassBadge
 import com.tivi.app.ui.components.GlassPanel
+import com.tivi.app.ui.components.PinEntryDialog
+import com.tivi.app.ui.components.TextInputDialog
 import com.tivi.app.ui.components.TvActionButton
 import com.tivi.app.ui.components.TvGlassPillItem
 import com.tivi.app.ui.theme.TiViColors
@@ -77,8 +82,9 @@ private enum class SettingsSection(val label: String) {
     PLAYBACK("2. Wiedergabe & Player"),
     DESIGN("3. Erscheinungsbild & Designs"),
     REMOTE("4. Fernbedienung & Tasten"),
-    STORAGE("5. Datenschutz & Speicher"),
-    ABOUT("6. Informationen & Updates")
+    PARENTAL("5. Kindersicherung & TV-Guide"),
+    STORAGE("6. Datenschutz & Speicher"),
+    ABOUT("7. Informationen & Updates")
 }
 
 @Composable
@@ -104,6 +110,13 @@ fun SettingsScreen(
     onClearHistory: () -> Unit = {},
     onClearFavorites: () -> Unit = {},
     onPreviewReminder: () -> Unit,
+    parentalControl: ParentalControlConfig = ParentalControlConfig(),
+    nameCleaner: ChannelNameCleanerConfig = ChannelNameCleanerConfig(),
+    availableGroups: List<String> = emptyList(),
+    onUpdateParentalControl: (ParentalControlConfig) -> Unit = {},
+    onToggleGroupLock: (String) -> Unit = {},
+    onUpdateNameCleaner: (ChannelNameCleanerConfig) -> Unit = {},
+    onShowToast: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var activeSection by remember { mutableStateOf(SettingsSection.PLAYLISTS) }
@@ -137,6 +150,7 @@ fun SettingsScreen(
                         SettingsSection.PLAYBACK -> Icons.Rounded.PlayCircle
                         SettingsSection.DESIGN -> Icons.Rounded.Palette
                         SettingsSection.REMOTE -> Icons.Rounded.SettingsRemote
+                        SettingsSection.PARENTAL -> Icons.Rounded.Lock
                         SettingsSection.STORAGE -> Icons.Rounded.Folder
                         SettingsSection.ABOUT -> Icons.Rounded.Info
                     }
@@ -184,6 +198,17 @@ fun SettingsScreen(
                     remoteMappings = remoteMappings,
                     onUpdateBinding = onUpdateRemoteBinding,
                     onResetContext = onResetRemoteContext
+                )
+                SettingsSection.PARENTAL -> ParentalAndGuidePanel(
+                    design = designConfig,
+                    parental = parentalControl,
+                    nameCleaner = nameCleaner,
+                    availableGroups = availableGroups,
+                    onUpdateDesign = onUpdateDesign,
+                    onUpdateParental = onUpdateParentalControl,
+                    onToggleGroupLock = onToggleGroupLock,
+                    onUpdateNameCleaner = onUpdateNameCleaner,
+                    onShowToast = onShowToast
                 )
                 SettingsSection.STORAGE -> StorageSmbPanel(
                     backupMessage = backupMessage,
@@ -737,6 +762,193 @@ private fun SettingsInfoRow(title: String, value: String) {
         Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
             Text(title, color = TiViColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Text(value, color = TiViColors.TextMuted, fontSize = 13.sp, lineHeight = 18.sp)
+        }
+    }
+}
+
+@Composable
+private fun ParentalAndGuidePanel(
+    design: DesignConfig,
+    parental: ParentalControlConfig,
+    nameCleaner: ChannelNameCleanerConfig,
+    availableGroups: List<String>,
+    onUpdateDesign: ((DesignConfig) -> DesignConfig) -> Unit,
+    onUpdateParental: (ParentalControlConfig) -> Unit,
+    onToggleGroupLock: (String) -> Unit,
+    onUpdateNameCleaner: (ChannelNameCleanerConfig) -> Unit,
+    onShowToast: (String) -> Unit
+) {
+    var showPinVerifyForToggle by remember { mutableStateOf(false) }
+    var pinChangeStage by remember { mutableStateOf(0) } // 0=none, 1=old, 2=new, 3=confirm
+    var pendingNewPin by remember { mutableStateOf("") }
+    var showPrefixesDialog by remember { mutableStateOf(false) }
+    var showSuffixesDialog by remember { mutableStateOf(false) }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text("Kindersicherung & TV-Guide", color = TiViColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+
+            // 1. Appearance -> Groups (Standardgruppen ausblenden)
+            Text("Darstellung → Gruppen", color = TiViColors.Accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvGlassPillItem(
+                    text = if (design.hideFavoritesGroup) "Favoriten-Gruppe: Ausgeblendet" else "Favoriten-Gruppe: Sichtbar",
+                    selected = design.hideFavoritesGroup,
+                    onClick = { onUpdateDesign { it.copy(hideFavoritesGroup = !it.hideFavoritesGroup) } }
+                )
+                TvGlassPillItem(
+                    text = if (design.hideAllChannelsGroup) "Alle-Kanäle-Gruppe: Ausgeblendet" else "Alle-Kanäle-Gruppe: Sichtbar",
+                    selected = design.hideAllChannelsGroup,
+                    onClick = { onUpdateDesign { it.copy(hideAllChannelsGroup = !it.hideAllChannelsGroup) } }
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Zuletzt gesehene Sender:", color = TiViColors.TextSecondary, fontSize = 13.sp)
+                listOf(5, 10, 15, 20).forEach { limit ->
+                    TvGlassPillItem(
+                        text = "$limit",
+                        selected = design.recentChannelsLimit == limit,
+                        onClick = { onUpdateDesign { it.copy(recentChannelsLimit = limit) } }
+                    )
+                }
+            }
+
+            // 2. Appearance -> TV Guide -> Channel names editor
+            Spacer(Modifier.height(6.dp))
+            Text("Darstellung → TV-Guide → Sendernamen-Editor", color = TiViColors.Accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvGlassPillItem(
+                    text = if (nameCleaner.enabled) "Sendernamen-Editor: Ein" else "Sendernamen-Editor: Aus",
+                    selected = nameCleaner.enabled,
+                    onClick = { onUpdateNameCleaner(nameCleaner.copy(enabled = !nameCleaner.enabled)) }
+                )
+                TvActionButton(
+                    text = "Präfixe (${nameCleaner.prefixesToRemove.size})",
+                    onClick = { showPrefixesDialog = true }
+                )
+                TvActionButton(
+                    text = "Suffixe (${nameCleaner.suffixesToRemove.size})",
+                    onClick = { showSuffixesDialog = true }
+                )
+            }
+            Text(
+                text = "Entfernte Präfixe: ${nameCleaner.prefixesToRemove.joinToString(", ").ifBlank { "Keine" }}  •  Suffixe: ${nameCleaner.suffixesToRemove.joinToString(", ").ifBlank { "Keine" }}",
+                color = TiViColors.TextMuted,
+                fontSize = 12.sp
+            )
+
+            // 3. Parental controls
+            Spacer(Modifier.height(6.dp))
+            Text("Kindersicherung", color = TiViColors.Accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvGlassPillItem(
+                    text = if (parental.enabled) "Kindersicherung: Ein" else "Kindersicherung: Aus",
+                    selected = parental.enabled,
+                    onClick = { showPinVerifyForToggle = true }
+                )
+                TvActionButton(
+                    text = "PIN ändern",
+                    onClick = { pinChangeStage = 1 }
+                )
+            }
+            Text(
+                text = "Standard-PIN: 0000. Hinweis: Die geänderte PIN kann nicht zurückgesetzt werden.",
+                color = TiViColors.TextMuted,
+                fontSize = 12.sp
+            )
+
+            if (availableGroups.isNotEmpty()) {
+                Text("Gesperrte Gruppen:", color = TiViColors.TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    availableGroups.take(6).forEach { grp ->
+                        val locked = grp in parental.lockedGroups
+                        TvGlassPillItem(
+                            text = if (locked) "🔒 $grp" else grp,
+                            selected = locked,
+                            onClick = { onToggleGroupLock(grp) }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showPinVerifyForToggle) {
+            PinEntryDialog(
+                title = "Kindersicherung umschalten",
+                onDismiss = { showPinVerifyForToggle = false },
+                onConfirmPin = { entered ->
+                    if (entered == parental.pin) {
+                        onUpdateParental(parental.copy(enabled = !parental.enabled))
+                        onShowToast(if (!parental.enabled) "Kindersicherung aktiviert" else "Kindersicherung deaktiviert")
+                        showPinVerifyForToggle = false
+                    } else {
+                        onShowToast("Falsche PIN")
+                    }
+                }
+            )
+        }
+
+        if (pinChangeStage > 0) {
+            PinEntryDialog(
+                title = when (pinChangeStage) {
+                    1 -> "Alte PIN eingeben"
+                    2 -> "Neue PIN eingeben"
+                    else -> "Neue PIN bestätigen"
+                },
+                subtitle = "Hinweis: Die PIN kann nicht zurückgesetzt werden.",
+                onDismiss = { pinChangeStage = 0 },
+                onConfirmPin = { entered ->
+                    when (pinChangeStage) {
+                        1 -> if (entered == parental.pin) pinChangeStage = 2 else onShowToast("Falsche alte PIN")
+                        2 -> {
+                            pendingNewPin = entered
+                            pinChangeStage = 3
+                        }
+                        3 -> if (entered == pendingNewPin) {
+                            onUpdateParental(parental.copy(pin = entered))
+                            onShowToast("Neue PIN gespeichert")
+                            pinChangeStage = 0
+                        } else {
+                            onShowToast("PINs stimmen nicht überein")
+                            pinChangeStage = 2
+                        }
+                    }
+                }
+            )
+        }
+
+        if (showPrefixesDialog) {
+            TextInputDialog(
+                title = "Präfixe entfernen (kommagetrennt)",
+                initialValue = nameCleaner.prefixesToRemove.joinToString(", "),
+                placeholder = "z. B. NL | , 4K | , DE | ",
+                onDismiss = { showPrefixesDialog = false },
+                onConfirm = { raw ->
+                    val list = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                    onUpdateNameCleaner(nameCleaner.copy(prefixesToRemove = list))
+                    showPrefixesDialog = false
+                }
+            )
+        }
+
+        if (showSuffixesDialog) {
+            TextInputDialog(
+                title = "Suffixe entfernen (kommagetrennt)",
+                initialValue = nameCleaner.suffixesToRemove.joinToString(", "),
+                placeholder = "z. B. SD, HD, FHD",
+                onDismiss = { showSuffixesDialog = false },
+                onConfirm = { raw ->
+                    val list = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                    onUpdateNameCleaner(nameCleaner.copy(suffixesToRemove = list))
+                    showSuffixesDialog = false
+                }
+            )
         }
     }
 }

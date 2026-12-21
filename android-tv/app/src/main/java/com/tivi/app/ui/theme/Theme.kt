@@ -113,7 +113,30 @@ private val CinemaGoldPalette = AppleObsidianPalette.copy(
     accent = Color(0xFFFFC145)
 )
 
+private val StreamQuartGoldPalette = TiViPalette(
+    obsidianBg = Color(0xFF0A0F16),
+    ambientGlow = Color(0xFF131D29),
+    charcoalBg = Color(0xFF111822),
+    glassSurface = Color(0xD9151F2B),
+    glassSurfaceSubtle = Color(0xA6121B26),
+    glassOverlay = Color(0xEB0E151E),
+    glassBorder = Color(0x2EFFFFFF),
+    glassBorderStrong = Color(0xFFE6C97A),
+    focusWhite = Color(0xFFF3F6FA),
+    focusDarkText = Color(0xFF0D1117),
+    accent = Color(0xFFE6C97A),
+    textPrimary = Color(0xFFF5F7FA),
+    textSecondary = Color(0xB8DCE3EC),
+    textMuted = Color(0x809AA8BA),
+    progressTrack = Color(0x38DCE7F5),
+    progressTrackOnWhite = Color(0x300D1117),
+    starGold = Color(0xFFE6C97A),
+    liveDot = Color(0xFFFF453A),
+    statusGreen = Color(0xFF32D74B)
+)
+
 fun paletteFor(theme: AppColorTheme): TiViPalette = when (theme) {
+    AppColorTheme.STREAMQUART_GOLD -> StreamQuartGoldPalette
     AppColorTheme.TIVIMATE_MIDNIGHT -> TiviMateMidnightPalette
     AppColorTheme.APPLE_OBSIDIAN -> AppleObsidianPalette
     AppColorTheme.OLED_PURE -> OledPurePalette
@@ -126,7 +149,7 @@ fun paletteFor(theme: AppColorTheme): TiViPalette = when (theme) {
  * immediately updates every screen and overlay.
  */
 object TiViColors {
-    var activePalette by mutableStateOf(TiviMateMidnightPalette)
+    var activePalette by mutableStateOf(StreamQuartGoldPalette)
 
     val ObsidianBg: Color get() = activePalette.obsidianBg
     val AmbientGlow: Color get() = activePalette.ambientGlow

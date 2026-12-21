@@ -117,8 +117,10 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.tivi.app.data.model.Channel
+import com.tivi.app.data.model.ChannelOverlayMode
 import com.tivi.app.data.model.DefaultRemoteMappings
 import com.tivi.app.data.model.EpgProgram
+import com.tivi.app.data.model.HistoryEntry
 import com.tivi.app.data.model.PlayerOverlayDesign
 import com.tivi.app.data.model.ReminderItem
 import com.tivi.app.data.model.RemoteAction
@@ -131,6 +133,8 @@ import com.tivi.app.ui.components.GlassProgressBar
 import com.tivi.app.ui.components.LiveClockText
 import com.tivi.app.ui.components.RemoteHintChip
 import com.tivi.app.ui.components.TvActionButton
+import com.tivi.app.ui.input.SixKeyHandlers
+import com.tivi.app.ui.input.rememberRemoteKeyDetector
 import com.tivi.app.ui.theme.TiViColors
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -210,7 +214,13 @@ fun LivePlayerScreen(
     onOpenSettings: () -> Unit,
     onEnterPip: () -> Unit,
     onDismissReminder: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    historyEntries: List<HistoryEntry> = emptyList(),
+    cleanChannelName: (Channel) -> String = { it.name },
+    onRecordHistory: (Channel, Int) -> Unit = { _, _ -> },
+    onOpenSearch: () -> Unit = {},
+    onJumpToGroups: () -> Unit = {},
+    onShowToast: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -237,6 +247,27 @@ fun LivePlayerScreen(
     var triedMp4Fallback by remember(streamUrl) { mutableStateOf(false) }
     var didSeekToStart by remember(streamUrl) { mutableStateOf(false) }
     var lastReportedPct by remember(streamUrl) { mutableFloatStateOf(0f) }
+
+    // StreamQuart / TiviMate 6-key overlay states
+    var showStreamQuartControlPanel by remember { mutableStateOf(false) }
+    var showProgramInfoBox by remember { mutableStateOf(false) }
+    var channelOverlayMode by remember { mutableStateOf(ChannelOverlayMode.NONE) }
+    var showHistoryOverlay by remember { mutableStateOf(false) }
+    var showAudioDrawer by remember { mutableStateOf(false) }
+    var showSubtitleDrawer by remember { mutableStateOf(false) }
+    var audioSyncMs by remember { mutableIntStateOf(0) }
+    var sleepTimerMinutes by remember { mutableIntStateOf(0) }
+    var isCatchUpPlayback by remember(streamUrl) { mutableStateOf(false) }
+    val keyDetector = rememberRemoteKeyDetector()
+
+    // Record channel in History if watched >= 10s (and has Catch-up)
+    LaunchedEffect(selectedChannel?.id, isVod) {
+        val ch = selectedChannel
+        if (ch != null && !isVod) {
+            delay(10_000L)
+            onRecordHistory(ch, 10)
+        }
+    }
 
     var audioOptions by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
     var activeAudioLabel by remember { mutableStateOf("Standard") }
@@ -582,6 +613,12 @@ fun LivePlayerScreen(
 
     fun handleBackPress() {
         when {
+            showAudioDrawer -> showAudioDrawer = false
+            showSubtitleDrawer -> showSubtitleDrawer = false
+            showHistoryOverlay -> showHistoryOverlay = false
+            channelOverlayMode != ChannelOverlayMode.NONE -> channelOverlayMode = ChannelOverlayMode.NONE
+            showStreamQuartControlPanel -> showStreamQuartControlPanel = false
+            showProgramInfoBox -> showProgramInfoBox = false
             overlayStage == OverlayStage.GROUPS_CHANNELS -> overlayStage = OverlayStage.CHANNELS_ONLY
             overlayStage == OverlayStage.CHANNELS_EPG || overlayStage == OverlayStage.CHANNELS_ONLY -> overlayStage = OverlayStage.NONE
             showQuickMenu -> showQuickMenu = false
@@ -969,6 +1006,203 @@ fun LivePlayerScreen(
                     )
                 }
             }
+        }
+
+        // StreamQuart Program Info Box (RECHTS lang in Zustand A)
+        if (!isVod && showProgramInfoBox) {
+            val ch = selectedChannel
+            StreamQuartProgramInfoBox(
+                channel = ch,
+                program = currentProgramFor(ch),
+                cleanName = ch?.let(cleanChannelName) ?: title,
+                onDismiss = { showProgramInfoBox = false },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 28.dp, end = 32.dp)
+            )
+        }
+
+        // StreamQuart Info- & Kontrollpanel (OK kurz in Zustand A -> Zustand B)
+        if (showStreamQuartControlPanel) {
+            val ch = selectedChannel
+            val curProg = currentProgramFor(ch)
+            val progs = ch?.let(programsForChannel).orEmpty()
+            val nextProg = curProg?.let { cp -> progs.firstOrNull { it.startTimeMillis >= cp.endTimeMillis } }
+            val fmtSize = exoPlayer.videoSize
+            val resLabel = if (fmtSize.width > 0 && fmtSize.height > 0) "${fmtSize.width}×${fmtSize.height}" else "HD"
+            StreamQuartInfoControlPanel(
+                channel = ch,
+                cleanName = ch?.let(cleanChannelName) ?: title,
+                currentProgram = curProg,
+                nextProgram = nextProg,
+                recentChannels = recentChannels,
+                currentProgramFor = { currentProgramFor(it) },
+                cleanChannelName = cleanChannelName,
+                isPlaying = isPlaying,
+                isCatchUp = isCatchUpPlayback,
+                isVod = isVod,
+                videoResolutionLabel = resLabel,
+                audioLabel = activeAudioLabel,
+                subtitleLabel = activeSubtitleLabel,
+                audioSyncMs = audioSyncMs,
+                aspectRatioLabel = resizeLabel,
+                sleepTimerLabel = if (sleepTimerMinutes > 0) "${sleepTimerMinutes}m" else "Aus",
+                keyDetector = keyDetector,
+                onSwitchChannel = { target ->
+                    isCatchUpPlayback = false
+                    showStreamQuartControlPanel = false
+                    onPlayChannel(target)
+                },
+                onTogglePlayPause = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                onSeekStep = { delta ->
+                    exoPlayer.seekTo((exoPlayer.currentPosition + delta).coerceAtLeast(0L))
+                },
+                onReturnToLive = {
+                    isCatchUpPlayback = false
+                    selectedChannel?.let(onPlayChannel)
+                    showStreamQuartControlPanel = false
+                },
+                onOpenSearch = {
+                    showStreamQuartControlPanel = false
+                    onOpenSearch()
+                },
+                onOpenChannelList = {
+                    showStreamQuartControlPanel = false
+                    channelOverlayMode = ChannelOverlayMode.OVERLAY
+                },
+                onOpenHistory = {
+                    showStreamQuartControlPanel = false
+                    showHistoryOverlay = true
+                },
+                onToggleMultiview = { onShowToast("Multi-View: Kanal ${ch?.let(cleanChannelName) ?: title} vorgemerkt") },
+                onEnterPip = {
+                    showStreamQuartControlPanel = false
+                    onEnterPip()
+                },
+                onOpenAudioTracks = {
+                    showStreamQuartControlPanel = false
+                    showAudioDrawer = true
+                },
+                onCycleAudioSync = {
+                    audioSyncMs = when (audioSyncMs) {
+                        0 -> 150
+                        150 -> 300
+                        300 -> -150
+                        else -> 0
+                    }
+                    onShowToast("Audio-Sync: $audioSyncMs ms")
+                },
+                onOpenSubtitleTracks = {
+                    showStreamQuartControlPanel = false
+                    showSubtitleDrawer = true
+                },
+                onCycleAspectRatio = { cycleResizeMode() },
+                onCycleSleepTimer = {
+                    sleepTimerMinutes = when (sleepTimerMinutes) {
+                        0 -> 30
+                        30 -> 60
+                        60 -> 90
+                        else -> 0
+                    }
+                    onShowToast(if (sleepTimerMinutes > 0) "Sleep-Timer: $sleepTimerMinutes Min" else "Sleep-Timer: Aus")
+                },
+                onToggleFavorite = { ch?.let(onToggleFavorite) },
+                onOpenExternalPlayer = {
+                    if (!openExternalVlcPlayer(context, streamUrl, title)) {
+                        onShowToast("Kein externer Video-Player gefunden")
+                    }
+                },
+                onOpenSettings = {
+                    showStreamQuartControlPanel = false
+                    onOpenSettings()
+                },
+                onDismiss = { showStreamQuartControlPanel = false }
+            )
+        }
+
+        // Zustand D: Senderliste (Overlay-Modus & Vorschau-Modus) inkl. Catch-up-Spalten
+        if (!isVod && channelOverlayMode != ChannelOverlayMode.NONE) {
+            StreamQuartChannelOverlayColumns(
+                mode = channelOverlayMode,
+                groups = groups,
+                selectedGroup = selectedGroup,
+                channels = channels,
+                selectedChannel = selectedChannel,
+                programsForChannel = programsForChannel,
+                cleanChannelName = cleanChannelName,
+                keyDetector = keyDetector,
+                onSelectGroup = onSelectGroup,
+                onPreviewChannel = { ch ->
+                    onPlayChannel(ch)
+                },
+                onPlayChannelFullscreen = { ch ->
+                    isCatchUpPlayback = false
+                    channelOverlayMode = ChannelOverlayMode.NONE
+                    onPlayChannel(ch)
+                },
+                onPlayCatchUpProgram = { ch, prog ->
+                    isCatchUpPlayback = true
+                    channelOverlayMode = ChannelOverlayMode.NONE
+                    onPlayChannel(ch)
+                    onShowToast("Catch-up gestartet: ${prog.title}")
+                },
+                onDismiss = { channelOverlayMode = ChannelOverlayMode.NONE }
+            )
+        }
+
+        // Zustand E: Verlaufsliste (HOCH lang in Zustand A)
+        if (!isVod && showHistoryOverlay) {
+            StreamQuartHistoryOverlay(
+                historyEntries = historyEntries,
+                onSelectEntry = { entry ->
+                    val target = channels.firstOrNull { it.id == entry.channelId }
+                    if (target != null) {
+                        onPlayChannel(target)
+                    } else {
+                        onShowToast("Sender „${entry.channelName}“ nicht in aktueller Liste")
+                    }
+                },
+                onDismiss = { showHistoryOverlay = false }
+            )
+        }
+
+        // StreamQuart Slide-Over Drawer für Tonspuren & Untertitel
+        if (showAudioDrawer) {
+            StreamQuartTrackDrawer(
+                title = "Tonspuren",
+                options = audioOptions.map { it.label to (it.label == activeAudioLabel) },
+                onSelectIndex = { idx ->
+                    audioOptions.getOrNull(idx)?.let { opt ->
+                        val builder = exoPlayer.trackSelectionParameters.buildUpon()
+                        if (opt.group != null) {
+                            builder.setOverrideForType(TrackSelectionOverride(opt.group.mediaTrackGroup, opt.trackIndex))
+                        }
+                        exoPlayer.trackSelectionParameters = builder.build()
+                        activeAudioLabel = opt.label
+                    }
+                },
+                onDismiss = { showAudioDrawer = false }
+            )
+        }
+        if (showSubtitleDrawer) {
+            StreamQuartTrackDrawer(
+                title = "Untertitelspuren",
+                options = subtitleOptions.map { it.label to (it.label == activeSubtitleLabel) },
+                onSelectIndex = { idx ->
+                    subtitleOptions.getOrNull(idx)?.let { opt ->
+                        val builder = exoPlayer.trackSelectionParameters.buildUpon()
+                        if (opt.group == null) {
+                            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        } else {
+                            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            builder.setOverrideForType(TrackSelectionOverride(opt.group.mediaTrackGroup, opt.trackIndex))
+                        }
+                        exoPlayer.trackSelectionParameters = builder.build()
+                        activeSubtitleLabel = opt.label
+                    }
+                },
+                onDismiss = { showSubtitleDrawer = false }
+            )
         }
 
         // Interactive D-Pad VOD Transport Control Bar (shown on DPAD_UP / DPAD_DOWN / INFO in VOD)

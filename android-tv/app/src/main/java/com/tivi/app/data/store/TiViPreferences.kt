@@ -3,14 +3,19 @@ package com.tivi.app.data.store
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.tivi.app.data.model.AppColorTheme
+import com.tivi.app.data.model.ChannelNameCleanerConfig
+import com.tivi.app.data.model.CustomGroup
 import com.tivi.app.data.model.DefaultRemoteMappings
 import com.tivi.app.data.model.DesignConfig
 import com.tivi.app.data.model.EpgDesignMode
+import com.tivi.app.data.model.HistoryEntry
+import com.tivi.app.data.model.ParentalControlConfig
 import com.tivi.app.data.model.PlayerOverlayDesign
 import com.tivi.app.data.model.PlaylistConfig
 import com.tivi.app.data.model.PlaylistType
@@ -46,6 +51,25 @@ class TiViPreferences(private val context: Context) {
         val LIVE_PREVIEW_EPG = booleanPreferencesKey("live_preview_epg")
         val AUTO_START_LAST_CH = booleanPreferencesKey("auto_start_last_channel")
         val AUTO_PLAY_NEXT_EP = booleanPreferencesKey("auto_play_next_episode")
+        val HIDE_FAV_GROUP = booleanPreferencesKey("hide_favorites_group")
+        val HIDE_ALL_GROUP = booleanPreferencesKey("hide_all_channels_group")
+        val RECENT_CH_LIMIT = intPreferencesKey("recent_channels_limit")
+        val HISTORY_MIN_SEC = intPreferencesKey("history_min_watch_seconds")
+        val HISTORY_RETENTION_DAYS = intPreferencesKey("history_retention_days")
+
+        val PARENTAL_ENABLED = booleanPreferencesKey("parental_enabled")
+        val PARENTAL_PIN = stringPreferencesKey("parental_pin")
+        val PARENTAL_LOCKED_GROUPS = stringSetPreferencesKey("parental_locked_groups")
+
+        val NAME_CLEANER_ENABLED = booleanPreferencesKey("name_cleaner_enabled")
+        val NAME_CLEANER_PREFIXES = stringPreferencesKey("name_cleaner_prefixes")
+        val NAME_CLEANER_SUFFIXES = stringPreferencesKey("name_cleaner_suffixes")
+
+        val CUSTOM_GROUPS_JSON = stringPreferencesKey("custom_groups_json")
+        val HIDDEN_GROUPS = stringSetPreferencesKey("hidden_groups")
+        val GROUP_ORDER_CSV = stringPreferencesKey("group_order_csv")
+        val CHANNEL_ORDER_CSV = stringPreferencesKey("channel_order_csv")
+        val HISTORY_JSON = stringPreferencesKey("history_json")
 
         val FAVORITE_CHANNELS = stringSetPreferencesKey("favorite_channels")
         val WATCHLIST_IDS = stringSetPreferencesKey("watchlist_ids")
@@ -84,16 +108,57 @@ class TiViPreferences(private val context: Context) {
             PlayerOverlayDesign.valueOf(prefs[Keys.PLAYER_OVERLAY] ?: PlayerOverlayDesign.TIVIMATE_SPLIT.name)
         }.getOrDefault(PlayerOverlayDesign.TIVIMATE_SPLIT)
         val colorTheme = runCatching {
-            AppColorTheme.valueOf(prefs[Keys.COLOR_THEME] ?: AppColorTheme.TIVIMATE_MIDNIGHT.name)
-        }.getOrDefault(AppColorTheme.TIVIMATE_MIDNIGHT)
+            AppColorTheme.valueOf(prefs[Keys.COLOR_THEME] ?: AppColorTheme.STREAMQUART_GOLD.name)
+        }.getOrDefault(AppColorTheme.STREAMQUART_GOLD)
         DesignConfig(
             epgDesign = epgDesign,
             playerOverlay = playerOverlay,
             colorTheme = colorTheme,
             livePreviewInEpg = prefs[Keys.LIVE_PREVIEW_EPG] ?: true,
             autoStartLastChannel = prefs[Keys.AUTO_START_LAST_CH] ?: false,
-            autoPlayNextEpisode = prefs[Keys.AUTO_PLAY_NEXT_EP] ?: true
+            autoPlayNextEpisode = prefs[Keys.AUTO_PLAY_NEXT_EP] ?: true,
+            hideFavoritesGroup = prefs[Keys.HIDE_FAV_GROUP] ?: false,
+            hideAllChannelsGroup = prefs[Keys.HIDE_ALL_GROUP] ?: false,
+            recentChannelsLimit = prefs[Keys.RECENT_CH_LIMIT] ?: 10,
+            historyMinWatchSeconds = prefs[Keys.HISTORY_MIN_SEC] ?: 10,
+            historyRetentionDays = prefs[Keys.HISTORY_RETENTION_DAYS] ?: 7
         )
+    }
+
+    val parentalControlFlow: Flow<ParentalControlConfig> = context.tiviDataStore.data.map { prefs ->
+        ParentalControlConfig(
+            enabled = prefs[Keys.PARENTAL_ENABLED] ?: false,
+            pin = prefs[Keys.PARENTAL_PIN]?.takeIf { it.isNotBlank() } ?: "0000",
+            lockedGroups = prefs[Keys.PARENTAL_LOCKED_GROUPS] ?: emptySet()
+        )
+    }
+
+    val nameCleanerFlow: Flow<ChannelNameCleanerConfig> = context.tiviDataStore.data.map { prefs ->
+        ChannelNameCleanerConfig(
+            enabled = prefs[Keys.NAME_CLEANER_ENABLED] ?: false,
+            prefixesToRemove = prefs[Keys.NAME_CLEANER_PREFIXES].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() },
+            suffixesToRemove = prefs[Keys.NAME_CLEANER_SUFFIXES].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        )
+    }
+
+    val customGroupsFlow: Flow<List<CustomGroup>> = context.tiviDataStore.data.map { prefs ->
+        parseCustomGroupsJson(prefs[Keys.CUSTOM_GROUPS_JSON].orEmpty())
+    }
+
+    val hiddenGroupsFlow: Flow<Set<String>> = context.tiviDataStore.data.map { prefs ->
+        prefs[Keys.HIDDEN_GROUPS] ?: emptySet()
+    }
+
+    val groupOrderFlow: Flow<List<String>> = context.tiviDataStore.data.map { prefs ->
+        prefs[Keys.GROUP_ORDER_CSV].orEmpty().split("||").filter { it.isNotBlank() }
+    }
+
+    val channelOrderFlow: Flow<List<String>> = context.tiviDataStore.data.map { prefs ->
+        prefs[Keys.CHANNEL_ORDER_CSV].orEmpty().split(',').filter { it.isNotBlank() }
+    }
+
+    val historyFlow: Flow<List<HistoryEntry>> = context.tiviDataStore.data.map { prefs ->
+        parseHistoryJson(prefs[Keys.HISTORY_JSON].orEmpty())
     }
 
     val favoritesFlow: Flow<Set<String>> = context.tiviDataStore.data.map { prefs ->
@@ -160,7 +225,70 @@ class TiViPreferences(private val context: Context) {
             prefs[Keys.LIVE_PREVIEW_EPG] = config.livePreviewInEpg
             prefs[Keys.AUTO_START_LAST_CH] = config.autoStartLastChannel
             prefs[Keys.AUTO_PLAY_NEXT_EP] = config.autoPlayNextEpisode
+            prefs[Keys.HIDE_FAV_GROUP] = config.hideFavoritesGroup
+            prefs[Keys.HIDE_ALL_GROUP] = config.hideAllChannelsGroup
+            prefs[Keys.RECENT_CH_LIMIT] = config.recentChannelsLimit
+            prefs[Keys.HISTORY_MIN_SEC] = config.historyMinWatchSeconds
+            prefs[Keys.HISTORY_RETENTION_DAYS] = config.historyRetentionDays
         }
+    }
+
+    suspend fun saveParentalControl(config: ParentalControlConfig) {
+        context.tiviDataStore.edit { prefs ->
+            prefs[Keys.PARENTAL_ENABLED] = config.enabled
+            prefs[Keys.PARENTAL_PIN] = config.pin
+            prefs[Keys.PARENTAL_LOCKED_GROUPS] = config.lockedGroups
+        }
+    }
+
+    suspend fun saveNameCleaner(config: ChannelNameCleanerConfig) {
+        context.tiviDataStore.edit { prefs ->
+            prefs[Keys.NAME_CLEANER_ENABLED] = config.enabled
+            prefs[Keys.NAME_CLEANER_PREFIXES] = config.prefixesToRemove.joinToString(", ")
+            prefs[Keys.NAME_CLEANER_SUFFIXES] = config.suffixesToRemove.joinToString(", ")
+        }
+    }
+
+    suspend fun saveCustomGroups(groups: List<CustomGroup>) {
+        val arr = JSONArray()
+        groups.forEach { g ->
+            arr.put(JSONObject().apply {
+                put("id", g.id)
+                put("name", g.name)
+                put("scope", g.playlistScope)
+                put("channelIds", JSONArray(g.channelIds))
+            })
+        }
+        context.tiviDataStore.edit { it[Keys.CUSTOM_GROUPS_JSON] = arr.toString() }
+    }
+
+    suspend fun saveHiddenGroups(hidden: Set<String>) {
+        context.tiviDataStore.edit { it[Keys.HIDDEN_GROUPS] = hidden }
+    }
+
+    suspend fun saveGroupOrder(order: List<String>) {
+        context.tiviDataStore.edit { it[Keys.GROUP_ORDER_CSV] = order.joinToString("||") }
+    }
+
+    suspend fun saveChannelOrder(order: List<String>) {
+        context.tiviDataStore.edit { it[Keys.CHANNEL_ORDER_CSV] = order.joinToString(",") }
+    }
+
+    suspend fun saveHistory(entries: List<HistoryEntry>) {
+        val arr = JSONArray()
+        entries.take(200).forEach { e ->
+            arr.put(JSONObject().apply {
+                put("channelId", e.channelId)
+                put("channelName", e.channelName)
+                put("channelNumber", e.channelNumber)
+                put("channelLogoUrl", e.channelLogoUrl)
+                put("programTitle", e.programTitle)
+                put("watchedAtMillis", e.watchedAtMillis)
+                put("watchDurationSeconds", e.watchDurationSeconds)
+                put("hasCatchUp", e.hasCatchUp)
+            })
+        }
+        context.tiviDataStore.edit { it[Keys.HISTORY_JSON] = arr.toString() }
     }
 
     suspend fun setFavorites(ids: Set<String>) {
@@ -365,6 +493,57 @@ class TiViPreferences(private val context: Context) {
                 if (s.isNotBlank()) set.add(s)
             }
             return set
+        }
+
+        private fun parseCustomGroupsJson(raw: String): List<CustomGroup> {
+            if (raw.isBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val chArr = obj.optJSONArray("channelIds") ?: JSONArray()
+                        val ids = buildList {
+                            for (j in 0 until chArr.length()) {
+                                val cid = chArr.optString(j)
+                                if (cid.isNotBlank()) add(cid)
+                            }
+                        }
+                        add(
+                            CustomGroup(
+                                id = obj.optString("id"),
+                                name = obj.optString("name"),
+                                playlistScope = obj.optString("scope", "Alle Wiedergabelisten"),
+                                channelIds = ids
+                            )
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        private fun parseHistoryJson(raw: String): List<HistoryEntry> {
+            if (raw.isBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        add(
+                            HistoryEntry(
+                                channelId = obj.optString("channelId"),
+                                channelName = obj.optString("channelName"),
+                                channelNumber = obj.optInt("channelNumber", 0),
+                                channelLogoUrl = obj.optString("channelLogoUrl"),
+                                programTitle = obj.optString("programTitle"),
+                                watchedAtMillis = obj.optLong("watchedAtMillis", 0L),
+                                watchDurationSeconds = obj.optInt("watchDurationSeconds", 0),
+                                hasCatchUp = obj.optBoolean("hasCatchUp", true)
+                            )
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
         }
     }
 }

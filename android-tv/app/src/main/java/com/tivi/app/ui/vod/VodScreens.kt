@@ -47,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -272,26 +273,14 @@ fun VodCatalogScreen(
                 }
             }
 
-            // 3. Shelf: Highlights (IMG_5048 / IMG_5049 "Must-See Hits")
+            // 3. Shelf: Highlights (StreamQuart expanding 16:9 focus cards)
             if (highlightItems.isNotEmpty()) {
                 item(key = "highlights") {
-                    VodShelfHeader(
+                    StreamQuartExpandingVodRow(
                         title = if (vodType == VodType.SERIES) "Must-See Serien" else "Highlights",
-                        subtitle = if (vodType == VodType.SERIES) "Beliebte Serien in deiner Mediathek" else "Empfohlene Filme für dich"
+                        items = highlightItems,
+                        onOpenDetail = onOpenDetail
                     )
-                    Spacer(Modifier.height(10.dp))
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
-                    ) {
-                        items(highlightItems, key = { "hl_${it.id}" }) { item ->
-                            VodPosterCard(
-                                item = item,
-                                onClick = { onOpenDetail(item) },
-                                cardWidth = 158.dp
-                            )
-                        }
-                    }
                 }
             }
 
@@ -318,26 +307,14 @@ fun VodCatalogScreen(
                 }
             }
 
-            // 5. Shelf: Neu (IMG_5050 "New Movies")
+            // 5. Shelf: Neu (StreamQuart expanding 16:9 focus cards)
             if (newItems.isNotEmpty()) {
                 item(key = "new") {
-                    VodShelfHeader(
+                    StreamQuartExpandingVodRow(
                         title = "Neue $typePlural",
-                        subtitle = "Zuletzt veröffentlicht"
+                        items = newItems,
+                        onOpenDetail = onOpenDetail
                     )
-                    Spacer(Modifier.height(10.dp))
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
-                    ) {
-                        items(newItems, key = { "new_${it.id}" }) { item ->
-                            VodPosterCard(
-                                item = item,
-                                onClick = { onOpenDetail(item) },
-                                cardWidth = 158.dp
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -577,6 +554,140 @@ private fun VodShelfHeader(
                 color = TiViColors.TextMuted,
                 fontSize = 12.sp
             )
+        }
+    }
+}
+
+/**
+ * StreamQuart-Stil VOD-Reihe: Unfokussierte Karten sind Hochformat-Poster;
+ * die fokussierte Karte klappt breit im 16:9-Backdrop-Format auf und zeigt darunter Metadaten + Handlung.
+ */
+@Composable
+private fun StreamQuartExpandingVodRow(
+    title: String,
+    items: List<VodItem>,
+    onOpenDetail: (VodItem) -> Unit
+) {
+    var focusedItem by remember(items) { mutableStateOf<VodItem?>(null) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 4.dp)
+        ) {
+            Text(
+                text = title,
+                color = TiViColors.TextPrimary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "(${items.size})",
+                color = TiViColors.TextMuted,
+                fontSize = 14.sp
+            )
+        }
+
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+        ) {
+            items(items, key = { "sq_${title}_${it.id}" }) { item ->
+                val interaction = remember { MutableInteractionSource() }
+                val focused by interaction.collectIsFocusedAsState()
+                LaunchedEffect(focused) {
+                    if (focused) focusedItem = item
+                }
+                val width by animateDpAsState(
+                    targetValue = if (focused) 340.dp else 142.dp,
+                    animationSpec = tween(190),
+                    label = "sqCardW"
+                )
+                val shape = RoundedCornerShape(12.dp)
+                val imageUrl = if (focused && item.backdropUrl.isNotBlank()) item.backdropUrl else item.posterUrl
+
+                Box(
+                    modifier = Modifier
+                        .width(width)
+                        .height(210.dp)
+                        .clip(shape)
+                        .background(Brush.verticalGradient(listOf(Color(item.accentHex), Color(0xFF0B0F16))))
+                        .border(
+                            width = if (focused) 1.8.dp else 0.8.dp,
+                            color = if (focused) TiViColors.Accent else Color(0x22FFFFFF),
+                            shape = shape
+                        )
+                        .clickable(interactionSource = interaction, indication = null) {
+                            onOpenDetail(item)
+                        }
+                ) {
+                    if (imageUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = imageUrl,
+                            contentDescription = item.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.0f to Color(0x77000000),
+                                        0.45f to Color.Transparent,
+                                        1.0f to Color(0xCC000000)
+                                    )
+                                )
+                            )
+                    )
+                    if (focused) {
+                        Text(
+                            text = item.title.uppercase(),
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(14.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        val active = focusedItem
+        if (active != null) {
+            Column(
+                modifier = Modifier.padding(horizontal = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = listOfNotNull(
+                        active.year.takeIf { it.isNotBlank() },
+                        active.durationOrSeasons.takeIf { it.isNotBlank() },
+                        active.rating.takeIf { it.isNotBlank() }?.let { "TMDB $it" },
+                        active.genre.takeIf { it.isNotBlank() }
+                    ).joinToString("  •  "),
+                    color = TiViColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (active.synopsis.isNotBlank()) {
+                    Text(
+                        text = active.synopsis,
+                        color = TiViColors.TextSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(0.78f)
+                    )
+                }
+            }
         }
     }
 }

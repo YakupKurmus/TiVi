@@ -35,8 +35,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.ChildCare
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
@@ -44,6 +48,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SportsSoccer
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -51,9 +56,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,17 +86,26 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.tivi.app.data.model.AppTab
 import com.tivi.app.data.model.Channel
+import com.tivi.app.data.model.ChannelListEditMode
 import com.tivi.app.data.model.EpgDesignMode
 import com.tivi.app.data.model.EpgProgram
 import com.tivi.app.ui.components.ChannelLogoBox
 import com.tivi.app.ui.components.GlassBadge
 import com.tivi.app.ui.components.GlassPanel
 import com.tivi.app.ui.components.GlassProgressBar
+import com.tivi.app.ui.components.PinEntryDialog
 import com.tivi.app.ui.components.RemoteHintChip
+import com.tivi.app.ui.components.StreamQuartBottomHintBar
+import com.tivi.app.ui.components.StreamQuartTopClock
+import com.tivi.app.ui.components.TextInputDialog
 import com.tivi.app.ui.components.TvActionButton
 import com.tivi.app.ui.components.TvGlassPillItem
+import com.tivi.app.ui.input.SixKeyHandlers
+import com.tivi.app.ui.input.rememberRemoteKeyDetector
+import com.tivi.app.ui.input.sixKeyControls
 import com.tivi.app.ui.theme.TiViColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -110,6 +126,23 @@ fun MainEpgScreen(
     onPlayChannel: (Channel) -> Unit,
     onToggleFavorite: (Channel) -> Unit,
     onSelectTab: (AppTab) -> Unit,
+    allAvailableGroups: List<String> = groups,
+    hiddenGroups: Set<String> = emptySet(),
+    customGroupNames: Set<String> = emptySet(),
+    lockedGroups: Set<String> = emptySet(),
+    isGroupLocked: (String) -> Boolean = { false },
+    cleanChannelName: (Channel) -> String = { it.name },
+    onUnlockGroupWithPin: (String, String) -> Boolean = { _, _ -> true },
+    onCreateCustomGroup: (String, String) -> Unit = { _, _ -> },
+    onDeleteCustomGroup: (String) -> Unit = {},
+    onCopyChannelsToGroup: (Set<String>, String) -> Unit = { _, _ -> },
+    onMoveChannelsToGroup: (Set<String>, String, String) -> Unit = { _, _, _ -> },
+    onToggleGroupVisibility: (String) -> Unit = {},
+    onReorderGroups: (List<String>) -> Unit = {},
+    onReorderChannels: (List<String>) -> Unit = {},
+    onToggleGroupLock: (String) -> Unit = {},
+    onBackToFullscreen: () -> Unit = {},
+    onShowToast: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (designMode == EpgDesignMode.APPLE_GLASS) {
@@ -141,14 +174,34 @@ fun MainEpgScreen(
             onPlayChannel = onPlayChannel,
             onToggleFavorite = onToggleFavorite,
             onSelectTab = onSelectTab,
+            allAvailableGroups = allAvailableGroups,
+            hiddenGroups = hiddenGroups,
+            customGroupNames = customGroupNames,
+            lockedGroups = lockedGroups,
+            isGroupLocked = isGroupLocked,
+            cleanChannelName = cleanChannelName,
+            onUnlockGroupWithPin = onUnlockGroupWithPin,
+            onCreateCustomGroup = onCreateCustomGroup,
+            onDeleteCustomGroup = onDeleteCustomGroup,
+            onCopyChannelsToGroup = onCopyChannelsToGroup,
+            onMoveChannelsToGroup = onMoveChannelsToGroup,
+            onToggleGroupVisibility = onToggleGroupVisibility,
+            onReorderGroups = onReorderGroups,
+            onReorderChannels = onReorderChannels,
+            onToggleGroupLock = onToggleGroupLock,
+            onBackToFullscreen = onBackToFullscreen,
+            onShowToast = onShowToast,
             modifier = modifier
         )
     }
 }
 
 /**
- * Supports IMG_5039 (PLAYLIST_EPG), IMG_5040 (EPG_GROUPS), and IMG_5041 (EPG_GROUPS_SETTINGS).
- * Also allows stepping smoothly left/right with the TV remote between EPG -> Groups -> Full Menu.
+ * StreamQuart-gestalteter EPG- & Live-TV-Guide mit vollständiger TiviMate-6-Tasten-Steuerung:
+ * - 1x OK = Vorschaufenster, 2x OK (oder erneutes OK auf laufender Vorschau) = Vollbild
+ * - OK lang = Sendermenü / Gruppenmenü (Favoriten, Gruppe erstellen, Kopieren/Verschieben, Sortieren)
+ * - Links lang in Gruppen = Quick-Jump nach oben; Links lang auf Catch-up-Sender = Archiv rückwärts
+ * - Zurück lang = Sofort zurück ins Vollbild-Live-TV
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -166,18 +219,74 @@ private fun TiviMateGuideScreen(
     onPlayChannel: (Channel) -> Unit,
     onToggleFavorite: (Channel) -> Unit,
     onSelectTab: (AppTab) -> Unit,
+    allAvailableGroups: List<String>,
+    hiddenGroups: Set<String>,
+    customGroupNames: Set<String>,
+    lockedGroups: Set<String>,
+    isGroupLocked: (String) -> Boolean,
+    cleanChannelName: (Channel) -> String,
+    onUnlockGroupWithPin: (String, String) -> Boolean,
+    onCreateCustomGroup: (String, String) -> Unit,
+    onDeleteCustomGroup: (String) -> Unit,
+    onCopyChannelsToGroup: (Set<String>, String) -> Unit,
+    onMoveChannelsToGroup: (Set<String>, String, String) -> Unit,
+    onToggleGroupVisibility: (String) -> Unit,
+    onReorderGroups: (List<String>) -> Unit,
+    onReorderChannels: (List<String>) -> Unit,
+    onToggleGroupLock: (String) -> Unit,
+    onBackToFullscreen: () -> Unit,
+    onShowToast: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var activeMode by remember(initialDesign) { mutableStateOf(initialDesign) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var focusedProgram by remember { mutableStateOf<EpgProgram?>(null) }
 
-    // Step back cleanly: Expanded Menu -> Groups -> EPG-only before exiting app
-    androidx.activity.compose.BackHandler(enabled = activeMode != initialDesign) {
-        activeMode = when (activeMode) {
-            EpgDesignMode.EPG_GROUPS_SETTINGS -> EpgDesignMode.EPG_GROUPS
-            EpgDesignMode.EPG_GROUPS -> initialDesign
-            else -> initialDesign
+    // 2-stage preview -> fullscreen state + Catch-up timeline offset
+    var previewChannelId by remember { mutableStateOf(selectedChannel?.id) }
+    var timelineOffsetHours by remember { mutableIntStateOf(0) }
+
+    // TiviMate interactive context menus & edit modes
+    var editMode by remember { mutableStateOf(ChannelListEditMode.NONE) }
+    var copySelectedIds by remember { mutableStateOf(emptySet<String>()) }
+    var grabbedId by remember { mutableStateOf<String?>(null) }
+    var showChannelsMenu by remember { mutableStateOf(false) }
+    var showGroupsMenuFor by remember { mutableStateOf<String?>(null) }
+    var showCreateGroupDialog by remember { mutableStateOf(false) }
+    var showCopyTargetDrawer by remember { mutableStateOf(false) }
+    var pendingPinGroup by remember { mutableStateOf<String?>(null) }
+
+    val keyDetector = rememberRemoteKeyDetector()
+    val coroutineScope = rememberCoroutineScope()
+
+    val hasOverlayOrMode = showChannelsMenu ||
+        showGroupsMenuFor != null ||
+        showCreateGroupDialog ||
+        showCopyTargetDrawer ||
+        pendingPinGroup != null ||
+        editMode != ChannelListEditMode.NONE
+
+    // Step back cleanly: Overlays/Modes -> Expanded Menu -> Groups -> EPG-only
+    androidx.activity.compose.BackHandler(enabled = hasOverlayOrMode || activeMode != initialDesign) {
+        when {
+            pendingPinGroup != null -> pendingPinGroup = null
+            showCreateGroupDialog -> showCreateGroupDialog = false
+            showCopyTargetDrawer -> showCopyTargetDrawer = false
+            showChannelsMenu -> showChannelsMenu = false
+            showGroupsMenuFor != null -> showGroupsMenuFor = null
+            editMode != ChannelListEditMode.NONE -> {
+                editMode = ChannelListEditMode.NONE
+                copySelectedIds = emptySet()
+                grabbedId = null
+                onShowToast("Bearbeitungsmodus gespeichert & beendet")
+            }
+            activeMode != initialDesign -> {
+                activeMode = when (activeMode) {
+                    EpgDesignMode.EPG_GROUPS_SETTINGS -> EpgDesignMode.EPG_GROUPS
+                    EpgDesignMode.EPG_GROUPS -> initialDesign
+                    else -> initialDesign
+                }
+            }
         }
     }
 
@@ -287,10 +396,22 @@ private fun TiviMateGuideScreen(
         }
     }
 
-    Row(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(TiViColors.ObsidianBg)
+            .sixKeyControls(
+                detector = keyDetector,
+                handlers = SixKeyHandlers(
+                    onBackLong = {
+                        onBackToFullscreen()
+                        true
+                    }
+                )
+            )
+    ) {
+    Row(
+        modifier = Modifier.fillMaxSize()
     ) {
         // === IMG_5040 (Icon Rail) OR IMG_5041 (Expanded Sidebar with Labels & Settings) ===
         if (showIconRail || showExpandedMenu) {
@@ -406,73 +527,148 @@ private fun TiviMateGuideScreen(
                 ) {
                     itemsIndexed(groups, key = { idx, g -> "${idx}_$g" }) { idx, grp ->
                         val isSelected = grp == selectedGroup
+                        val isLocked = grp in lockedGroups
+                        val isGrabbed = editMode == ChannelListEditMode.REORDER_GROUPS && grabbedId == grp
                         val interaction = remember { MutableInteractionSource() }
                         val focused by interaction.collectIsFocusedAsState()
                         LaunchedEffect(focused) {
-                            if (focused && grp != selectedGroup) {
+                            if (focused && grp != selectedGroup && editMode != ChannelListEditMode.REORDER_GROUPS) {
                                 onSelectGroup(grp)
                             }
                         }
                         val bg by animateColorAsState(
                             when {
-                                focused -> TiViColors.FocusWhite
-                                isSelected -> Color(0x2EFFFFFF)
+                                isGrabbed -> TiViColors.Accent.copy(alpha = 0.30f)
+                                focused -> Color(0x28E6C97A)
+                                isSelected -> Color(0x20FFFFFF)
                                 else -> Color.Transparent
                             },
                             tween(110),
                             label = "guideGrpBg"
                         )
-                        val fg = if (focused) TiViColors.FocusDarkText else TiViColors.TextPrimary
+                        val fg = if (focused || isSelected) TiViColors.TextPrimary else TiViColors.TextSecondary
 
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(bg)
+                                .border(
+                                    width = if (focused || isGrabbed) 1.3.dp else 0.dp,
+                                    color = if (focused || isGrabbed) TiViColors.Accent else Color.Transparent,
+                                    shape = RoundedCornerShape(8.dp)
+                                )
                                 .then(
                                     if (isSelected || (selectedGroup !in groups && idx == 0)) {
                                         Modifier.focusRequester(groupFocus)
                                     } else Modifier
                                 )
-                                .onPreviewKeyEvent { ev ->
-                                    val n = ev.nativeKeyEvent
-                                    if (n.action == KeyEvent.ACTION_DOWN) {
-                                        when (n.keyCode) {
-                                            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                                activeMode = EpgDesignMode.EPG_GROUPS_SETTINGS
+                                .sixKeyControls(
+                                    detector = keyDetector,
+                                    handlers = SixKeyHandlers(
+                                        onUpShort = if (isGrabbed && idx > 0) {
+                                            {
+                                                val mutable = groups.toMutableList()
+                                                val tmp = mutable[idx - 1]
+                                                mutable[idx - 1] = mutable[idx]
+                                                mutable[idx] = tmp
+                                                onReorderGroups(mutable)
                                                 true
                                             }
-                                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                        } else null,
+                                        onDownShort = if (isGrabbed && idx < groups.lastIndex) {
+                                            {
+                                                val mutable = groups.toMutableList()
+                                                val tmp = mutable[idx + 1]
+                                                mutable[idx + 1] = mutable[idx]
+                                                mutable[idx] = tmp
+                                                onReorderGroups(mutable)
+                                                true
+                                            }
+                                        } else null,
+                                        onLeftShort = {
+                                            activeMode = EpgDesignMode.EPG_GROUPS_SETTINGS
+                                            true
+                                        },
+                                        onLeftLong = {
+                                            coroutineScope.launch {
+                                                groupListState.scrollToItem(0)
+                                                groups.firstOrNull()?.let(onSelectGroup)
+                                                onShowToast("Zum Anfang gesprungen")
+                                            }
+                                            true
+                                        },
+                                        onRightShort = {
+                                            if (isGroupLocked(grp)) {
+                                                pendingPinGroup = grp
+                                            } else {
                                                 onSelectGroup(grp)
                                                 if (initialDesign == EpgDesignMode.PLAYLIST_EPG) {
                                                     activeMode = EpgDesignMode.PLAYLIST_EPG
                                                 } else {
                                                     runCatching { epgFirstFocus.requestFocus() }
                                                 }
-                                                true
                                             }
-                                            else -> false
+                                            true
+                                        },
+                                        onOkShort = {
+                                            if (editMode == ChannelListEditMode.REORDER_GROUPS) {
+                                                grabbedId = if (grabbedId == grp) null else grp
+                                            } else if (isGroupLocked(grp)) {
+                                                pendingPinGroup = grp
+                                            } else {
+                                                onSelectGroup(grp)
+                                                runCatching { epgFirstFocus.requestFocus() }
+                                            }
+                                            true
+                                        },
+                                        onOkLong = {
+                                            showGroupsMenuFor = grp
+                                            true
                                         }
-                                    } else false
-                                }
+                                    )
+                                )
                                 .clickable(
                                     interactionSource = interaction,
                                     indication = null
                                 ) {
-                                    onSelectGroup(grp)
-                                    runCatching { epgFirstFocus.requestFocus() }
+                                    if (isGroupLocked(grp)) {
+                                        pendingPinGroup = grp
+                                    } else {
+                                        onSelectGroup(grp)
+                                        runCatching { epgFirstFocus.requestFocus() }
+                                    }
                                 }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            if (focused || isSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(16.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(TiViColors.Accent)
+                                )
+                            }
                             Text(
                                 text = grp,
                                 color = fg,
                                 fontSize = 13.sp,
                                 fontWeight = if (focused || isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
+                            if (isLocked) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = "Gesperrt",
+                                    tint = TiViColors.Accent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -721,12 +917,19 @@ private fun TiviMateGuideScreen(
                             itemsIndexed(channels, key = { _, it -> it.id }) { idx, ch ->
                                 val isCurrentCh = ch.id == activeChannel?.id
                                 val chPrograms = programsForChannel(ch)
+                                val isGrabbed = editMode == ChannelListEditMode.REORDER_CHANNELS && grabbedId == ch.id
                                 TiviMateEpgRow(
                                     channel = ch,
+                                    displayName = cleanChannelName(ch),
                                     isActiveChannel = isCurrentCh,
+                                    isPreviewing = previewChannelId == ch.id,
                                     programs = chPrograms,
-                                    nowMillis = nowMillis,
+                                    nowMillis = nowMillis + timelineOffsetHours * 3_600_000L,
                                     channelColWidth = channelColWidth,
+                                    editMode = editMode,
+                                    isCopySelected = ch.id in copySelectedIds,
+                                    isGrabbed = isGrabbed,
+                                    keyDetector = keyDetector,
                                     firstFocusModifier = if (idx == activeChannelIndex) Modifier.focusRequester(epgFirstFocus) else Modifier,
                                     onMoveLeftToGroups = {
                                         if (!showGroups) {
@@ -735,11 +938,55 @@ private fun TiviMateGuideScreen(
                                             runCatching { groupFocus.requestFocus() }
                                         }
                                     },
+                                    onLeftLongCatchUp = {
+                                        if (ch.hasCatchUp) {
+                                            timelineOffsetHours -= 2
+                                            onShowToast("Catch-up-Archiv: ${timelineOffsetHours}h")
+                                        }
+                                    },
                                     onFocusProgram = { prog ->
-                                        onFocusChannel(ch)
+                                        if (editMode != ChannelListEditMode.REORDER_CHANNELS) {
+                                            onFocusChannel(ch)
+                                        }
                                         focusedProgram = prog
                                     },
-                                    onPlay = { onPlayChannel(ch) },
+                                    onOkShort = {
+                                        when (editMode) {
+                                            ChannelListEditMode.MANAGE_FAVORITES -> onToggleFavorite(ch)
+                                            ChannelListEditMode.COPY_CHANNELS -> {
+                                                copySelectedIds = if (ch.id in copySelectedIds) copySelectedIds - ch.id else copySelectedIds + ch.id
+                                            }
+                                            ChannelListEditMode.REORDER_CHANNELS -> {
+                                                grabbedId = if (grabbedId == ch.id) null else ch.id
+                                            }
+                                            else -> {
+                                                if (previewChannelId != ch.id) {
+                                                    previewChannelId = ch.id
+                                                    onFocusChannel(ch)
+                                                    onShowToast("Vorschau: ${cleanChannelName(ch)} (erneut OK = Vollbild)")
+                                                } else {
+                                                    onPlayChannel(ch)
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onOkDouble = { onPlayChannel(ch) },
+                                    onOkLong = { showChannelsMenu = true },
+                                    onCopyRight = {
+                                        if (editMode == ChannelListEditMode.COPY_CHANNELS && copySelectedIds.isNotEmpty()) {
+                                            showCopyTargetDrawer = true
+                                        }
+                                    },
+                                    onReorderStep = { dir ->
+                                        val targetIdx = idx + dir
+                                        if (isGrabbed && targetIdx in channels.indices) {
+                                            val mutable = channels.map { it.id }.toMutableList()
+                                            val tmp = mutable[targetIdx]
+                                            mutable[targetIdx] = mutable[idx]
+                                            mutable[idx] = tmp
+                                            onReorderChannels(mutable)
+                                        }
+                                    },
                                     onToggleFavorite = { onToggleFavorite(ch) }
                                 )
                             }
@@ -769,6 +1016,119 @@ private fun TiviMateGuideScreen(
                     }
                 }
             }
+        }
+    }
+
+        // Top-right StreamQuart clock & bottom-right hint bar
+        StreamQuartTopClock(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 14.dp, end = 20.dp)
+        )
+        StreamQuartBottomHintBar(
+            hint = when (editMode) {
+                ChannelListEditMode.MANAGE_FAVORITES -> "OK · Favorit umschalten | Zurück · Speichern"
+                ChannelListEditMode.COPY_CHANNELS -> "OK · Markieren | ▶ · Zielgruppe (${copySelectedIds.size}) | Zurück · Abbruch"
+                ChannelListEditMode.REORDER_CHANNELS, ChannelListEditMode.REORDER_GROUPS -> "OK · Greifen/Ablegen | ▲▼ · Verschieben | Zurück · Fertig"
+                ChannelListEditMode.NONE -> "OK · Vorschau/Vollbild | OK lang · Menü | Zurück lang · Live-TV"
+            },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(bottom = 8.dp, end = 20.dp)
+        )
+
+        if (showChannelsMenu) {
+            ChannelsMenuDrawer(
+                channel = activeChannel,
+                onDismiss = { showChannelsMenu = false },
+                onToggleFavorite = onToggleFavorite,
+                onStartManageFavorites = {
+                    editMode = ChannelListEditMode.MANAGE_FAVORITES
+                    onShowToast("Favoriten-Verwaltung aktiv (OK = Umschalten, Zurück = Fertig)")
+                },
+                onOpenCreateGroup = { showCreateGroupDialog = true },
+                onStartCopyChannels = {
+                    editMode = ChannelListEditMode.COPY_CHANNELS
+                    copySelectedIds = emptySet()
+                    onShowToast("Sender markieren (OK), dann ▶ für Zielgruppe")
+                },
+                onStartReorderChannels = {
+                    editMode = ChannelListEditMode.REORDER_CHANNELS
+                    grabbedId = channels.firstOrNull()?.id
+                    onShowToast("Manuelle Sendersortierung aktiv")
+                },
+                onOpenSettings = { onSelectTab(AppTab.SETTINGS) }
+            )
+        }
+
+        val grpForMenu = showGroupsMenuFor
+        if (grpForMenu != null) {
+            GroupsMenuDrawer(
+                groupName = grpForMenu,
+                isCustomGroup = grpForMenu in customGroupNames,
+                isLocked = grpForMenu in lockedGroups,
+                allGroups = allAvailableGroups,
+                hiddenGroups = hiddenGroups,
+                onDismiss = { showGroupsMenuFor = null },
+                onDeleteGroup = onDeleteCustomGroup,
+                onToggleGroupVisibility = onToggleGroupVisibility,
+                onStartReorderGroups = {
+                    editMode = ChannelListEditMode.REORDER_GROUPS
+                    grabbedId = groups.firstOrNull()
+                    onShowToast("Manuelle Gruppensortierung aktiv")
+                },
+                onToggleGroupLock = onToggleGroupLock
+            )
+        }
+
+        if (showCopyTargetDrawer) {
+            CopyChannelsTargetDrawer(
+                selectedCount = copySelectedIds.size,
+                targetGroups = allAvailableGroups,
+                sourceGroup = selectedGroup,
+                onDismiss = { showCopyTargetDrawer = false },
+                onCreateGroup = {
+                    showCopyTargetDrawer = false
+                    showCreateGroupDialog = true
+                },
+                onCopyToGroup = { target ->
+                    onCopyChannelsToGroup(copySelectedIds, target)
+                    editMode = ChannelListEditMode.NONE
+                    copySelectedIds = emptySet()
+                },
+                onMoveToGroup = { target ->
+                    onMoveChannelsToGroup(copySelectedIds, selectedGroup, target)
+                    editMode = ChannelListEditMode.NONE
+                    copySelectedIds = emptySet()
+                }
+            )
+        }
+
+        if (showCreateGroupDialog) {
+            TextInputDialog(
+                title = "Neue Gruppe erstellen",
+                placeholder = "Gruppenname eingeben...",
+                onDismiss = { showCreateGroupDialog = false },
+                onConfirm = { name ->
+                    onCreateCustomGroup(name, "Alle Wiedergabelisten")
+                    showCreateGroupDialog = false
+                }
+            )
+        }
+
+        val pinGrp = pendingPinGroup
+        if (pinGrp != null) {
+            PinEntryDialog(
+                title = "Gruppe „$pinGrp“ gesperrt",
+                onDismiss = { pendingPinGroup = null },
+                onConfirmPin = { entered ->
+                    if (onUnlockGroupWithPin(pinGrp, entered)) {
+                        pendingPinGroup = null
+                        onSelectGroup(pinGrp)
+                        runCatching { epgFirstFocus.requestFocus() }
+                    }
+                }
+            )
         }
     }
 }
@@ -836,45 +1196,72 @@ private fun SidebarNavItem(
 @Composable
 private fun TiviMateEpgRow(
     channel: Channel,
+    displayName: String,
     isActiveChannel: Boolean,
+    isPreviewing: Boolean,
     programs: List<EpgProgram>,
     nowMillis: Long,
     channelColWidth: androidx.compose.ui.unit.Dp,
+    editMode: ChannelListEditMode,
+    isCopySelected: Boolean,
+    isGrabbed: Boolean,
+    keyDetector: com.tivi.app.ui.input.RemoteKeyDetector,
     firstFocusModifier: Modifier,
     onMoveLeftToGroups: () -> Unit,
+    onLeftLongCatchUp: () -> Unit,
     onFocusProgram: (EpgProgram?) -> Unit,
-    onPlay: () -> Unit,
+    onOkShort: () -> Unit,
+    onOkDouble: () -> Unit,
+    onOkLong: () -> Unit,
+    onCopyRight: () -> Unit,
+    onReorderStep: (Int) -> Unit,
     onToggleFavorite: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(50.dp),
+            .height(50.dp)
+            .then(
+                if (isGrabbed) {
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(TiViColors.Accent.copy(alpha = 0.16f))
+                        .border(1.3.dp, TiViColors.Accent, RoundedCornerShape(8.dp))
+                } else Modifier
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Channel label cell (Number + Logo + Name + active Play arrow)
+        // Channel label cell (Number + Logo + Clean Name + Catch-up / Star / Checkbox / Play)
         Row(
             modifier = Modifier
                 .width(channelColWidth)
                 .fillMaxHeight()
                 .padding(end = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (editMode == ChannelListEditMode.COPY_CHANNELS) {
+                Icon(
+                    imageVector = if (isCopySelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                    contentDescription = null,
+                    tint = if (isCopySelected) TiViColors.Accent else TiViColors.TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
             Text(
                 text = channel.number.toString(),
                 color = if (isActiveChannel) TiViColors.Accent else TiViColors.TextSecondary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
-                modifier = Modifier.width(30.dp)
+                modifier = Modifier.width(28.dp)
             )
             ChannelLogoBox(
                 logoUrl = channel.logoUrl,
-                name = channel.name,
-                size = 34.dp
+                name = displayName,
+                size = 32.dp
             )
             Text(
-                text = channel.name,
+                text = displayName,
                 color = if (isActiveChannel) TiViColors.Accent else TiViColors.TextPrimary,
                 fontSize = 13.sp,
                 fontWeight = if (isActiveChannel) FontWeight.Bold else FontWeight.Medium,
@@ -882,12 +1269,28 @@ private fun TiviMateEpgRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            if (isActiveChannel) {
+            if (channel.hasCatchUp) {
+                Icon(
+                    imageVector = Icons.Rounded.History,
+                    contentDescription = "Catch-up",
+                    tint = TiViColors.TextMuted,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            if (editMode == ChannelListEditMode.MANAGE_FAVORITES || channel.isFavorite) {
+                Icon(
+                    imageVector = if (channel.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                    contentDescription = "Favorit",
+                    tint = if (channel.isFavorite) TiViColors.StarGold else TiViColors.TextMuted,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            if (isPreviewing || isActiveChannel) {
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
                     contentDescription = null,
                     tint = TiViColors.Accent,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
             }
         }
@@ -926,7 +1329,7 @@ private fun TiviMateEpgRow(
 
                 val bg by animateColorAsState(
                     when {
-                        focused -> TiViColors.FocusWhite
+                        focused -> Color(0x2EE6C97A)
                         isActiveChannel && isLive -> Color(0x40546880)
                         isLive -> Color(0x2B384A5E)
                         else -> Color(0x1E2A3746)
@@ -934,7 +1337,7 @@ private fun TiviMateEpgRow(
                     tween(110),
                     label = "tmTileBg"
                 )
-                val fg = if (focused) TiViColors.FocusDarkText else TiViColors.TextPrimary
+                val fg = if (focused) TiViColors.TextPrimary else TiViColors.TextSecondary
 
                 Box(
                     modifier = Modifier
@@ -943,31 +1346,45 @@ private fun TiviMateEpgRow(
                         .clip(RoundedCornerShape(8.dp))
                         .background(bg)
                         .border(
-                            width = if (focused) 0.dp else 1.dp,
-                            color = Color(0x1CFFFFFF),
+                            width = if (focused) 1.5.dp else 1.dp,
+                            color = if (focused) TiViColors.Accent else Color(0x1CFFFFFF),
                             shape = RoundedCornerShape(8.dp)
                         )
                         .then(if (pIdx == 0) firstFocusModifier else Modifier)
+                        .sixKeyControls(
+                            detector = keyDetector,
+                            handlers = SixKeyHandlers(
+                                onUpShort = if (isGrabbed) {
+                                    { onReorderStep(-1); true }
+                                } else null,
+                                onDownShort = if (isGrabbed) {
+                                    { onReorderStep(1); true }
+                                } else null,
+                                onLeftShort = if (pIdx == 0) {
+                                    { onMoveLeftToGroups(); true }
+                                } else null,
+                                onLeftLong = if (pIdx == 0 && channel.hasCatchUp) {
+                                    { onLeftLongCatchUp(); true }
+                                } else null,
+                                onRightShort = if (editMode == ChannelListEditMode.COPY_CHANNELS) {
+                                    { onCopyRight(); true }
+                                } else null,
+                                onOkShort = { onOkShort(); true },
+                                onOkDouble = { onOkDouble(); true },
+                                onOkLong = { onOkLong(); true }
+                            )
+                        )
                         .onPreviewKeyEvent { ev ->
                             val n = ev.nativeKeyEvent
-                            if (n.action == KeyEvent.ACTION_DOWN) {
-                                when {
-                                    n.keyCode == KeyEvent.KEYCODE_DPAD_LEFT && pIdx == 0 -> {
-                                        onMoveLeftToGroups()
-                                        true
-                                    }
-                                    n.keyCode == KeyEvent.KEYCODE_PROG_RED || n.keyCode == KeyEvent.KEYCODE_BOOKMARK -> {
-                                        onToggleFavorite()
-                                        true
-                                    }
-                                    else -> false
-                                }
+                            if (n.action == KeyEvent.ACTION_DOWN && (n.keyCode == KeyEvent.KEYCODE_PROG_RED || n.keyCode == KeyEvent.KEYCODE_BOOKMARK)) {
+                                onToggleFavorite()
+                                true
                             } else false
                         }
                         .clickable(
                             interactionSource = interaction,
                             indication = null,
-                            onClick = onPlay
+                            onClick = onOkShort
                         )
                         .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.CenterStart

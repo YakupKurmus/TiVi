@@ -60,6 +60,10 @@ enum class PlayerOverlayDesign(val label: String, val subtitle: String) {
 }
 
 enum class AppColorTheme(val label: String, val subtitle: String) {
+    STREAMQUART_GOLD(
+        "StreamQuart Gold",
+        "Tiefes Dunkelblau mit Champagner-Gold-Fokus & Glas-Overlays"
+    ),
     TIVIMATE_MIDNIGHT(
         "TiviMate Midnight Blue",
         "Dunkles Schieferblau mit Eisblau-Fokus & blauen Akzenten"
@@ -85,10 +89,15 @@ enum class AppColorTheme(val label: String, val subtitle: String) {
 data class DesignConfig(
     val epgDesign: EpgDesignMode = EpgDesignMode.EPG_GROUPS,
     val playerOverlay: PlayerOverlayDesign = PlayerOverlayDesign.TIVIMATE_SPLIT,
-    val colorTheme: AppColorTheme = AppColorTheme.TIVIMATE_MIDNIGHT,
+    val colorTheme: AppColorTheme = AppColorTheme.STREAMQUART_GOLD,
     val livePreviewInEpg: Boolean = true,
     val autoStartLastChannel: Boolean = false,
-    val autoPlayNextEpisode: Boolean = true
+    val autoPlayNextEpisode: Boolean = true,
+    val hideFavoritesGroup: Boolean = false,
+    val hideAllChannelsGroup: Boolean = false,
+    val recentChannelsLimit: Int = 10,
+    val historyMinWatchSeconds: Int = 10,
+    val historyRetentionDays: Int = 7
 )
 
 data class Channel(
@@ -100,7 +109,8 @@ data class Channel(
     val logoUrl: String = "",
     val tvgId: String = "",
     val badge: String = "HD",
-    val isFavorite: Boolean = false
+    val isFavorite: Boolean = false,
+    val hasCatchUp: Boolean = true
 )
 
 data class EpgProgram(
@@ -149,7 +159,10 @@ data class VodItem(
     val accentHex: Long = 0xFF2B2D38,
     val isInWatchlist: Boolean = false,
     val progress: Float = 0f,
-    val episodes: List<Episode> = emptyList()
+    val episodes: List<Episode> = emptyList(),
+    val director: String = "",
+    val cast: String = "",
+    val country: String = ""
 )
 
 data class Episode(
@@ -168,6 +181,68 @@ data class ReminderItem(
     val program: EpgProgram,
     val minutesUntil: Int = 2
 )
+
+data class HistoryEntry(
+    val channelId: String,
+    val channelName: String,
+    val channelNumber: Int,
+    val channelLogoUrl: String,
+    val programTitle: String,
+    val watchedAtMillis: Long,
+    val watchDurationSeconds: Int,
+    val hasCatchUp: Boolean = true
+)
+
+data class CustomGroup(
+    val id: String,
+    val name: String,
+    val playlistScope: String = "Alle Wiedergabelisten",
+    val channelIds: List<String> = emptyList()
+)
+
+data class ParentalControlConfig(
+    val enabled: Boolean = false,
+    val pin: String = "0000",
+    val lockedGroups: Set<String> = emptySet()
+)
+
+data class ChannelNameCleanerConfig(
+    val enabled: Boolean = false,
+    val prefixesToRemove: List<String> = emptyList(),
+    val suffixesToRemove: List<String> = emptyList()
+) {
+    fun clean(rawName: String): String {
+        if (!enabled) return rawName
+        var result = rawName.trim()
+        for (prefix in prefixesToRemove) {
+            val p = prefix.trim()
+            if (p.isNotEmpty() && result.startsWith(p, ignoreCase = true)) {
+                result = result.removeRange(0, p.length).trimStart()
+            }
+        }
+        for (suffix in suffixesToRemove) {
+            val s = suffix.trim()
+            if (s.isNotEmpty() && result.endsWith(s, ignoreCase = true)) {
+                result = result.dropLast(s.length).trimEnd()
+            }
+        }
+        return result.ifBlank { rawName }
+    }
+}
+
+enum class ChannelOverlayMode {
+    NONE,
+    OVERLAY,
+    PREVIEW
+}
+
+enum class ChannelListEditMode {
+    NONE,
+    MANAGE_FAVORITES,
+    COPY_CHANNELS,
+    REORDER_CHANNELS,
+    REORDER_GROUPS
+}
 
 enum class RemoteContext(val label: String) {
     PLAYER("Player"),

@@ -6,10 +6,14 @@ import androidx.lifecycle.viewModelScope
 import com.tivi.app.data.SampleData
 import com.tivi.app.data.model.AppTab
 import com.tivi.app.data.model.Channel
+import com.tivi.app.data.model.ChannelNameCleanerConfig
+import com.tivi.app.data.model.CustomGroup
 import com.tivi.app.data.model.DefaultRemoteMappings
 import com.tivi.app.data.model.DesignConfig
 import com.tivi.app.data.model.EpgProgram
 import com.tivi.app.data.model.Episode
+import com.tivi.app.data.model.HistoryEntry
+import com.tivi.app.data.model.ParentalControlConfig
 import com.tivi.app.data.model.PlaylistConfig
 import com.tivi.app.data.model.PlaylistType
 import com.tivi.app.data.model.ReminderItem
@@ -23,6 +27,7 @@ import com.tivi.app.data.network.XtreamClient
 import com.tivi.app.data.store.TiViPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +43,15 @@ data class TiViUiState(
     val filteredChannels: List<Channel> = emptyList(),
     val recentChannels: List<Channel> = emptyList(),
     val groups: List<String> = listOf("Favoriten", "Alle Kanäle"),
+    val allAvailableGroups: List<String> = listOf("Favoriten", "Alle Kanäle"),
+    val customGroups: List<CustomGroup> = emptyList(),
+    val hiddenGroups: Set<String> = emptySet(),
+    val groupOrder: List<String> = emptyList(),
+    val channelOrder: List<String> = emptyList(),
+    val historyEntries: List<HistoryEntry> = emptyList(),
+    val parentalControl: ParentalControlConfig = ParentalControlConfig(),
+    val unlockedGroups: Set<String> = emptySet(),
+    val nameCleaner: ChannelNameCleanerConfig = ChannelNameCleanerConfig(),
     val epgPrograms: List<EpgProgram> = emptyList(),
     val epgByChannel: Map<String, List<EpgProgram>> = emptyMap(),
     val selectedGroup: String = "Deutschland",
@@ -65,6 +79,7 @@ data class TiViUiState(
     val remoteMappings: Map<RemoteContext, Map<RemoteButton, RemoteAction>> =
         RemoteContext.entries.associateWith { DefaultRemoteMappings.defaultsFor(it) },
     val activeReminder: ReminderItem? = null,
+    val toastMessage: String? = null,
     val statusMessage: String? = null,
     val backupMessage: String? = null,
     val loadingProgress: String? = null,
@@ -102,7 +117,52 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             prefs.designConfigFlow.collect { design ->
-                _uiState.update { it.copy(designConfig = design) }
+                _uiState.update { state ->
+                    recomputeGroupsAndFilter(state.copy(designConfig = design))
+                }
+            }
+        }
+        viewModelScope.launch {
+            prefs.parentalControlFlow.collect { pc ->
+                _uiState.update { it.copy(parentalControl = pc) }
+            }
+        }
+        viewModelScope.launch {
+            prefs.nameCleanerFlow.collect { nc ->
+                _uiState.update { it.copy(nameCleaner = nc) }
+            }
+        }
+        viewModelScope.launch {
+            prefs.customGroupsFlow.collect { cg ->
+                _uiState.update { state ->
+                    recomputeGroupsAndFilter(state.copy(customGroups = cg))
+                }
+            }
+        }
+        viewModelScope.launch {
+            prefs.hiddenGroupsFlow.collect { hg ->
+                _uiState.update { state ->
+                    recomputeGroupsAndFilter(state.copy(hiddenGroups = hg))
+                }
+            }
+        }
+        viewModelScope.launch {
+            prefs.groupOrderFlow.collect { go ->
+                _uiState.update { state ->
+                    recomputeGroupsAndFilter(state.copy(groupOrder = go))
+                }
+            }
+        }
+        viewModelScope.launch {
+            prefs.channelOrderFlow.collect { co ->
+                _uiState.update { state ->
+                    recomputeGroupsAndFilter(state.copy(channelOrder = co))
+                }
+            }
+        }
+        viewModelScope.launch {
+            prefs.historyFlow.collect { hist ->
+                _uiState.update { it.copy(historyEntries = hist) }
             }
         }
         viewModelScope.launch {
@@ -797,7 +857,241 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
         return epgMap[channel.name.lowercase()].orEmpty()
     }
 
+    private var toastJob: Job? = null
+
+    fun showToast(message: String) {
+        toastJob?.cancel()
+        _uiState.update { it.copy(toastMessage = message) }
+        toastJob = viewModelScope.launch {
+            delay(2_600L)
+            _uiState.update { if (it.toastMessage == message) it.copy(toastMessage = null) else it }
+        }
+    }
+
+    fun clearToast() {
+        toastJob?.cancel()
+        _uiState.update { it.copy(toastMessage = null) }
+    }
+
+    fun cleanChannelName(channel: Channel): String =
+        _uiState.value.nameCleaner.clean(channel.name)
+
+    fun isGroupLocked(groupName: String): Boolean {
+        val pc = _uiState.value.parentalControl
+        if (!pc.enabled) return false
+        return groupName in pc.lockedGroups && groupName !in _uiState.value.unlockedGroups
+    }
+
+    fun unlockGroupWithPin(groupName: String, enteredPin: String): Boolean {
+        val pc = _uiState.value.parentalControl
+        return if (enteredPin == pc.pin) {
+            _uiState.update { it.copy(unlockedGroups = it.unlockedGroups + groupName) }
+            showToast("Gruppe \"$groupName\" entsperrt")
+            true
+        } else {
+            showToast("Falsche PIN")
+            false
+        }
+    }
+
+    fun updateParentalControl(config: ParentalControlConfig) {
+        viewModelScope.launch {
+            prefs.saveParentalControl(config)
+            _uiState.update { it.copy(parentalControl = config) }
+        }
+    }
+
+    fun toggleGroupLock(groupName: String) {
+        val pc = _uiState.value.parentalControl
+        val nextLocked = if (groupName in pc.lockedGroups) pc.lockedGroups - groupName else pc.lockedGroups + groupName
+        val updated = pc.copy(enabled = true, lockedGroups = nextLocked)
+        updateParentalControl(updated)
+        showToast(if (groupName in nextLocked) "Sperre für \"$groupName\" aktiviert" else "Sperre für \"$groupName\" aufgehoben")
+    }
+
+    fun updateNameCleaner(config: ChannelNameCleanerConfig) {
+        viewModelScope.launch {
+            prefs.saveNameCleaner(config)
+            _uiState.update { it.copy(nameCleaner = config) }
+            showToast("Sendernamen-Editor gespeichert")
+        }
+    }
+
+    fun recordHistoryIfEligible(channel: Channel, watchDurationSeconds: Int) {
+        val state = _uiState.value
+        val minSec = state.designConfig.historyMinWatchSeconds
+        if (!channel.hasCatchUp || watchDurationSeconds < minSec) return
+
+        val now = System.currentTimeMillis()
+        val cutoff = now - state.designConfig.historyRetentionDays * 86_400_000L
+        val progTitle = currentProgramFor(channel)?.title ?: channel.name
+        val entry = HistoryEntry(
+            channelId = channel.id,
+            channelName = cleanChannelName(channel),
+            channelNumber = channel.number,
+            channelLogoUrl = channel.logoUrl,
+            programTitle = progTitle,
+            watchedAtMillis = now,
+            watchDurationSeconds = watchDurationSeconds,
+            hasCatchUp = channel.hasCatchUp
+        )
+        val nextList = (listOf(entry) + state.historyEntries.filter {
+            it.watchedAtMillis >= cutoff && !(it.channelId == channel.id && it.programTitle == progTitle)
+        }).take(100)
+        viewModelScope.launch {
+            prefs.saveHistory(nextList)
+            _uiState.update { it.copy(historyEntries = nextList) }
+        }
+    }
+
+    fun createCustomGroup(name: String, scope: String = "Alle Wiedergabelisten") {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val existing = _uiState.value.customGroups
+        if (existing.any { it.name.equals(trimmed, ignoreCase = true) }) {
+            showToast("Gruppe \"$trimmed\" existiert bereits")
+            return
+        }
+        val next = existing + CustomGroup(
+            id = "cg_${System.currentTimeMillis()}",
+            name = trimmed,
+            playlistScope = scope,
+            channelIds = emptyList()
+        )
+        viewModelScope.launch {
+            prefs.saveCustomGroups(next)
+            _uiState.update { recomputeGroupsAndFilter(it.copy(customGroups = next)) }
+            showToast("Gruppe \"$trimmed\" erstellt")
+        }
+    }
+
+    fun deleteCustomGroup(groupName: String) {
+        val next = _uiState.value.customGroups.filterNot { it.name == groupName }
+        viewModelScope.launch {
+            prefs.saveCustomGroups(next)
+            _uiState.update { state ->
+                val nextSelected = if (state.selectedGroup == groupName) {
+                    state.groups.firstOrNull { it != groupName } ?: "Alle Kanäle"
+                } else state.selectedGroup
+                recomputeGroupsAndFilter(state.copy(customGroups = next, selectedGroup = nextSelected))
+            }
+            showToast("Gruppe \"$groupName\" gelöscht")
+        }
+    }
+
+    fun copyChannelsToGroup(channelIds: Set<String>, targetGroupName: String) {
+        if (channelIds.isEmpty()) return
+        val custom = _uiState.value.customGroups.toMutableList()
+        val idx = custom.indexOfFirst { it.name == targetGroupName }
+        if (idx >= 0) {
+            val g = custom[idx]
+            val merged = (g.channelIds + channelIds).distinct()
+            custom[idx] = g.copy(channelIds = merged)
+        } else {
+            custom.add(
+                CustomGroup(
+                    id = "cg_${System.currentTimeMillis()}",
+                    name = targetGroupName,
+                    channelIds = channelIds.toList()
+                )
+            )
+        }
+        viewModelScope.launch {
+            prefs.saveCustomGroups(custom)
+            _uiState.update { recomputeGroupsAndFilter(it.copy(customGroups = custom)) }
+            showToast("${channelIds.size} Sender nach \"$targetGroupName\" kopiert")
+        }
+    }
+
+    fun moveChannelsToGroup(channelIds: Set<String>, sourceGroupName: String, targetGroupName: String) {
+        if (channelIds.isEmpty()) return
+        val custom = _uiState.value.customGroups.map { g ->
+            when (g.name) {
+                sourceGroupName -> g.copy(channelIds = g.channelIds.filterNot { it in channelIds })
+                targetGroupName -> g.copy(channelIds = (g.channelIds + channelIds).distinct())
+                else -> g
+            }
+        }
+        viewModelScope.launch {
+            prefs.saveCustomGroups(custom)
+            _uiState.update { recomputeGroupsAndFilter(it.copy(customGroups = custom)) }
+            showToast("${channelIds.size} Sender verschoben")
+        }
+    }
+
+    fun toggleGroupVisibility(groupName: String) {
+        val current = _uiState.value.hiddenGroups
+        val next = if (groupName in current) current - groupName else current + groupName
+        viewModelScope.launch {
+            prefs.saveHiddenGroups(next)
+            _uiState.update { recomputeGroupsAndFilter(it.copy(hiddenGroups = next)) }
+            showToast(if (groupName in next) "\"$groupName\" ausgeblendet" else "\"$groupName\" eingeblendet")
+        }
+    }
+
+    fun reorderGroups(newOrder: List<String>) {
+        viewModelScope.launch {
+            prefs.saveGroupOrder(newOrder)
+            _uiState.update { recomputeGroupsAndFilter(it.copy(groupOrder = newOrder)) }
+        }
+    }
+
+    fun reorderChannels(newOrderIds: List<String>) {
+        viewModelScope.launch {
+            prefs.saveChannelOrder(newOrderIds)
+            _uiState.update { recomputeGroupsAndFilter(it.copy(channelOrder = newOrderIds)) }
+        }
+    }
+
+    private fun recomputeGroupsAndFilter(state: TiViUiState): TiViUiState {
+        val rawDynamic = buildGroups(state.channels).filterNot { it == "Favoriten" || it == "Alle Kanäle" }
+        val customNames = state.customGroups.map { it.name }
+        val combinedDynamic = (customNames + rawDynamic).distinct()
+
+        val orderedDynamic = if (state.groupOrder.isEmpty()) {
+            combinedDynamic
+        } else {
+            val rank = state.groupOrder.withIndex().associate { it.value to it.index }
+            combinedDynamic.sortedBy { rank[it] ?: Int.MAX_VALUE }
+        }
+
+        val allAvail = buildList {
+            if (!state.designConfig.hideFavoritesGroup) add("Favoriten")
+            if (!state.designConfig.hideAllChannelsGroup) add("Alle Kanäle")
+            addAll(orderedDynamic)
+        }
+        val visibleGroups = allAvail.filterNot { it in state.hiddenGroups }
+            .ifEmpty { listOf("Alle Kanäle") }
+
+        val activeGroup = if (state.selectedGroup in visibleGroups) state.selectedGroup else visibleGroups.first()
+        val baseFiltered = filterChannelsForState(state.channels, state.customGroups, activeGroup)
+        val orderedFiltered = if (state.channelOrder.isEmpty()) {
+            baseFiltered
+        } else {
+            val chRank = state.channelOrder.withIndex().associate { it.value to it.index }
+            baseFiltered.sortedBy { chRank[it.id] ?: Int.MAX_VALUE }
+        }
+        return state.copy(
+            allAvailableGroups = allAvail,
+            groups = visibleGroups,
+            selectedGroup = activeGroup,
+            filteredChannels = orderedFiltered
+        )
+    }
+
     companion object {
+        private fun filterChannelsForState(
+            channels: List<Channel>,
+            customGroups: List<CustomGroup>,
+            group: String
+        ): List<Channel> {
+            val cg = customGroups.firstOrNull { it.name == group }
+            if (cg != null) {
+                val idSet = cg.channelIds.toSet()
+                return channels.filter { it.id in idSet }
+            }
+            return filterChannels(channels, group)
+        }
         private fun filterChannels(channels: List<Channel>, group: String): List<Channel> = when (group) {
             "Favoriten" -> channels.filter { it.isFavorite }
             "Alle Kanäle", "Alle Sender" -> channels

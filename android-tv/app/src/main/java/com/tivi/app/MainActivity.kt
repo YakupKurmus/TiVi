@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.unit.dp
@@ -28,6 +29,7 @@ import com.tivi.app.data.model.EpgDesignMode
 import com.tivi.app.data.model.RemoteContext
 import com.tivi.app.data.model.VodType
 import com.tivi.app.ui.components.GlassAmbientBackground
+import com.tivi.app.ui.components.StreamQuartToastBar
 import com.tivi.app.ui.components.TopPillNavBar
 import com.tivi.app.ui.epg.MainEpgScreen
 import com.tivi.app.ui.home.HomeDashboardScreen
@@ -80,10 +82,25 @@ class MainActivity : ComponentActivity() {
                         onVodProgress = viewModel::updateVodProgress,
                         onVodEnded = viewModel::onVodPlaybackEnded,
                         onSyncPlaylist = viewModel::syncPlaylist,
-                        onOpenSettings = { viewModel.selectTab(AppTab.SETTINGS) },
+                        onOpenSettings = {
+                            viewModel.closeFullscreenPlayer()
+                            viewModel.selectTab(AppTab.SETTINGS)
+                        },
                         onEnterPip = ::enterPipMode,
                         onDismissReminder = viewModel::dismissReminder,
-                        onClose = viewModel::closeFullscreenPlayer
+                        onClose = viewModel::closeFullscreenPlayer,
+                        historyEntries = state.historyEntries,
+                        cleanChannelName = viewModel::cleanChannelName,
+                        onRecordHistory = viewModel::recordHistoryIfEligible,
+                        onOpenSearch = {
+                            viewModel.closeFullscreenPlayer()
+                            viewModel.selectTab(AppTab.SEARCH)
+                        },
+                        onJumpToGroups = {
+                            viewModel.closeFullscreenPlayer()
+                            viewModel.selectTab(AppTab.LIVE_TV)
+                        },
+                        onShowToast = viewModel::showToast
                     )
                 } else {
                     // Remote Back behavior: Detail -> Start -> Double-Back to exit
@@ -200,7 +217,27 @@ class MainActivity : ComponentActivity() {
                                             onFocusChannel = viewModel::selectChannel,
                                             onPlayChannel = { viewModel.playChannel(it, fullscreen = true) },
                                             onToggleFavorite = viewModel::toggleFavorite,
-                                            onSelectTab = viewModel::selectTab
+                                            onSelectTab = viewModel::selectTab,
+                                            allAvailableGroups = state.allAvailableGroups,
+                                            hiddenGroups = state.hiddenGroups,
+                                            customGroupNames = state.customGroups.map { it.name }.toSet(),
+                                            lockedGroups = state.parentalControl.lockedGroups,
+                                            isGroupLocked = viewModel::isGroupLocked,
+                                            cleanChannelName = viewModel::cleanChannelName,
+                                            onUnlockGroupWithPin = viewModel::unlockGroupWithPin,
+                                            onCreateCustomGroup = viewModel::createCustomGroup,
+                                            onDeleteCustomGroup = viewModel::deleteCustomGroup,
+                                            onCopyChannelsToGroup = viewModel::copyChannelsToGroup,
+                                            onMoveChannelsToGroup = viewModel::moveChannelsToGroup,
+                                            onToggleGroupVisibility = viewModel::toggleGroupVisibility,
+                                            onReorderGroups = viewModel::reorderGroups,
+                                            onReorderChannels = viewModel::reorderChannels,
+                                            onToggleGroupLock = viewModel::toggleGroupLock,
+                                            onBackToFullscreen = {
+                                                val target = state.selectedChannel ?: state.filteredChannels.firstOrNull()
+                                                if (target != null) viewModel.playChannel(target, fullscreen = true)
+                                            },
+                                            onShowToast = viewModel::showToast
                                         )
                                         AppTab.MOVIES -> VodCatalogScreen(
                                             vodType = VodType.MOVIE,
@@ -256,12 +293,25 @@ class MainActivity : ComponentActivity() {
                                                 state.selectedChannel?.let {
                                                     viewModel.playChannel(it, fullscreen = true)
                                                 }
-                                            }
+                                            },
+                                            parentalControl = state.parentalControl,
+                                            nameCleaner = state.nameCleaner,
+                                            availableGroups = state.allAvailableGroups,
+                                            onUpdateParentalControl = viewModel::updateParentalControl,
+                                            onToggleGroupLock = viewModel::toggleGroupLock,
+                                            onUpdateNameCleaner = viewModel::updateNameCleaner,
+                                            onShowToast = viewModel::showToast
                                         )
                                     }
                                 }
                             }
                         }
+                        StreamQuartToastBar(
+                            message = state.toastMessage,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 32.dp)
+                        )
                     }
                 }
             }
