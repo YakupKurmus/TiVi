@@ -89,7 +89,7 @@ export interface PlaylistConfig {
   xtreamHost: string;
   xtreamUser: string;
   xtreamPass: string;
-  xtreamFormat?: 'm3u8' | 'ts' | 'm3u_plus';
+  xtreamFormat?: 'm3u8' | 'ts';
   autoSyncOnStart?: boolean;
   loadEpg?: boolean;
   lastSyncedAt?: number;
