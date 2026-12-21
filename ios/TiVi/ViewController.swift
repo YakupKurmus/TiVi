@@ -104,14 +104,11 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
         }
 
         let initialIndex = (body["currentIndex"] as? Int) ?? 0
+        let playerEngine = (body["playerEngine"] as? String) ?? "ksplayer"
 
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            let playerVC = NativePlayerViewController(
-                queue: parsedQueue,
-                initialIndex: initialIndex,
-                autoPlayNext: autoPlayNext
-            ) { [weak self] itemId, episodeId, progress in
+            let progressCallback: (String, String, Float) -> Void = { [weak self] itemId, episodeId, progress in
                 guard let self = self, (!itemId.isEmpty || !episodeId.isEmpty), progress > 0 else { return }
                 if let escapedData = try? JSONSerialization.data(withJSONObject: [itemId, Double(progress), episodeId]),
                    let json = String(data: escapedData, encoding: .utf8) {
@@ -121,12 +118,29 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
                     )
                 }
             }
+
+            let targetVC: UIViewController
+            if playerEngine == "apple" {
+                targetVC = AppleSystemPlayerViewController(
+                    queue: parsedQueue,
+                    initialIndex: initialIndex,
+                    onProgressUpdate: progressCallback
+                )
+            } else {
+                targetVC = NativePlayerViewController(
+                    queue: parsedQueue,
+                    initialIndex: initialIndex,
+                    autoPlayNext: autoPlayNext,
+                    onProgressUpdate: progressCallback
+                )
+            }
+
             if let presented = self.presentedViewController {
                 presented.dismiss(animated: false) {
-                    self.present(playerVC, animated: true)
+                    self.present(targetVC, animated: true)
                 }
             } else {
-                self.present(playerVC, animated: true)
+                self.present(targetVC, animated: true)
             }
         }
     }
@@ -373,4 +387,74 @@ private final class NativeFetchHandler: NSObject, WKScriptMessageHandlerWithRepl
         }
     }
 }
+
+/// Native Apple iOS System-Player (`AVPlayerViewController`) with AirPlay, PiP, resume seek & progress reporting.
+private final class AppleSystemPlayerViewController: AVPlayerViewController {
+    private let item: NativeQueueItem
+    private let onProgressUpdate: ((String, String, Float) -> Void)?
+    private var timeObserver: Any?
+    private var statusObserver: NSKeyValueObservation?
+    private var didSeekInitial = false
+
+    init(queue: [NativeQueueItem], initialIndex: Int, onProgressUpdate: ((String, String, Float) -> Void)?) {
+        let safeIdx = max(0, min(initialIndex, max(0, queue.count - 1)))
+        self.item = queue[safeIdx]
+        self.onProgressUpdate = onProgressUpdate
+        super.init(nibName: nil, bundle: nil)
+        allowsPictureInPicturePlayback = true
+        if #available(iOS 14.2, *) {
+            canStartPictureInPictureAutomaticallyFromInline = true
+        }
+        showsPlaybackControls = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let headers = ["User-Agent": "VLC/3.0.20 LibVLC/3.0.20"]
+        let asset = AVURLAsset(url: item.url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let playerItem = AVPlayerItem(asset: asset)
+        let avPlayer = AVPlayer(playerItem: playerItem)
+        avPlayer.allowsExternalPlayback = true
+        avPlayer.usesExternalPlaybackWhileExternalScreenIsActive = true
+        self.player = avPlayer
+
+        if !item.isLive {
+            statusObserver = playerItem.observe(\.status, options: [.new]) { [weak self] pi, _ in
+                guard let self = self, !self.didSeekInitial, pi.status == .readyToPlay else { return }
+                let dur = CMTimeGetSeconds(pi.duration)
+                if dur.isFinite, dur > 0, self.item.startPosition > 0.02, self.item.startPosition < 0.94 {
+                    self.didSeekInitial = true
+                    let target = CMTime(seconds: dur * Double(self.item.startPosition), preferredTimescale: 600)
+                    self.player?.seek(to: target)
+                }
+            }
+
+            let interval = CMTime(seconds: 5, preferredTimescale: 1)
+            timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] cur in
+                guard let self = self, let durTime = self.player?.currentItem?.duration else { return }
+                let dur = CMTimeGetSeconds(durTime)
+                let curSec = CMTimeGetSeconds(cur)
+                guard dur.isFinite, dur > 0, curSec.isFinite, curSec > 0 else { return }
+                let progress = Float(min(max(curSec / dur, 0), 1))
+                if progress > 0.005 {
+                    self.onProgressUpdate?(self.item.itemId, self.item.episodeId, progress)
+                }
+            }
+        }
+
+        avPlayer.play()
+    }
+
+    deinit {
+        statusObserver?.invalidate()
+        if let obs = timeObserver {
+            player?.removeTimeObserver(obs)
+        }
+    }
+}
+
 

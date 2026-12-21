@@ -373,6 +373,18 @@ export default function MobileApp() {
       return true;
     }
   });
+  const [defaultPlayer, setDefaultPlayer] = useState<'ksplayer' | 'apple'>(() => {
+    try {
+      return localStorage.getItem('tivi_ios_player') === 'apple' ? 'apple' : 'ksplayer';
+    } catch {
+      return 'ksplayer';
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('tivi_ios_player', defaultPlayer);
+    } catch {}
+  }, [defaultPlayer]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -528,7 +540,8 @@ export default function MobileApp() {
         startPosition: 0,
         queue,
         currentIndex: Math.max(0, fullIdx - start),
-        autoPlayNext: true
+        autoPlayNext: true,
+        playerEngine: defaultPlayer
       });
       return;
     }
@@ -627,7 +640,8 @@ export default function MobileApp() {
         startPosition: resumePos,
         queue,
         currentIndex,
-        autoPlayNext: autoNext
+        autoPlayNext: autoNext,
+        playerEngine: defaultPlayer
       });
       return;
     }
@@ -1063,6 +1077,28 @@ export default function MobileApp() {
                   <span className={`block w-5 h-5 rounded-full transition ${autoNext ? 'translate-x-5 bg-black' : 'bg-white'}`} />
                 </span>
               </button>
+              <div className="pt-1 space-y-2">
+                <div className="text-sm text-white/85 font-medium">Standard-Player (iOS)</div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    onClick={() => setDefaultPlayer('ksplayer')}
+                    className={`chip text-xs justify-center py-2 ${defaultPlayer === 'ksplayer' ? 'pill-active font-semibold' : ''}`}
+                  >
+                    KSPlayer (Alle Formate)
+                  </button>
+                  <button
+                    onClick={() => setDefaultPlayer('apple')}
+                    className={`chip text-xs justify-center py-2 ${defaultPlayer === 'apple' ? 'pill-active font-semibold' : ''}`}
+                  >
+                    Apple iOS System-Player
+                  </button>
+                </div>
+                <p className="text-[11px] text-white/55">
+                  {defaultPlayer === 'apple'
+                    ? 'Apple System-Player: Natives PiP & Video-AirPlay (optimal für HLS/.m3u8 & MP4; kein MKV/TS).'
+                    : 'KSPlayer: Spielt Live-TV (.ts/.m3u8), MKV, AVI, AC3/DTS, inkl. unterer Glas-Senderliste & Chromecast.'}
+                </p>
+              </div>
               <div className="flex flex-wrap gap-2 pt-1">
                 {MOBILE_THEMES.map((th) => (
                   <button
@@ -1159,7 +1195,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.10.3 (Build 203) · Multi-Plattform &amp; VLCKit
+              <Tv size={14} /> TiVi v1.10.4 (Build 204) · Multi-Plattform &amp; VLCKit
             </p>
           </div>
         )}
