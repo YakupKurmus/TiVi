@@ -16,6 +16,7 @@
 		B10000090000000000000001 /* KSPlayer in Frameworks */ = {isa = PBXBuildFile; productRef = F30000010000000000000001 /* KSPlayer */; };
 		B100000A0000000000000001 /* KSEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000A0000000000000001 /* KSEngine.swift */; };
 		B100000B0000000000000001 /* CastManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000B0000000000000001 /* CastManager.swift */; };
+		B100000D0000000000000001 /* GlassPlaylistOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000D0000000000000001 /* GlassPlaylistOverlayView.swift */; };
 		B100000C0000000000000001 /* GoogleCast in Frameworks */ = {isa = PBXBuildFile; productRef = F30000020000000000000001 /* GoogleCast */; };
 /* End PBXBuildFile section */
 
@@ -30,6 +31,7 @@
 		A10000080000000000000001 /* NativePlayerViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePlayerViewController.swift; sourceTree = "<group>"; };
 		A100000A0000000000000001 /* KSEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KSEngine.swift; sourceTree = "<group>"; };
 		A100000B0000000000000001 /* CastManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CastManager.swift; sourceTree = "<group>"; };
+		A100000D0000000000000001 /* GlassPlaylistOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassPlaylistOverlayView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -62,6 +64,7 @@
 				A10000080000000000000001 /* NativePlayerViewController.swift */,
 				A100000A0000000000000001 /* KSEngine.swift */,
 				A100000B0000000000000001 /* CastManager.swift */,
+				A100000D0000000000000001 /* GlassPlaylistOverlayView.swift */,
 				A10000040000000000000001 /* LaunchScreen.storyboard */,
 				A10000050000000000000001 /* Assets.xcassets */,
 				A10000060000000000000001 /* Info.plist */,
@@ -162,6 +165,7 @@
 				B10000080000000000000001 /* NativePlayerViewController.swift in Sources */,
 				B100000A0000000000000001 /* KSEngine.swift in Sources */,
 				B100000B0000000000000001 /* CastManager.swift in Sources */,
+				B100000D0000000000000001 /* GlassPlaylistOverlayView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -211,7 +215,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 204;
+				CURRENT_PROJECT_VERSION = 205;
 				ENABLE_BITCODE = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = TiVi/Info.plist;
@@ -220,7 +224,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.10.4;
+				MARKETING_VERSION = 1.10.5;
 				PRODUCT_BUNDLE_IDENTIFIER = com.tivi.ios;
 				PRODUCT_NAME = TiVi;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -235,7 +239,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 204;
+				CURRENT_PROJECT_VERSION = 205;
 				ENABLE_BITCODE = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = TiVi/Info.plist;
@@ -244,7 +248,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.10.4;
+				MARKETING_VERSION = 1.10.5;
 				PRODUCT_BUNDLE_IDENTIFIER = com.tivi.ios;
 				PRODUCT_NAME = TiVi;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

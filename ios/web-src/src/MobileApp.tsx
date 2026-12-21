@@ -516,10 +516,9 @@ export default function MobileApp() {
     const nativePlay = getNativePlay();
     // On native iOS app, play ALL Live TV streams (.ts & .m3u8) in native KSPlayer (AirPlay, Chromecast, Bluetooth & Background)
     if (nativePlay) {
-      const pool = list.length ? list : channels;
+      const pool = channels.length ? channels : list;
       const fullIdx = Math.max(0, pool.findIndex((ch) => ch.id === c.id));
-      const start = Math.max(0, fullIdx - 400);
-      const slice = pool.slice(start, start + 800);
+      const slice = pool.slice(0, 4000);
       const queue = slice.map((ch) => ({
         url: ch.streamUrl,
         title: ch.name,
@@ -539,7 +538,7 @@ export default function MobileApp() {
         itemId: c.id,
         startPosition: 0,
         queue,
-        currentIndex: Math.max(0, fullIdx - start),
+        currentIndex: fullIdx >= 0 && fullIdx < slice.length ? fullIdx : 0,
         autoPlayNext: true,
         playerEngine: defaultPlayer
       });
@@ -1195,7 +1194,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.10.4 (Build 204) · Multi-Plattform &amp; VLCKit
+              <Tv size={14} /> TiVi v1.10.5 (Build 205) · Multi-Plattform &amp; VLCKit
             </p>
           </div>
         )}

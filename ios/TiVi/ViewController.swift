@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import Compression
+import MediaPlayer
 import UIKit
 import WebKit
 
@@ -388,23 +389,38 @@ private final class NativeFetchHandler: NSObject, WKScriptMessageHandlerWithRepl
     }
 }
 
-/// Native Apple iOS System-Player (`AVPlayerViewController`) with AirPlay, PiP, resume seek & progress reporting.
+/// Native Apple iOS System-Player (`AVPlayerViewController`) with full-group glass playlist, AirPlay, PiP,
+/// Bluetooth remote control, background audio playback & progress reporting.
 private final class AppleSystemPlayerViewController: AVPlayerViewController {
-    private let item: NativeQueueItem
+    private let queue: [NativeQueueItem]
+    private var currentIndex: Int
     private let onProgressUpdate: ((String, String, Float) -> Void)?
+
+    private var activePlayer: AVPlayer?
     private var timeObserver: Any?
     private var statusObserver: NSKeyValueObservation?
     private var didSeekInitial = false
+    private var remoteTargets: [(MPRemoteCommand, Any)] = []
+    private var wasPlayingBeforeBackground = false
+
+    private let listPill = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let playlistOverlay = GlassPlaylistOverlayView()
+
+    private var currentItem: NativeQueueItem {
+        let idx = max(0, min(currentIndex, max(0, queue.count - 1)))
+        return queue[idx]
+    }
 
     init(queue: [NativeQueueItem], initialIndex: Int, onProgressUpdate: ((String, String, Float) -> Void)?) {
-        let safeIdx = max(0, min(initialIndex, max(0, queue.count - 1)))
-        self.item = queue[safeIdx]
+        self.queue = queue
+        self.currentIndex = max(0, min(initialIndex, max(0, queue.count - 1)))
         self.onProgressUpdate = onProgressUpdate
         super.init(nibName: nil, bundle: nil)
         allowsPictureInPicturePlayback = true
         if #available(iOS 14.2, *) {
             canStartPictureInPictureAutomaticallyFromInline = true
         }
+        updatesNowPlayingInfoCenter = false
         showsPlaybackControls = true
     }
 
@@ -414,46 +430,231 @@ private final class AppleSystemPlayerViewController: AVPlayerViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
+        try? AVAudioSession.sharedInstance().setActive(true)
+
+        setupPlaylistButtonAndOverlay()
+        setupRemoteCommands()
+        registerBackgroundObservers()
+        loadCurrentItem()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        UIApplication.shared.isIdleTimerDisabled = true
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        for (cmd, token) in remoteTargets { cmd.removeTarget(token) }
+        remoteTargets.removeAll()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        statusObserver?.invalidate()
+        if let obs = timeObserver {
+            activePlayer?.removeTimeObserver(obs)
+        }
+        activePlayer?.pause()
+        activePlayer = nil
+    }
+
+    private func setupPlaylistButtonAndOverlay() {
+        guard queue.count > 1 else { return }
+
+        listPill.layer.cornerRadius = 17
+        listPill.layer.borderWidth = 0.75
+        listPill.layer.borderColor = UIColor.white.withAlphaComponent(0.2).cgColor
+        listPill.clipsToBounds = true
+        listPill.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(listPill)
+
+        let btn = UIButton(type: .system)
+        btn.setImage(UIImage(systemName: "list.bullet", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
+        btn.setTitle("  Senderliste", for: .normal)
+        btn.tintColor = .white
+        btn.setTitleColor(.white, for: .normal)
+        btn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        btn.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 14)
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        btn.addTarget(self, action: #selector(openPlaylist), for: .touchUpInside)
+        listPill.contentView.addSubview(btn)
+
+        playlistOverlay.translatesAutoresizingMaskIntoConstraints = false
+        playlistOverlay.onSelectIndex = { [weak self] idx in
+            guard let self = self, idx != self.currentIndex else { return }
+            self.currentIndex = idx
+            self.loadCurrentItem()
+        }
+        view.addSubview(playlistOverlay)
+
+        let safe = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            listPill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            listPill.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
+            listPill.heightAnchor.constraint(equalToConstant: 34),
+
+            btn.topAnchor.constraint(equalTo: listPill.contentView.topAnchor),
+            btn.bottomAnchor.constraint(equalTo: listPill.contentView.bottomAnchor),
+            btn.leadingAnchor.constraint(equalTo: listPill.contentView.leadingAnchor),
+            btn.trailingAnchor.constraint(equalTo: listPill.contentView.trailingAnchor),
+
+            playlistOverlay.topAnchor.constraint(equalTo: view.topAnchor),
+            playlistOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            playlistOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            playlistOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+    }
+
+    @objc private func openPlaylist() {
+        let title = currentItem.isLive ? "Senderliste" : "Wiedergabeliste"
+        playlistOverlay.show(queue: queue, currentIndex: currentIndex, title: title)
+    }
+
+    private func loadCurrentItem() {
+        let item = currentItem
+        statusObserver?.invalidate()
+        statusObserver = nil
+        didSeekInitial = false
+
         let headers = ["User-Agent": "VLC/3.0.20 LibVLC/3.0.20"]
         let asset = AVURLAsset(url: item.url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let playerItem = AVPlayerItem(asset: asset)
-        let avPlayer = AVPlayer(playerItem: playerItem)
-        avPlayer.allowsExternalPlayback = true
-        avPlayer.usesExternalPlaybackWhileExternalScreenIsActive = true
-        self.player = avPlayer
 
-        if !item.isLive {
-            statusObserver = playerItem.observe(\.status, options: [.new]) { [weak self] pi, _ in
-                guard let self = self, !self.didSeekInitial, pi.status == .readyToPlay else { return }
-                let dur = CMTimeGetSeconds(pi.duration)
-                if dur.isFinite, dur > 0, self.item.startPosition > 0.02, self.item.startPosition < 0.94 {
-                    self.didSeekInitial = true
-                    let target = CMTime(seconds: dur * Double(self.item.startPosition), preferredTimescale: 600)
-                    self.player?.seek(to: target)
-                }
-            }
+        if let existing = activePlayer {
+            existing.replaceCurrentItem(with: playerItem)
+        } else {
+            let avPlayer = AVPlayer(playerItem: playerItem)
+            avPlayer.allowsExternalPlayback = true
+            avPlayer.usesExternalPlaybackWhileExternalScreenIsActive = true
+            activePlayer = avPlayer
+            self.player = avPlayer
 
             let interval = CMTime(seconds: 5, preferredTimescale: 1)
             timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] cur in
-                guard let self = self, let durTime = self.player?.currentItem?.duration else { return }
+                guard let self = self else { return }
+                self.refreshNowPlaying()
+                guard !self.currentItem.isLive, let durTime = self.activePlayer?.currentItem?.duration else { return }
                 let dur = CMTimeGetSeconds(durTime)
                 let curSec = CMTimeGetSeconds(cur)
                 guard dur.isFinite, dur > 0, curSec.isFinite, curSec > 0 else { return }
                 let progress = Float(min(max(curSec / dur, 0), 1))
                 if progress > 0.005 {
-                    self.onProgressUpdate?(self.item.itemId, self.item.episodeId, progress)
+                    self.onProgressUpdate?(self.currentItem.itemId, self.currentItem.episodeId, progress)
                 }
             }
         }
 
-        avPlayer.play()
+        if !item.isLive {
+            statusObserver = playerItem.observe(\.status, options: [.new]) { [weak self] pi, _ in
+                guard let self = self, !self.didSeekInitial, pi.status == .readyToPlay else { return }
+                let dur = CMTimeGetSeconds(pi.duration)
+                if dur.isFinite, dur > 0, self.currentItem.startPosition > 0.02, self.currentItem.startPosition < 0.94 {
+                    self.didSeekInitial = true
+                    let target = CMTime(seconds: dur * Double(self.currentItem.startPosition), preferredTimescale: 600)
+                    self.activePlayer?.seek(to: target)
+                }
+            }
+        }
+
+        activePlayer?.play()
+        refreshNowPlaying()
     }
 
-    deinit {
-        statusObserver?.invalidate()
-        if let obs = timeObserver {
-            player?.removeTimeObserver(obs)
+    // MARK: - Background Playback & Bluetooth Remote Control
+
+    private func registerBackgroundObservers() {
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(didEnterBg), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        nc.addObserver(self, selector: #selector(willEnterFg), name: UIApplication.willEnterForegroundNotification, object: nil)
+        nc.addObserver(self, selector: #selector(audioRouteChanged(_:)), name: AVAudioSession.routeChangeNotification, object: nil)
+    }
+
+    @objc private func didEnterBg() {
+        guard let p = activePlayer else { return }
+        wasPlayingBeforeBackground = (p.rate > 0)
+        // Detach player from AVPlayerViewController so iOS does not auto-pause video in background
+        self.player = nil
+        try? AVAudioSession.sharedInstance().setActive(true)
+        if wasPlayingBeforeBackground && p.rate == 0 {
+            p.play()
         }
+        refreshNowPlaying()
+    }
+
+    @objc private func willEnterFg() {
+        if self.player == nil {
+            self.player = activePlayer
+        }
+        refreshNowPlaying()
+    }
+
+    @objc private func audioRouteChanged(_ note: Notification) {
+        guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.activePlayer?.pause()
+            self?.refreshNowPlaying()
+        }
+    }
+
+    private func setupRemoteCommands() {
+        let cc = MPRemoteCommandCenter.shared()
+        func bind(_ cmd: MPRemoteCommand, _ action: @escaping () -> Void) {
+            cmd.isEnabled = true
+            let token = cmd.addTarget { _ in
+                DispatchQueue.main.async { action() }
+                return .success
+            }
+            remoteTargets.append((cmd, token))
+        }
+        bind(cc.playCommand) { [weak self] in
+            self?.activePlayer?.play()
+            self?.refreshNowPlaying()
+        }
+        bind(cc.pauseCommand) { [weak self] in
+            self?.activePlayer?.pause()
+            self?.refreshNowPlaying()
+        }
+        bind(cc.togglePlayPauseCommand) { [weak self] in
+            guard let p = self?.activePlayer else { return }
+            if p.rate > 0 { p.pause() } else { p.play() }
+            self?.refreshNowPlaying()
+        }
+        bind(cc.nextTrackCommand) { [weak self] in
+            guard let self = self, self.queue.count > 1 else { return }
+            self.currentIndex = (self.currentIndex + 1) % self.queue.count
+            self.loadCurrentItem()
+        }
+        bind(cc.previousTrackCommand) { [weak self] in
+            guard let self = self, self.queue.count > 1 else { return }
+            self.currentIndex = (self.currentIndex - 1 + self.queue.count) % self.queue.count
+            self.loadCurrentItem()
+        }
+    }
+
+    private func refreshNowPlaying() {
+        guard let p = activePlayer else { return }
+        let item = currentItem
+        let isPlaying = p.rate > 0
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: GlassPlaylistOverlayView.cleanTitle(item.title),
+            MPNowPlayingInfoPropertyIsLiveStream: item.isLive,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(p.rate) : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
+        ]
+        if !item.subtitle.isEmpty { info[MPMediaItemPropertyArtist] = item.subtitle }
+        if !item.isLive, let cur = p.currentItem {
+            let elapsed = CMTimeGetSeconds(p.currentTime())
+            let total = CMTimeGetSeconds(cur.duration)
+            if elapsed.isFinite && elapsed >= 0 { info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed }
+            if total.isFinite && total > 0 { info[MPMediaItemPropertyPlaybackDuration] = total }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
     }
 }
 
