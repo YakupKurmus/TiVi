@@ -24,6 +24,22 @@ import {
   toggleWatchedEpisode
 } from './history';
 
+function cleanChannelTitle(raw: string): string {
+  let s = raw.trim();
+  if (s.startsWith('#')) {
+    const idx = s.indexOf(' ');
+    if (idx > 1 && /^\d+$/.test(s.slice(1, idx))) {
+      s = s.slice(idx + 1).trim();
+    }
+  }
+  const colon = s.indexOf(':');
+  if (colon >= 0) {
+    const after = s.slice(colon + 1).trim();
+    if (after) s = after;
+  }
+  return s || raw;
+}
+
 const CHANNEL_BATCH = 200;
 
 const TABS: { id: AppTab; label: string; icon: React.ReactNode }[] = [
@@ -844,23 +860,23 @@ export default function MobileApp() {
       >
         {tab === 'live' && liveSelectedGroup === null && (
           <div className="px-4 space-y-5 pb-4">
-            {/* Favoriten Sektion (IMG_5151) */}
+            {/* Favoriten Sektion (transparente Glas-Optik) */}
             <section className="space-y-2">
-              <h2 className="text-sm font-medium text-white/55 px-1">Favoriten</h2>
-              <div className="rounded-2xl bg-[#161618] border border-white/10 divide-y divide-white/8 overflow-hidden">
+              <h2 className="text-sm font-medium text-white/60 px-1">Favoriten</h2>
+              <div className="glass rounded-2xl divide-y divide-white/10 overflow-hidden">
                 <button
                   onClick={() => {
                     setGroup('Favoriten');
                     setLiveSelectedGroup('Favoriten');
                     setLiveMenuOpen(false);
                   }}
-                  className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/5 transition-colors"
+                  className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/10 transition-colors"
                 >
                   <span className="flex items-center gap-3 min-w-0">
                     <Star size={18} className="text-amber-400 fill-amber-400 shrink-0" />
                     <span className="text-[16px] font-semibold text-white truncate">Favoriten</span>
                   </span>
-                  <span className="flex items-center gap-2 text-sm text-white/50 shrink-0">
+                  <span className="flex items-center gap-2 text-sm text-white/55 shrink-0">
                     <span className="tabular-nums">{favs.size}</span>
                     <ChevronRight size={16} />
                   </span>
@@ -873,13 +889,13 @@ export default function MobileApp() {
                       setLiveSelectedGroup(fg.name);
                       setLiveMenuOpen(false);
                     }}
-                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/5 transition-colors"
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/10 transition-colors"
                   >
                     <span className="flex items-center gap-3 min-w-0">
-                      <Radio size={17} className="text-white/70 shrink-0" />
+                      <Radio size={17} className="text-white/75 shrink-0" />
                       <span className="text-[16px] font-semibold text-white truncate">{fg.name}</span>
                     </span>
-                    <span className="flex items-center gap-2 text-sm text-white/50 shrink-0">
+                    <span className="flex items-center gap-2 text-sm text-white/55 shrink-0">
                       <span className="tabular-nums">{fg.count}</span>
                       <ChevronRight size={16} />
                     </span>
@@ -888,20 +904,20 @@ export default function MobileApp() {
               </div>
             </section>
 
-            {/* Kategorien Sektion (IMG_5151) */}
+            {/* Kategorien Sektion (transparente Glas-Optik) */}
             <section className="space-y-2">
-              <h2 className="text-sm font-medium text-white/55 px-1">Kategorien</h2>
-              <div className="rounded-2xl bg-[#161618] border border-white/10 divide-y divide-white/8 overflow-hidden">
+              <h2 className="text-sm font-medium text-white/60 px-1">Kategorien</h2>
+              <div className="glass rounded-2xl divide-y divide-white/10 overflow-hidden">
                 <button
                   onClick={() => {
                     setGroup('Alle');
                     setLiveSelectedGroup('Alle Sender');
                     setLiveMenuOpen(false);
                   }}
-                  className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/5 transition-colors"
+                  className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/10 transition-colors"
                 >
                   <span className="text-[16px] font-semibold text-white truncate">Alle Sender</span>
-                  <span className="flex items-center gap-2 text-sm text-white/50 shrink-0">
+                  <span className="flex items-center gap-2 text-sm text-white/55 shrink-0">
                     <span className="tabular-nums">{channels.length}</span>
                     <ChevronRight size={16} />
                   </span>
@@ -914,10 +930,10 @@ export default function MobileApp() {
                       setLiveSelectedGroup(cat.name);
                       setLiveMenuOpen(false);
                     }}
-                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/5 transition-colors"
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/10 transition-colors"
                   >
                     <span className="text-[16px] font-semibold text-white truncate">{cat.name}</span>
-                    <span className="flex items-center gap-2 text-sm text-white/50 shrink-0">
+                    <span className="flex items-center gap-2 text-sm text-white/55 shrink-0">
                       <span className="tabular-nums">{cat.count}</span>
                       <ChevronRight size={16} />
                     </span>
@@ -935,7 +951,7 @@ export default function MobileApp() {
               className="sticky top-0 z-20 px-4 pb-3 flex items-center justify-between gap-3 backdrop-blur-xl"
               style={{
                 paddingTop: 'max(10px, env(safe-area-inset-top))',
-                background: 'color-mix(in srgb, var(--tivi-bg) 88%, transparent)'
+                background: 'color-mix(in srgb, var(--tivi-bg) 78%, transparent)'
               }}
             >
               <button
@@ -944,7 +960,7 @@ export default function MobileApp() {
                   setLiveMenuOpen(false);
                 }}
                 aria-label="Zurück"
-                className="w-10 h-10 rounded-full bg-white/10 border border-white/15 flex items-center justify-center shrink-0 active:scale-95 transition-transform"
+                className="btn-round glass !w-10 !h-10 shrink-0 active:scale-95 transition-transform"
               >
                 <ChevronLeft size={22} />
               </button>
@@ -954,21 +970,21 @@ export default function MobileApp() {
               <button
                 onClick={() => setLiveMenuOpen((v) => !v)}
                 aria-label="Ansicht und Sortierung"
-                className="w-10 h-10 rounded-full bg-white/10 border border-white/15 flex items-center justify-center shrink-0 active:scale-95 transition-transform"
+                className="btn-round glass !w-10 !h-10 shrink-0 active:scale-95 transition-transform"
               >
                 <MoreHorizontal size={20} />
               </button>
             </div>
 
-            {/* ••• View & Sorting Menu (IMG_5153) */}
+            {/* ••• View & Sorting Menu */}
             {liveMenuOpen && (
               <>
                 <div className="fixed inset-0 z-20" onClick={() => setLiveMenuOpen(false)} />
                 <div
-                  className="fixed right-4 z-30 w-64 rounded-2xl bg-[#1c1c1e]/95 backdrop-blur-2xl border border-white/15 shadow-2xl overflow-hidden text-sm"
+                  className="glass-strong fixed right-4 z-30 w-64 rounded-2xl shadow-2xl overflow-hidden text-sm"
                   style={{ top: 'calc(max(10px, env(safe-area-inset-top)) + 48px)' }}
                 >
-                  <div className="px-4 pt-3 pb-1.5 text-xs font-medium text-white/45">Ansicht</div>
+                  <div className="px-4 pt-3 pb-1.5 text-xs font-medium text-white/50">Ansicht</div>
                   {(
                     [
                       { id: 'grid', label: 'Raster', icon: <LayoutGrid size={16} /> },
@@ -993,7 +1009,7 @@ export default function MobileApp() {
                   ))}
 
                   <div className="h-px bg-white/10 my-1" />
-                  <div className="px-4 pt-2 pb-1.5 text-xs font-medium text-white/45">Sortierung</div>
+                  <div className="px-4 pt-2 pb-1.5 text-xs font-medium text-white/50">Sortierung</div>
                   {(
                     [
                       { id: 'default', label: 'Standard' },
@@ -1020,79 +1036,81 @@ export default function MobileApp() {
               </>
             )}
 
-            {/* Channel List / Grid (IMG_5152) */}
+            {/* Channel List / Grid (transparente Glas-Optik wie Senderliste) */}
             {liveViewMode === 'grid' ? (
               <div className="px-4 grid grid-cols-2 gap-3 pt-1">
-                {visibleList.map((c) => (
-                  <div
-                    key={c.id}
-                    onClick={() => playChannel(c)}
-                    className="rounded-2xl bg-[#161618] border border-white/10 p-3 cursor-pointer active:scale-[0.97] transition-transform"
-                  >
-                    <div className="aspect-[16/10] rounded-xl bg-black/40 relative flex items-center justify-center p-3 overflow-hidden">
-                      {c.logoUrl ? (
-                        <img src={c.logoUrl} alt="" className="max-h-12 max-w-[80%] object-contain" loading="lazy" />
-                      ) : (
-                        <span className="text-sm font-bold text-white/80 text-center line-clamp-2">{c.name}</span>
-                      )}
-                      <button
-                        aria-label="Favorit"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleFav(c.id);
-                        }}
-                        className="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-black/55 flex items-center justify-center"
-                      >
-                        <Heart size={13} className={favs.has(c.id) ? 'text-amber-400 fill-amber-400' : 'text-white/55'} />
-                      </button>
+                {visibleList.map((c) => {
+                  const title = cleanChannelTitle(c.name);
+                  return (
+                    <div
+                      key={c.id}
+                      onClick={() => playChannel(c)}
+                      className="glass rounded-2xl p-3 cursor-pointer active:scale-[0.97] transition-transform"
+                    >
+                      <div className="aspect-[16/10] rounded-xl bg-white/8 border border-white/10 relative flex items-center justify-center p-3 overflow-hidden">
+                        {c.logoUrl ? (
+                          <img src={c.logoUrl} alt="" className="max-h-12 max-w-[80%] object-contain" loading="lazy" />
+                        ) : (
+                          <span className="text-sm font-bold text-white/75">{title.slice(0, 2).toUpperCase()}</span>
+                        )}
+                        <button
+                          aria-label="Favorit"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleFav(c.id);
+                          }}
+                          className="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-black/40 flex items-center justify-center"
+                        >
+                          <Heart size={13} className={favs.has(c.id) ? 'text-amber-400 fill-amber-400' : 'text-white/55'} />
+                        </button>
+                      </div>
+                      <div className="mt-2 text-xs font-semibold text-white truncate">{title}</div>
+                      <div className="text-[11px] text-white/55 truncate">{c.show || c.group}</div>
                     </div>
-                    <div className="mt-2 text-xs font-semibold text-white truncate">{c.name}</div>
-                    <div className="text-[11px] text-white/50 truncate">{c.show || c.badge || 'HD'}</div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ) : (
-              <ul className="px-4 space-y-3.5 pt-1">
-                {visibleList.map((c) => (
-                  <li key={c.id} className="flex items-center gap-3.5">
-                    <button
-                      onClick={() => playChannel(c)}
-                      className="flex-1 min-w-0 flex items-center gap-3.5 text-left active:opacity-75 transition-opacity"
-                    >
-                      <span className="w-[92px] h-[64px] rounded-2xl bg-[#161618] border border-white/10 shrink-0 flex items-center justify-center p-2.5 overflow-hidden">
-                        {c.logoUrl ? (
-                          <img src={c.logoUrl} alt="" className="max-h-11 max-w-full object-contain" loading="lazy" />
-                        ) : (
-                          <span className="text-xs font-bold text-white/75 text-center line-clamp-2">{c.name}</span>
-                        )}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block text-xs text-white/55 truncate">
-                          {c.name} • {c.badge || 'HD'}
+              <ul className="px-4 space-y-2 pt-1">
+                {visibleList.map((c) => {
+                  const title = cleanChannelTitle(c.name);
+                  const sub = [c.show, c.group].filter(Boolean).join(' · ');
+                  return (
+                    <li key={c.id} className="glass rounded-2xl flex items-center gap-3 px-3.5 py-2.5">
+                      <button
+                        onClick={() => playChannel(c)}
+                        className="flex-1 min-w-0 flex items-center gap-3 text-left active:opacity-75 transition-opacity"
+                      >
+                        <span className="w-11 h-11 rounded-xl bg-white/10 border border-white/15 shrink-0 flex items-center justify-center p-1 overflow-hidden">
+                          {c.logoUrl ? (
+                            <img src={c.logoUrl} alt="" className="w-full h-full object-contain" loading="lazy" />
+                          ) : (
+                            <span className="text-xs font-bold text-white/75">{title.slice(0, 2).toUpperCase()}</span>
+                          )}
                         </span>
-                        <span className="block text-[15px] font-medium text-white truncate mt-0.5">
-                          {c.show || 'Keine Information'}
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-[15px] font-semibold text-white truncate">{title}</span>
+                          {sub && <span className="block text-xs text-white/60 truncate mt-0.5">{sub}</span>}
+                          {liveViewMode === 'guide' && c.progress != null && (
+                            <span className="block h-[3px] mt-1.5 rounded-full bg-white/15 overflow-hidden">
+                              <span
+                                className="block h-full bg-amber-400"
+                                style={{ width: `${Math.round(c.progress * 100)}%` }}
+                              />
+                            </span>
+                          )}
                         </span>
-                        <span className="block h-[3px] mt-1.5 mb-1.5 rounded-full bg-white/15 overflow-hidden">
-                          <span
-                            className="block h-full bg-amber-400"
-                            style={{ width: `${c.progress != null ? Math.round(c.progress * 100) : 0}%` }}
-                          />
-                        </span>
-                        <span className="block text-xs text-white/50 truncate">
-                          Nächste: {c.nextShow || 'Keine Information'}
-                        </span>
-                      </span>
-                    </button>
-                    <button
-                      aria-label="Favorit"
-                      onClick={() => toggleFav(c.id)}
-                      className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 active:scale-90 transition-transform"
-                    >
-                      <Heart size={18} className={favs.has(c.id) ? 'text-amber-400 fill-amber-400' : 'text-white/35'} />
-                    </button>
-                  </li>
-                ))}
+                      </button>
+                      <button
+                        aria-label="Favorit"
+                        onClick={() => toggleFav(c.id)}
+                        className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 active:scale-90 transition-transform"
+                      >
+                        <Heart size={18} className={favs.has(c.id) ? 'text-amber-400 fill-amber-400' : 'text-white/40'} />
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             )}
 
@@ -1394,7 +1412,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.11.11 (Build 221) · Multi-Plattform &amp; MPVKit
+              <Tv size={14} /> TiVi v1.11.12 (Build 222) · Multi-Plattform &amp; MPVKit
             </p>
           </div>
         )}
