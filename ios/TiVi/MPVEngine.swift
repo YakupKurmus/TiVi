@@ -1,5 +1,7 @@
 import AVFoundation
+import GLKit
 import Libmpv
+import OpenGLES
 import UIKit
 
 enum EngineState {
@@ -16,59 +18,25 @@ struct EngineTrack {
     let selected: Bool
 }
 
-/// Custom CAMetalLayer that avoids MoltenVK 1x1 drawableSize flicker & ensures EDR updates run on main thread.
-private final class MPVMetalLayer: CAMetalLayer {
-    override var drawableSize: CGSize {
-        get { super.drawableSize }
-        set {
-            if Int(newValue.width) > 1 && Int(newValue.height) > 1 {
-                super.drawableSize = newValue
-            }
-        }
-    }
+private final class MPVGLView: GLKView {
+    var onLayout: (() -> Void)?
 
-    override var wantsExtendedDynamicRangeContent: Bool {
-        get { super.wantsExtendedDynamicRangeContent }
-        set {
-            if Thread.isMainThread {
-                super.wantsExtendedDynamicRangeContent = newValue
-            } else {
-                DispatchQueue.main.sync {
-                    super.wantsExtendedDynamicRangeContent = newValue
-                }
-            }
-        }
-    }
-}
-
-private final class MPVSurfaceView: UIView {
-    let metalLayer = MPVMetalLayer()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    override init(frame: CGRect, context: EAGLContext) {
+        super.init(frame: frame, context: context)
         backgroundColor = .black
         isUserInteractionEnabled = false
         autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        metalLayer.contentsScale = UIScreen.main.nativeScale
-        metalLayer.framebufferOnly = true
-        metalLayer.backgroundColor = UIColor.black.cgColor
-        metalLayer.frame = bounds
-        layer.addSublayer(metalLayer)
+        contentScaleFactor = UIScreen.main.nativeScale
+        enableSetNeedsDisplay = false
+        drawableColorFormat = .RGBA8888
+        drawableDepthFormat = .formatNone
+        drawableStencilFormat = .formatNone
+        drawableMultisample = .multisampleNone
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        let scale = window?.screen.nativeScale ?? UIScreen.main.nativeScale
-        metalLayer.contentsScale = scale
-        metalLayer.frame = bounds
-        let w = bounds.width * scale
-        let h = bounds.height * scale
-        if w > 1 && h > 1 {
-            metalLayer.drawableSize = CGSize(width: w, height: h)
-        }
-        CATransaction.commit()
+        onLayout?()
     }
 
     required init?(coder: NSCoder) {
@@ -76,16 +44,19 @@ private final class MPVSurfaceView: UIView {
     }
 }
 
-/// Thin Swift wrapper around libmpv (`MPVKit` with `gpu-next` + `MoltenVK` + `VideoToolbox` hardware decoding).
-/// Plays Live TV (`.ts`, `.m3u8`), Movies & Series (`.mkv`, `.mp4`, `.avi`, HEVC, AC3/DTS, ASS/SRT/PGS subtitles).
+/// Thin Swift wrapper around libmpv (`MPVKit` with `vo=libmpv` + `GLKView` OpenGL ES 2.0 + `VideoToolbox` NV12).
+/// Renders directly into `GLKView`'s current `drawableWidth × drawableHeight` so portrait, landscape,
+/// and fullscreen transitions always fill 100% of the viewport with accurate colors.
 @MainActor
-final class MPVEngine: NSObject {
+final class MPVEngine: NSObject, GLKViewDelegate {
     let view: UIView
-    private let surfaceView = MPVSurfaceView(frame: .zero)
+    private let glContext: EAGLContext
+    private let glView: MPVGLView
     var onState: ((EngineState) -> Void)?
     var onTick: (() -> Void)?
 
     private var mpv: OpaquePointer?
+    private var mpvGL: OpaquePointer?
     private let eventQueue = DispatchQueue(label: "com.tivi.mpv.events", qos: .userInitiated)
     private(set) var currentTime: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
@@ -96,18 +67,36 @@ final class MPVEngine: NSObject {
     private var fillMode = false
     private var isLiveStream = false
     private var isDestroyed = false
+    private var isInBackground = false
 
     override init() {
-        self.view = surfaceView
+        let ctx = EAGLContext(api: .openGLES2)!
+        let gv = MPVGLView(frame: .zero, context: ctx)
+        self.glContext = ctx
+        self.glView = gv
+        self.view = gv
         super.init()
+        gv.delegate = self
+        gv.onLayout = { [weak self] in
+            guard let self, !self.isInBackground, !self.isDestroyed, self.mpvGL != nil else { return }
+            if self.glView.bounds.width > 1 && self.glView.bounds.height > 1 {
+                self.glView.display()
+            }
+        }
     }
 
     deinit {
+        let gl = mpvGL
         let handle = mpv
+        mpvGL = nil
         mpv = nil
-        if let h = handle {
-            mpv_set_wakeup_callback(h, nil, nil)
-            mpv_terminate_destroy(h)
+        if let gl {
+            mpv_render_context_set_update_callback(gl, nil, nil)
+            mpv_render_context_free(gl)
+        }
+        if let handle {
+            mpv_set_wakeup_callback(handle, nil, nil)
+            mpv_terminate_destroy(handle)
         }
     }
 
@@ -128,13 +117,9 @@ final class MPVEngine: NSObject {
             }
             mpv = ctx
 
-            var layerPtr = Unmanaged.passUnretained(surfaceView.metalLayer).toOpaque()
-            mpv_set_option(ctx, "wid", MPV_FORMAT_INT64, &layerPtr)
-            mpv_set_option_string(ctx, "vo", "gpu-next")
-            mpv_set_option_string(ctx, "gpu-api", "vulkan")
-            mpv_set_option_string(ctx, "gpu-context", "moltenvk")
+            mpv_set_option_string(ctx, "vo", "libmpv")
             mpv_set_option_string(ctx, "hwdec", "videotoolbox")
-            mpv_set_option_string(ctx, "video-rotate", "no")
+            mpv_set_option_string(ctx, "hwdec-image-format", "nv12")
             mpv_set_option_string(ctx, "subs-match-os-language", "yes")
             mpv_set_option_string(ctx, "subs-fallback", "yes")
             mpv_set_option_string(ctx, "user-agent", "VLC/3.0.20 LibVLC/3.0.20")
@@ -149,15 +134,53 @@ final class MPVEngine: NSObject {
                 return
             }
 
+            EAGLContext.setCurrent(glContext)
+            let api = UnsafeMutableRawPointer(mutating: (MPV_RENDER_API_TYPE_OPENGL as NSString).utf8String)
+            var initParams = mpv_opengl_init_params(
+                get_proc_address: { ctx, name in
+                    MPVEngine.getProcAddress(ctx, name)
+                },
+                get_proc_address_ctx: nil
+            )
+
+            var renderCtx: OpaquePointer?
+            let renderStatus: CInt = withUnsafeMutablePointer(to: &initParams) { initPtr in
+                var params = [
+                    mpv_render_param(type: MPV_RENDER_PARAM_API_TYPE, data: api),
+                    mpv_render_param(type: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, data: initPtr),
+                    mpv_render_param()
+                ]
+                return mpv_render_context_create(&renderCtx, ctx, &params)
+            }
+
+            guard renderStatus >= 0, let renderCtx else {
+                mpv_terminate_destroy(ctx)
+                mpv = nil
+                onState?(.error)
+                return
+            }
+            self.mpvGL = renderCtx
+
+            let weakSelf = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+            mpv_render_context_set_update_callback(renderCtx, { raw in
+                guard let raw else { return }
+                let engine = Unmanaged<MPVEngine>.fromOpaque(raw).takeUnretainedValue()
+                DispatchQueue.main.async {
+                    guard !engine.isInBackground, !engine.isDestroyed, engine.mpvGL != nil else { return }
+                    if engine.glView.bounds.width > 1 && engine.glView.bounds.height > 1 {
+                        engine.glView.display()
+                    }
+                }
+            }, weakSelf)
+
             mpv_observe_property(ctx, 1, "time-pos", MPV_FORMAT_DOUBLE)
             mpv_observe_property(ctx, 2, "duration", MPV_FORMAT_DOUBLE)
             mpv_observe_property(ctx, 3, "pause", MPV_FORMAT_FLAG)
             mpv_observe_property(ctx, 4, "paused-for-cache", MPV_FORMAT_FLAG)
             mpv_observe_property(ctx, 5, "seekable", MPV_FORMAT_FLAG)
 
-            let weakSelf = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
             mpv_set_wakeup_callback(ctx, { raw in
-                guard let raw = raw else { return }
+                guard let raw else { return }
                 let engine = Unmanaged<MPVEngine>.fromOpaque(raw).takeUnretainedValue()
                 engine.scheduleEventDrain()
             }, weakSelf)
@@ -180,23 +203,81 @@ final class MPVEngine: NSObject {
     func stop() {
         isDestroyed = true
         isPlaying = false
-        guard let ctx = mpv else { return }
-        mpv = nil
-        mpv_set_wakeup_callback(ctx, nil, nil)
-        mpv_terminate_destroy(ctx)
+        if let gl = mpvGL {
+            mpvGL = nil
+            EAGLContext.setCurrent(glContext)
+            mpv_render_context_set_update_callback(gl, nil, nil)
+            mpv_render_context_free(gl)
+        }
+        if let ctx = mpv {
+            mpv = nil
+            mpv_set_wakeup_callback(ctx, nil, nil)
+            mpv_terminate_destroy(ctx)
+        }
+    }
+
+    // MARK: - GLKViewDelegate
+
+    nonisolated func glkView(_ view: GLKView, drawIn rect: CGRect) {
+        MainActor.assumeIsolated {
+            guard !isInBackground, !isDestroyed, let mpvGL else { return }
+
+            glClearColor(0, 0, 0, 1)
+            glClear(UInt32(GL_COLOR_BUFFER_BIT))
+
+            var defaultFBO: GLint = 0
+            glGetIntegerv(UInt32(GL_FRAMEBUFFER_BINDING), &defaultFBO)
+
+            var dims: [GLint] = [0, 0, 0, 0]
+            glGetIntegerv(GLenum(GL_VIEWPORT), &dims)
+            let w = dims[2] > 0 ? Int32(dims[2]) : Int32(view.drawableWidth)
+            let h = dims[3] > 0 ? Int32(dims[3]) : Int32(view.drawableHeight)
+            guard w > 0, h > 0 else { return }
+
+            var data = mpv_opengl_fbo(
+                fbo: Int32(defaultFBO),
+                w: w,
+                h: h,
+                internal_format: 0
+            )
+            var flip: CInt = 1
+
+            withUnsafeMutablePointer(to: &flip) { flipPtr in
+                withUnsafeMutablePointer(to: &data) { dataPtr in
+                    var params = [
+                        mpv_render_param(type: MPV_RENDER_PARAM_OPENGL_FBO, data: dataPtr),
+                        mpv_render_param(type: MPV_RENDER_PARAM_FLIP_Y, data: flipPtr),
+                        mpv_render_param()
+                    ]
+                    mpv_render_context_render(mpvGL, &params)
+                }
+            }
+        }
+    }
+
+    private static func getProcAddress(_: UnsafeMutableRawPointer?, _ name: UnsafePointer<Int8>?) -> UnsafeMutableRawPointer? {
+        guard let name else { return nil }
+        let symbolName = CFStringCreateWithCString(kCFAllocatorDefault, name, CFStringBuiltInEncodings.ASCII.rawValue)
+        let identifier = CFBundleGetBundleWithIdentifier("com.apple.opengles" as CFString)
+        return CFBundleGetFunctionPointerForName(identifier, symbolName)
     }
 
     // MARK: - Background / Foreground
 
     func handleEnterBackground() {
+        isInBackground = true
         guard let ctx = mpv else { return }
-        // Disable video decoding/rendering in background so Metal does not crash & audio keeps playing
+        // Disable video decoding/rendering in background so OpenGL ES does not draw in background & audio keeps playing
         mpv_set_property_string(ctx, "vid", "no")
     }
 
     func handleEnterForeground() {
+        isInBackground = false
         guard let ctx = mpv else { return }
         mpv_set_property_string(ctx, "vid", "auto")
+        if mpvGL != nil, glView.bounds.width > 1, glView.bounds.height > 1 {
+            glView.display()
+        }
     }
 
     // MARK: - Transport
