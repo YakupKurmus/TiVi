@@ -27,7 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -194,36 +194,36 @@ fun StreamQuartLeftRail(
 
             Spacer(Modifier.height(4.dp))
 
-            androidx.compose.foundation.lazy.LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                items(items.dropLast(1), key = { it.first.name }) { (tab, label, icon) ->
-                    val itemModifier = if (tab == AppTab.LIVE_TV && focusRequester != null) {
-                        Modifier.focusRequester(focusRequester)
-                    } else Modifier
-                    RailNavItem(
-                        icon = icon,
-                        label = label,
-                        selected = activeTab == tab,
-                        expanded = railFocused,
-                        onClick = { onSelectTab(tab) },
-                        modifier = itemModifier
-                    )
-                }
+            items.dropLast(1).forEach { (tab, label, icon) ->
+                val itemModifier = if (tab == AppTab.LIVE_TV && focusRequester != null) {
+                    Modifier.focusRequester(focusRequester)
+                } else Modifier
+                RailNavItem(
+                    icon = icon,
+                    label = label,
+                    selected = activeTab == tab,
+                    expanded = railFocused,
+                    onClick = { onSelectTab(tab) },
+                    modifier = itemModifier
+                )
+            }
 
-                if (railFocused && groups.isNotEmpty()) {
+            if (railFocused && groups.isNotEmpty()) {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     item(key = "groups_divider") {
-                        Column(modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)) {
+                        Column(modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(1.dp)
                                     .background(Color(0x1FFFFFFF))
                             )
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(6.dp))
                             Text(
                                 text = "GRUPPEN",
                                 color = TiViColors.TextMuted,
@@ -234,7 +234,7 @@ fun StreamQuartLeftRail(
                             )
                         }
                     }
-                    items(groups, key = { "rail_grp_$it" }) { group ->
+                    itemsIndexed(groups, key = { idx, group -> "rail_grp_${idx}_$group" }) { _, group ->
                         RailGroupItem(
                             label = group,
                             selected = group == selectedGroup,

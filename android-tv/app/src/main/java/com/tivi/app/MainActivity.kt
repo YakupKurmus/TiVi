@@ -137,6 +137,7 @@ class MainActivity : ComponentActivity() {
 
                     val liveTvFocusRequester = remember { FocusRequester() }
                     LaunchedEffect(Unit) {
+                        kotlinx.coroutines.delay(100)
                         runCatching { liveTvFocusRequester.requestFocus() }
                     }
 

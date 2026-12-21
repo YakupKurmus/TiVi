@@ -180,7 +180,7 @@ fun VodCatalogScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(horizontal = 24.dp, vertical = 2.dp)
             ) {
-                items(genres, key = { "genre_chip_$it" }) { genre ->
+                itemsIndexed(genres, key = { idx, genre -> "genre_chip_${idx}_$genre" }) { _, genre ->
                     TvGlassPillItem(
                         text = genre,
                         selected = genre == selectedGenre,

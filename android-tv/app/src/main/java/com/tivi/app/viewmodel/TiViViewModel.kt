@@ -1110,7 +1110,7 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
             if (!state.designConfig.hideFavoritesGroup) add("Favoriten")
             if (!state.designConfig.hideAllChannelsGroup) add("Alle Kanäle")
             addAll(orderedDynamic)
-        }
+        }.distinct()
         val visibleGroups = allAvail.filterNot { it in state.hiddenGroups }
             .ifEmpty { listOf("Alle Kanäle") }
 

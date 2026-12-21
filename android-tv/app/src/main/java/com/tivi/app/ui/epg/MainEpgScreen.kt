@@ -362,16 +362,18 @@ private fun TiviMateGuideScreen(
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     val previewPlayer = remember(livePreviewEnabled) {
         if (livePreviewEnabled) {
-            val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(12_000)
-                .setReadTimeoutMs(15_000)
-                .setUserAgent("TiVi/1.2 (Android TV)")
-            val dsFactory = androidx.media3.datasource.DefaultDataSource.Factory(context, httpFactory)
-            ExoPlayer.Builder(context)
-                .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dsFactory))
-                .build()
-                .apply { playWhenReady = true }
+            runCatching {
+                val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
+                    .setAllowCrossProtocolRedirects(true)
+                    .setConnectTimeoutMs(12_000)
+                    .setReadTimeoutMs(15_000)
+                    .setUserAgent("TiVi/1.2 (Android TV)")
+                val dsFactory = androidx.media3.datasource.DefaultDataSource.Factory(context, httpFactory)
+                ExoPlayer.Builder(context)
+                    .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dsFactory))
+                    .build()
+                    .apply { playWhenReady = true }
+            }.getOrNull()
         } else null
     }
     DisposableEffect(previewPlayer) {
@@ -919,7 +921,7 @@ private fun TiviMateGuideScreen(
                             verticalArrangement = Arrangement.spacedBy(3.dp),
                             contentPadding = PaddingValues(bottom = 8.dp)
                         ) {
-                            itemsIndexed(channels, key = { _, it -> it.id }) { idx, ch ->
+                            itemsIndexed(channels, key = { idx, it -> "${idx}_${it.id}" }) { idx, ch ->
                                 val isCurrentCh = ch.id == activeChannel?.id
                                 val chPrograms = programsForChannel(ch)
                                 val isGrabbed = editMode == ChannelListEditMode.REORDER_CHANNELS && grabbedId == ch.id
