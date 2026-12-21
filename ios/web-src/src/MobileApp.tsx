@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar, Check, CheckCircle2, ChevronLeft, ChevronRight, Clapperboard, Download, Film, Heart, LayoutGrid, List, MoreHorizontal, Play, Plus, Radio, RefreshCw, Search, Settings, SkipForward, Star, Tv, Upload } from 'lucide-react';
+import { Calendar, Check, CheckCircle2, ChevronLeft, ChevronRight, Clapperboard, Download, Film, Heart, LayoutGrid, List, MoreHorizontal, Pencil, Play, Plus, Radio, RefreshCw, Search, Settings, SkipForward, Star, Trash2, Tv, Upload } from 'lucide-react';
 import { MobilePlayer } from './components/MobilePlayer';
 import {
   attachEpgToChannels,
@@ -13,7 +13,14 @@ import {
 import { DEMO_CHANNELS, DEMO_VOD } from './sampleData';
 import { AppTab, Channel, ColorThemeId, PlaylistConfig, PlaylistType, VodItem } from './types';
 import { useClock } from './hooks';
-import { clearPlaylistCache, loadPlaylistCache, savePlaylistCache } from './db';
+import {
+  clearPlaylistCache,
+  deletePlaylistCacheFor,
+  loadPlaylistCache,
+  loadPlaylistCacheFor,
+  savePlaylistCache,
+  savePlaylistCacheFor
+} from './db';
 import {
   WatchHistoryState,
   buildBackupPayload,
@@ -352,26 +359,47 @@ export default function MobileApp() {
   const [detail, setDetail] = useState<VodItem | null>(null);
   const [detailSeason, setDetailSeason] = useState<number>(1);
   const [loadingEps, setLoadingEps] = useState(false);
-  const [cfg, setCfg] = useState<PlaylistConfig>(() => {
-    const def: PlaylistConfig = {
-      type: 'demo',
-      name: 'TiVi Demo',
-      m3uUrl: '',
-      epgUrl: '',
-      xtreamHost: '',
-      xtreamUser: '',
-      xtreamPass: '',
-      xtreamFormat: 'm3u8',
-      autoSyncOnStart: true,
-      loadEpg: true,
-    };
-    try {
-      const parsed = JSON.parse(localStorage.getItem('tivi_playlist') || '{}');
-      return parsed && typeof parsed === 'object' ? { ...def, ...parsed } : def;
-    } catch {
-      return def;
-    }
+  const defaultPlaylist = (id = 'pl_default'): PlaylistConfig => ({
+    id,
+    type: 'demo',
+    name: 'TiVi Demo',
+    m3uUrl: '',
+    epgUrl: '',
+    xtreamHost: '',
+    xtreamUser: '',
+    xtreamPass: '',
+    xtreamFormat: 'm3u8',
+    autoSyncOnStart: true,
+    loadEpg: true
   });
+  const [playlists, setPlaylists] = useState<PlaylistConfig[]>(() => {
+    try {
+      const savedList = JSON.parse(localStorage.getItem('tivi_playlists_v1') || 'null');
+      if (Array.isArray(savedList) && savedList.length > 0) {
+        return savedList.map((p: any, idx: number) => ({
+          ...defaultPlaylist(p.id || `pl_${idx}`),
+          ...p
+        }));
+      }
+      const legacy = JSON.parse(localStorage.getItem('tivi_playlist') || 'null');
+      if (legacy && typeof legacy === 'object') {
+        return [{ ...defaultPlaylist('pl_default'), ...legacy, id: legacy.id || 'pl_default' }];
+      }
+    } catch {}
+    return [defaultPlaylist('pl_default')];
+  });
+  const [activePlaylistId, setActivePlaylistId] = useState<string>(() => {
+    try {
+      const savedId = localStorage.getItem('tivi_active_playlist_id');
+      if (savedId) return savedId;
+    } catch {}
+    return playlists[0]?.id || 'pl_default';
+  });
+  const activePlaylist = useMemo(
+    () => playlists.find((p) => p.id === activePlaylistId) || playlists[0],
+    [playlists, activePlaylistId]
+  );
+  const [cfg, setCfg] = useState<PlaylistConfig>(() => activePlaylist || defaultPlaylist('pl_default'));
   const [status, setStatus] = useState('');
   const [backupStatus, setBackupStatus] = useState('');
   const backupInputRef = useRef<HTMLInputElement>(null);
@@ -413,8 +441,14 @@ export default function MobileApp() {
   }, [theme]);
 
   useEffect(() => {
-    localStorage.setItem('tivi_playlist', JSON.stringify(cfg));
-  }, [cfg]);
+    try {
+      localStorage.setItem('tivi_playlists_v1', JSON.stringify(playlists));
+      localStorage.setItem('tivi_active_playlist_id', activePlaylistId);
+      if (activePlaylist) {
+        localStorage.setItem('tivi_playlist', JSON.stringify(activePlaylist));
+      }
+    } catch {}
+  }, [playlists, activePlaylistId, activePlaylist]);
 
   useEffect(() => {
     try {
@@ -433,9 +467,11 @@ export default function MobileApp() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const cached = await loadPlaylistCache();
+      const targetPl = activePlaylist || cfg;
+      const plId = targetPl.id || 'pl_default';
+      const cached = (await loadPlaylistCacheFor(plId)) || (await loadPlaylistCache());
       let initial = DEMO_CHANNELS;
-      if (!cancelled && cached && cached.channels.length > 0 && cfg.type !== 'demo') {
+      if (!cancelled && cached && cached.channels.length > 0 && targetPl.type !== 'demo') {
         setChannels(cached.channels);
         if (cached.vod.length) setVod(cached.vod);
         initial = cached.channels;
@@ -449,8 +485,8 @@ export default function MobileApp() {
           setPlay({ url: target.streamUrl, title: target.name, subtitle: target.show ?? target.group, live: true });
         }
       }
-      if (!cancelled && cfg.type !== 'demo' && cfg.autoSyncOnStart !== false) {
-        loadPlaylist(cfg);
+      if (!cancelled && targetPl.type !== 'demo' && targetPl.autoSyncOnStart !== false) {
+        loadPlaylist(targetPl);
       }
     })();
     return () => {
@@ -698,7 +734,7 @@ export default function MobileApp() {
     if (item.type === 'series' && (!item.episodes || !item.episodes.length) && cfg.type === 'xtream' && item.id.startsWith('ser_')) {
       setLoadingEps(true);
       try {
-        const eps = await loadXtreamSeriesEpisodes(cfg, item.id.slice(4));
+        const eps = await loadXtreamSeriesEpisodes(activePlaylist || cfg, item.id.slice(4));
         if (eps.length) setDetailSeason(eps[0].season);
         setDetail((cur) => (cur?.id === item.id ? { ...cur, episodes: eps } : cur));
       } catch {
@@ -709,26 +745,45 @@ export default function MobileApp() {
     }
   };
 
+  const upsertPlaylist = (pl: PlaylistConfig) => {
+    const id = pl.id || `pl_${Date.now()}`;
+    const saved: PlaylistConfig = { ...pl, id };
+    setPlaylists((prev) => {
+      const idx = prev.findIndex((p) => p.id === id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = saved;
+        return next;
+      }
+      return [...prev, saved];
+    });
+    setActivePlaylistId(id);
+    setCfg(saved);
+    return saved;
+  };
+
   const loadPlaylist = async (target: PlaylistConfig = cfg) => {
     setLoading(true);
     setStatus('Lade komplette Playlist …');
     try {
       const syncedAt = Date.now();
-      if (target.type === 'demo') {
+      const plId = target.id || `pl_${syncedAt}`;
+      const withId: PlaylistConfig = { ...target, id: plId };
+      if (withId.type === 'demo') {
         setChannels(DEMO_CHANNELS);
         setVod(DEMO_VOD);
-        setCfg((p) => ({ ...p, lastSyncedAt: syncedAt }));
+        upsertPlaylist({ ...withId, lastSyncedAt: syncedAt });
         await clearPlaylistCache();
         setStatus(`Demo-Daten geladen (${DEMO_CHANNELS.length} Sender)`);
-      } else if (target.type === 'm3u') {
-        if (!target.m3uUrl.trim()) throw new Error('Bitte gib eine M3U-URL ein');
-        const raw = await fetchTextMaybeGzip(target.m3uUrl.trim());
+      } else if (withId.type === 'm3u') {
+        if (!withId.m3uUrl.trim()) throw new Error('Bitte gib eine M3U-URL ein');
+        const raw = await fetchTextMaybeGzip(withId.m3uUrl.trim());
         const { channels: parsed, detectedEpgUrl } = parseM3uWithMeta(raw);
         if (!parsed.length) throw new Error('Keine Sender in der M3U gefunden');
         let loaded = parsed;
         let epgMap = {};
-        const epgUrl = target.epgUrl.trim() || detectedEpgUrl || '';
-        if (target.loadEpg !== false && epgUrl) {
+        const epgUrl = withId.epgUrl.trim() || detectedEpgUrl || '';
+        if (withId.loadEpg !== false && epgUrl) {
           setStatus(`${parsed.length} Sender geladen · Lade EPG …`);
           try {
             const xml = await fetchTextMaybeGzip(epgUrl);
@@ -742,24 +797,25 @@ export default function MobileApp() {
           } catch {}
         }
         setChannels(loaded);
-        setCfg((p) => ({ ...p, epgUrl, lastSyncedAt: syncedAt }));
-        await savePlaylistCache({
-          playlistKey: target.m3uUrl.trim(),
+        upsertPlaylist({ ...withId, epgUrl, lastSyncedAt: syncedAt });
+        const cacheData = {
+          playlistKey: withId.m3uUrl.trim(),
           channels: loaded,
           vod,
           epgByChannel: epgMap
-        });
-        setStatus(`${loaded.length} Sender komplett geladen & in IndexedDB gespeichert`);
+        };
+        await Promise.all([savePlaylistCache(cacheData), savePlaylistCacheFor(plId, cacheData)]);
+        setStatus(`${loaded.length} Sender komplett geladen & gespeichert`);
       } else {
-        if (!target.xtreamHost.trim() || !target.xtreamUser.trim()) {
+        if (!withId.xtreamHost.trim() || !withId.xtreamUser.trim()) {
           throw new Error('Bitte Server-URL, Benutzername und Passwort eingeben');
         }
-        const r = await loadXtream(target, setStatus);
+        const r = await loadXtream(withId, setStatus);
         if (!r.channels.length) throw new Error('Keine Live-Sender vom Xtream-Server erhalten');
         let loaded = r.channels;
         let epgMap = {};
-        const epgUrl = target.epgUrl.trim() || xtreamXmltvUrl(target);
-        if (target.loadEpg !== false && epgUrl) {
+        const epgUrl = withId.epgUrl.trim() || xtreamXmltvUrl(withId);
+        if (withId.loadEpg !== false && epgUrl) {
           setStatus(`${r.channels.length} Sender · Lade EPG …`);
           try {
             const xml = await fetchTextMaybeGzip(epgUrl);
@@ -775,22 +831,75 @@ export default function MobileApp() {
         const nextVod = r.vod.length ? r.vod : DEMO_VOD;
         setChannels(loaded);
         setVod(nextVod);
-        setCfg((p) => ({ ...p, lastSyncedAt: syncedAt }));
-        await savePlaylistCache({
-          playlistKey: `${target.xtreamHost.trim()}:${target.xtreamUser.trim()}`,
+        upsertPlaylist({ ...withId, lastSyncedAt: syncedAt });
+        const cacheData = {
+          playlistKey: `${withId.xtreamHost.trim()}:${withId.xtreamUser.trim()}`,
           channels: loaded,
           vod: nextVod,
           epgByChannel: epgMap
-        });
-        setStatus(`${loaded.length} Sender, ${r.movieCount} Filme & ${r.seriesCount} Serien in IndexedDB gespeichert`);
+        };
+        await Promise.all([savePlaylistCache(cacheData), savePlaylistCacheFor(plId, cacheData)]);
+        setStatus(`${loaded.length} Sender, ${r.movieCount} Filme & ${r.seriesCount} Serien gespeichert`);
       }
       setGroup('Alle');
+      setLiveSelectedGroup(null);
+      setGenre('Alle');
     } catch (e) {
       const msg = (e as Error)?.message || 'Verbindung fehlgeschlagen';
       const isWebPwa = /^https?:$/i.test(window.location.protocol);
       setStatus(`Fehler: ${msg}${isWebPwa && /fetch|load failed|network/i.test(msg) ? ' (evtl. CORS – in der iOS-App ohne CORS)' : ''}`);
     }
     setLoading(false);
+  };
+
+  const switchPlaylist = async (pl: PlaylistConfig) => {
+    const id = pl.id || 'pl_default';
+    setActivePlaylistId(id);
+    setCfg(pl);
+    setGroup('Alle');
+    setLiveSelectedGroup(null);
+    setGenre('Alle');
+    if (pl.type === 'demo') {
+      setChannels(DEMO_CHANNELS);
+      setVod(DEMO_VOD);
+      setStatus(`Aktive Wiedergabeliste: ${pl.name || 'TiVi Demo'}`);
+      return;
+    }
+    const cached = await loadPlaylistCacheFor(id);
+    if (cached && cached.channels.length > 0) {
+      setChannels(cached.channels);
+      setVod(cached.vod.length ? cached.vod : DEMO_VOD);
+      await savePlaylistCache({
+        playlistKey: cached.meta.playlistKey,
+        channels: cached.channels,
+        vod: cached.vod,
+        epgByChannel: cached.epgByChannel
+      });
+      setStatus(`Gewechselt zu „${pl.name || 'Playlist'}“ (${cached.channels.length} Sender)`);
+    } else {
+      await loadPlaylist(pl);
+    }
+  };
+
+  const startNewPlaylist = () => {
+    setCfg({
+      ...defaultPlaylist(`pl_${Date.now()}`),
+      type: 'xtream',
+      name: `Playlist ${playlists.length + 1}`
+    });
+    setStatus('Neue Wiedergabeliste ausfüllen und auf „Speichern & Aktivieren“ tippen.');
+  };
+
+  const deletePlaylist = async (id: string) => {
+    if (playlists.length <= 1) return;
+    const remaining = playlists.filter((p) => p.id !== id);
+    setPlaylists(remaining);
+    await deletePlaylistCacheFor(id);
+    if (id === activePlaylistId && remaining[0]) {
+      await switchPlaylist(remaining[0]);
+    } else if (cfg.id === id && remaining[0]) {
+      setCfg(remaining[0]);
+    }
   };
 
   const q = query.trim().toLowerCase();
@@ -1222,20 +1331,105 @@ export default function MobileApp() {
           <div className="px-4 space-y-4">
             <section className="glass rounded-3xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="font-semibold text-lg">1. Playlist &amp; Verbindungen</h2>
+                <div className="min-w-0">
+                  <h2 className="font-semibold text-lg">1. Wiedergabelisten</h2>
                   <p className="text-xs text-white/60">
                     {channels.length} Sender · {vod.length} Filme/Serien
                   </p>
                 </div>
-                <button
-                  onClick={() => loadPlaylist()}
-                  disabled={loading}
-                  className="chip text-xs font-semibold gap-1.5"
-                >
-                  <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Sync
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    onClick={startNewPlaylist}
+                    className="chip text-xs font-semibold gap-1"
+                  >
+                    <Plus size={14} /> Neu
+                  </button>
+                  <button
+                    onClick={() => loadPlaylist(activePlaylist || cfg)}
+                    disabled={loading}
+                    className="chip text-xs font-semibold gap-1.5"
+                  >
+                    <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Sync
+                  </button>
+                </div>
               </div>
+
+              {/* Gespeicherte Wiedergabelisten */}
+              <div className="space-y-2">
+                {playlists.map((pl) => {
+                  const isActive = (pl.id || 'pl_default') === activePlaylistId;
+                  const title =
+                    (pl.name || '').trim() ||
+                    (pl.type === 'xtream'
+                      ? pl.xtreamHost.replace(/^https?:\/\//i, '') || 'Xtream'
+                      : pl.type === 'm3u'
+                      ? 'M3U Playlist'
+                      : 'TiVi Demo');
+                  const subtitle =
+                    pl.type === 'xtream'
+                      ? `Xtream · ${pl.xtreamUser || '—'}`
+                      : pl.type === 'm3u'
+                      ? 'M3U / M3U8'
+                      : 'Demo';
+                  return (
+                    <div
+                      key={pl.id || title}
+                      className={`rounded-2xl px-3 py-2.5 flex items-center gap-2.5 border transition-colors ${
+                        isActive
+                          ? 'bg-white/14 border-amber-400/50'
+                          : 'bg-white/5 border-white/10'
+                      }`}
+                    >
+                      <button
+                        onClick={() => switchPlaylist(pl)}
+                        disabled={loading}
+                        className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
+                      >
+                        <span
+                          className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 border ${
+                            isActive
+                              ? 'bg-amber-400 border-amber-400 text-black'
+                              : 'border-white/30 text-transparent'
+                          }`}
+                        >
+                          <Check size={12} strokeWidth={3} />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-sm font-semibold text-white truncate">{title}</span>
+                          <span className="block text-[11px] text-white/55 truncate">
+                            {subtitle} {isActive ? '· Aktiv' : ''}
+                          </span>
+                        </span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          setCfg(pl);
+                          setStatus(`Bearbeite „${title}“`);
+                        }}
+                        aria-label="Bearbeiten"
+                        className="w-8 h-8 rounded-full bg-white/8 flex items-center justify-center text-white/75 active:bg-white/15 shrink-0"
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      {playlists.length > 1 && (
+                        <button
+                          onClick={() => deletePlaylist(pl.id || 'pl_default')}
+                          aria-label="Löschen"
+                          className="w-8 h-8 rounded-full bg-white/8 flex items-center justify-center text-red-400 active:bg-white/15 shrink-0"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="h-px bg-white/10 my-1" />
+              <div className="text-xs font-medium text-white/60">
+                {playlists.some((p) => p.id === cfg.id) ? 'Ausgewählte Wiedergabeliste bearbeiten' : 'Neue Wiedergabeliste hinzufügen'}
+              </div>
+
               <div className="flex gap-2">
                 {(['demo', 'm3u', 'xtream'] as PlaylistType[]).map((t) => (
                   <button key={t} onClick={() => setCfg({ ...cfg, type: t })} className={`chip flex-1 justify-center ${cfg.type === t ? 'pill-active' : ''}`}>
@@ -1268,8 +1462,8 @@ export default function MobileApp() {
                   </div>
                 </>
               )}
-              <button onClick={() => loadPlaylist()} disabled={loading} className="btn-pill pill-active w-full font-semibold">
-                {loading ? 'Lädt komplette Playlist …' : 'Speichern & Komplett laden'}
+              <button onClick={() => loadPlaylist(cfg)} disabled={loading} className="btn-pill pill-active w-full font-semibold">
+                {loading ? 'Lädt komplette Playlist …' : 'Speichern & Aktivieren'}
               </button>
               {status && <p className="text-sm text-white/80">{status}</p>}
             </section>
@@ -1412,7 +1606,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.11.12 (Build 222) · Multi-Plattform &amp; MPVKit
+              <Tv size={14} /> TiVi v1.11.13 (Build 223) · Multi-Plattform &amp; MPVKit
             </p>
           </div>
         )}

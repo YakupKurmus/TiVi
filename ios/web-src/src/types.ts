@@ -82,6 +82,7 @@ export interface VodItem {
 }
 
 export interface PlaylistConfig {
+  id?: string;
   type: PlaylistType;
   name?: string;
   m3uUrl: string;

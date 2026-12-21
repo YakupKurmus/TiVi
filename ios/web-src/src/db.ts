@@ -135,6 +135,78 @@ export async function clearPlaylistCache(): Promise<void> {
   }
 }
 
+export async function savePlaylistCacheFor(
+  playlistId: string,
+  data: {
+    playlistKey: string;
+    channels: Channel[];
+    vod: VodItem[];
+    epgByChannel: Record<string, EpgProgram[]>;
+  }
+): Promise<PlaylistCacheMeta | null> {
+  const db = await openDb();
+  if (!db) return null;
+  const prefix = `pl_${playlistId}_`;
+  const epgCount = Object.values(data.epgByChannel).reduce((acc, list) => acc + list.length, 0);
+  const meta: PlaylistCacheMeta = {
+    savedAt: Date.now(),
+    playlistKey: data.playlistKey,
+    channelCount: data.channels.length,
+    vodCount: data.vod.length,
+    epgCount
+  };
+  try {
+    await Promise.all([
+      idbPut(db, `${prefix}channels`, data.channels),
+      idbPut(db, `${prefix}vod`, data.vod),
+      idbPut(db, `${prefix}epgByChannel`, data.epgByChannel),
+      idbPut(db, `${prefix}meta`, meta)
+    ]);
+    return meta;
+  } catch {
+    return null;
+  }
+}
+
+export async function loadPlaylistCacheFor(playlistId: string): Promise<PlaylistCacheData | null> {
+  const db = await openDb();
+  if (!db) return null;
+  const prefix = `pl_${playlistId}_`;
+  try {
+    const [channels, vod, epgByChannel, meta] = await Promise.all([
+      idbGet<Channel[]>(db, `${prefix}channels`),
+      idbGet<VodItem[]>(db, `${prefix}vod`),
+      idbGet<Record<string, EpgProgram[]>>(db, `${prefix}epgByChannel`),
+      idbGet<PlaylistCacheMeta>(db, `${prefix}meta`)
+    ]);
+    if (!meta || !Array.isArray(channels) || channels.length === 0) return null;
+    return {
+      channels,
+      vod: Array.isArray(vod) ? vod : [],
+      epgByChannel: epgByChannel && typeof epgByChannel === 'object' ? epgByChannel : {},
+      meta
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function deletePlaylistCacheFor(playlistId: string): Promise<void> {
+  const db = await openDb();
+  if (!db) return;
+  const prefix = `pl_${playlistId}_`;
+  try {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    store.delete(`${prefix}channels`);
+    store.delete(`${prefix}vod`);
+    store.delete(`${prefix}epgByChannel`);
+    store.delete(`${prefix}meta`);
+  } catch {
+    // Ignore
+  }
+}
+
 export async function getStorageEstimate(): Promise<{ usedMB: number; quotaMB: number } | null> {
   try {
     if (navigator.storage?.estimate) {
