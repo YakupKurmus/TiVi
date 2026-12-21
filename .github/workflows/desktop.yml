@@ -70,6 +70,6 @@ jobs:
           cp release-artifacts/TiVi-Windows-Installer/*.exe upload/
           cp release-artifacts/TiVi-macOS-App/*.dmg upload/
           cp release-artifacts/TiVi-macOS-App/*.zip upload/
-          gh release create "${TAG}" upload/* \
+          gh release create "${TAG}" --repo "${{ github.repository }}" upload/* \
             --title "TiVi Desktop ${TAG}" \
             --notes "Windows & macOS Desktop Release (${TAG})"

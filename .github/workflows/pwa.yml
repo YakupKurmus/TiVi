@@ -75,6 +75,6 @@ jobs:
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           (cd release-artifacts/pwa && zip -qr "../../TiVi-${TAG}-PWA.zip" .)
-          gh release create "${TAG}" "TiVi-${TAG}-PWA.zip" \
+          gh release create "${TAG}" --repo "${{ github.repository }}" "TiVi-${TAG}-PWA.zip" \
             --title "TiVi PWA ${TAG}" \
             --notes "Web-App & iOS PWA Release (${TAG})"
