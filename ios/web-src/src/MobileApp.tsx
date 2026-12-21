@@ -510,9 +510,10 @@ export default function MobileApp() {
       const slice = pool.slice(start, start + 800);
       const queue = slice.map((ch) => ({
         url: ch.streamUrl,
-        title: `#${ch.number} ${ch.name}`,
+        title: ch.name,
         subtitle: ch.show ?? ch.group,
         group: ch.group || 'Allgemein',
+        logo: ch.logoUrl || '',
         live: true,
         itemId: ch.id,
         episodeId: '',
@@ -1158,7 +1159,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.10.2 (Build 202) · Multi-Plattform &amp; VLCKit
+              <Tv size={14} /> TiVi v1.10.3 (Build 203) · Multi-Plattform &amp; VLCKit
             </p>
           </div>
         )}
