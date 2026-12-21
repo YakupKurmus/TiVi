@@ -6,7 +6,26 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
     var onSelectIndex: ((Int) -> Void)?
     var onClose: (() -> Void)?
 
+    private static let cellReuseId = "SharedGlassChannelCell"
+    private static let logoCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 400
+        return c
+    }()
+    private static let logoSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 6
+        cfg.timeoutIntervalForResource = 10
+        cfg.httpMaximumConnectionsPerHost = 6
+        cfg.requestCachePolicy = .returnCacheDataElseLoad
+        return URLSession(configuration: cfg)
+    }()
+
     private var queue: [NativeQueueItem] = []
+    private var cleanTitles: [String] = []
+    private var lowerCleanTitles: [String] = []
+    private var lowerSubtitles: [String] = []
+    private var displaySubtitles: [String] = []
     private var currentIndex: Int = 0
     private var availableGroups: [String] = ["Alle"]
     private var selectedGroup: String = "Alle"
@@ -19,8 +38,6 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
     private let groupDropdownButton = UIButton(type: .system)
     private let searchField = UITextField()
     private let tableView = UITableView(frame: .zero, style: .plain)
-
-    private static let logoCache = NSCache<NSString, UIImage>()
 
     /// Strips leading channel numbers (e.g. "#12 ") and everything before and including ":".
     static func cleanTitle(_ raw: String) -> String {
@@ -148,7 +165,9 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
         tableView.dataSource = self
         tableView.delegate = self
         tableView.rowHeight = 58
+        tableView.estimatedRowHeight = 58
         tableView.keyboardDismissMode = .onDrag
+        tableView.register(SharedGlassChannelCell.self, forCellReuseIdentifier: Self.cellReuseId)
         tableView.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(tableView)
 
@@ -199,6 +218,11 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
         self.currentIndex = currentIndex
         headerLabel.text = title
 
+        cleanTitles = queue.map { Self.cleanTitle($0.title) }
+        lowerCleanTitles = cleanTitles.map { $0.lowercased() }
+        lowerSubtitles = queue.map { $0.subtitle.lowercased() }
+        displaySubtitles = queue.map { [$0.subtitle, $0.group].filter { !$0.isEmpty }.joined(separator: " · ") }
+
         var seen = Set<String>()
         var groups = ["Alle", "Favoriten"]
         for item in queue where !item.group.isEmpty {
@@ -207,25 +231,40 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
             }
         }
         availableGroups = groups
-        if !availableGroups.contains(selectedGroup) {
+
+        // Always focus the active channel's group and clear any stale search query
+        searchQuery = ""
+        searchField.text = ""
+        if currentIndex >= 0 && currentIndex < queue.count {
+            let activeGroup = queue[currentIndex].group
+            selectedGroup = (!activeGroup.isEmpty && availableGroups.contains(activeGroup)) ? activeGroup : "Alle"
+        } else {
             selectedGroup = "Alle"
         }
+
         rebuildGroupMenu()
         applyFilter()
 
-        layoutIfNeeded()
-        let travel = max(bounds.height, UIScreen.main.bounds.height)
         isHidden = false
+        layoutIfNeeded()
+        tableView.layoutIfNeeded()
+        focusActiveChannel()
+
+        let travel = max(bounds.height, UIScreen.main.bounds.height)
         alpha = 0
         glassPanel.transform = CGAffineTransform(translationX: 0, y: travel)
         UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.88, initialSpringVelocity: 0.4, options: .curveEaseOut) {
             self.alpha = 1
             self.glassPanel.transform = .identity
+        } completion: { _ in
+            self.focusActiveChannel()
         }
+    }
 
-        if let row = filteredIndices.firstIndex(of: currentIndex) {
-            tableView.scrollToRow(at: IndexPath(row: row, section: 0), at: .middle, animated: false)
-        }
+    private func focusActiveChannel() {
+        guard let row = filteredIndices.firstIndex(of: currentIndex), row < tableView.numberOfRows(inSection: 0) else { return }
+        let ip = IndexPath(row: row, section: 0)
+        tableView.selectRow(at: ip, animated: false, scrollPosition: .middle)
     }
 
     func hide() {
@@ -255,6 +294,12 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
                 self.selectedGroup = grp
                 self.rebuildGroupMenu()
                 self.applyFilter()
+                if let row = self.filteredIndices.firstIndex(of: self.currentIndex) {
+                    let ip = IndexPath(row: row, section: 0)
+                    self.tableView.selectRow(at: ip, animated: false, scrollPosition: .middle)
+                } else if !self.filteredIndices.isEmpty {
+                    self.tableView.scrollToRow(at: IndexPath(row: 0, section: 0), at: .top, animated: false)
+                }
             }
         }
         groupDropdownButton.menu = UIMenu(title: "Gruppe wählen", children: actions)
@@ -271,7 +316,6 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        // Allow swipe down when tableView is at top
         if otherGestureRecognizer.view === tableView {
             return tableView.contentOffset.y <= 1
         }
@@ -279,21 +323,23 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
     }
 
     private func applyFilter() {
-        filteredIndices = queue.enumerated().compactMap { idx, item in
+        var result: [Int] = []
+        result.reserveCapacity(queue.count)
+        for idx in queue.indices {
+            let item = queue[idx]
             if selectedGroup == "Favoriten" {
-                if !item.isFavorite { return nil }
+                if !item.isFavorite { continue }
             } else if selectedGroup != "Alle" && item.group != selectedGroup {
-                return nil
+                continue
             }
             if !searchQuery.isEmpty {
-                let clean = Self.cleanTitle(item.title).lowercased()
-                let sub = item.subtitle.lowercased()
-                if !clean.contains(searchQuery) && !sub.contains(searchQuery) {
-                    return nil
+                if !lowerCleanTitles[idx].contains(searchQuery) && !lowerSubtitles[idx].contains(searchQuery) {
+                    continue
                 }
             }
-            return idx
+            result.append(idx)
         }
+        filteredIndices = result
         tableView.reloadData()
     }
 
@@ -302,14 +348,18 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let reuseId = "SharedGlassChannelCell"
-        let cell = (tableView.dequeueReusableCell(withIdentifier: reuseId) as? SharedGlassChannelCell)
-            ?? SharedGlassChannelCell(style: .default, reuseIdentifier: reuseId)
+        let cell = tableView.dequeueReusableCell(withIdentifier: Self.cellReuseId, for: indexPath) as! SharedGlassChannelCell
         let qIdx = filteredIndices[indexPath.row]
         let item = queue[qIdx]
-        let cleanTitle = Self.cleanTitle(item.title)
-        let sub = [item.subtitle, item.group].filter { !$0.isEmpty }.joined(separator: " · ")
-        cell.configure(title: cleanTitle, subtitle: sub, logoUrl: item.logo, isLive: item.isLive, isCurrent: qIdx == currentIndex, cache: Self.logoCache)
+        cell.configure(
+            title: cleanTitles[qIdx],
+            subtitle: displaySubtitles[qIdx],
+            logoUrl: item.logo,
+            isLive: item.isLive,
+            isCurrent: qIdx == currentIndex,
+            cache: Self.logoCache,
+            session: Self.logoSession
+        )
         return cell
     }
 
@@ -328,16 +378,15 @@ private final class SharedGlassChannelCell: UITableViewCell {
     private let subtitleLbl = UILabel()
     private let livePill = UILabel()
     private var currentLogoKey: String = ""
+    private var imageTask: URLSessionDataTask?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         selectionStyle = .none
+        backgroundColor = .clear
 
         logoBox.backgroundColor = UIColor.white.withAlphaComponent(0.10)
         logoBox.layer.cornerRadius = 10
-        logoBox.layer.borderWidth = 0.75
-        logoBox.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
-        logoBox.clipsToBounds = true
         logoBox.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(logoBox)
 
@@ -370,7 +419,7 @@ private final class SharedGlassChannelCell: UITableViewCell {
         livePill.textColor = .black
         livePill.backgroundColor = .white
         livePill.layer.cornerRadius = 8
-        livePill.clipsToBounds = true
+        livePill.layer.masksToBounds = true
         livePill.translatesAutoresizingMaskIntoConstraints = false
         livePill.setContentHuggingPriority(.required, for: .horizontal)
         contentView.addSubview(livePill)
@@ -403,7 +452,24 @@ private final class SharedGlassChannelCell: UITableViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(title: String, subtitle: String, logoUrl: String, isLive: Bool, isCurrent: Bool, cache: NSCache<NSString, UIImage>) {
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        imageTask?.cancel()
+        imageTask = nil
+        currentLogoKey = ""
+        logoImageView.image = nil
+        monogramLabel.isHidden = false
+    }
+
+    func configure(
+        title: String,
+        subtitle: String,
+        logoUrl: String,
+        isLive: Bool,
+        isCurrent: Bool,
+        cache: NSCache<NSString, UIImage>,
+        session: URLSession
+    ) {
         backgroundColor = isCurrent ? UIColor.white.withAlphaComponent(0.16) : .clear
         titleLbl.text = title
         titleLbl.font = .systemFont(ofSize: 14, weight: isCurrent ? .bold : .medium)
@@ -412,6 +478,8 @@ private final class SharedGlassChannelCell: UITableViewCell {
         livePill.isHidden = !isCurrent
         livePill.text = isLive ? " ● LIVE " : " ▶ "
 
+        imageTask?.cancel()
+        imageTask = nil
         currentLogoKey = logoUrl
         logoImageView.image = nil
         monogramLabel.text = String(title.prefix(2)).uppercased()
@@ -423,14 +491,17 @@ private final class SharedGlassChannelCell: UITableViewCell {
             monogramLabel.isHidden = true
             return
         }
-        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-            guard let data = data, let img = UIImage(data: data) else { return }
-            cache.setObject(img, forKey: logoUrl as NSString)
+        let task = session.dataTask(with: url) { [weak self] data, _, _ in
+            guard let data = data, let rawImg = UIImage(data: data) else { return }
+            let thumb = rawImg.preparingThumbnail(of: CGSize(width: 80, height: 80)) ?? rawImg
+            cache.setObject(thumb, forKey: logoUrl as NSString)
             DispatchQueue.main.async {
                 guard let self = self, self.currentLogoKey == logoUrl else { return }
-                self.logoImageView.image = img
+                self.logoImageView.image = thumb
                 self.monogramLabel.isHidden = true
             }
-        }.resume()
+        }
+        imageTask = task
+        task.resume()
     }
 }
