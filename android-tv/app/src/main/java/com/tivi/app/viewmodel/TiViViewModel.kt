@@ -24,6 +24,7 @@ import com.tivi.app.data.model.VodItem
 import com.tivi.app.data.model.VodSortOrder
 import com.tivi.app.data.model.VodType
 import com.tivi.app.data.network.XtreamClient
+import com.tivi.app.data.store.PlaylistCacheStore
 import com.tivi.app.data.store.TiViPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -89,6 +90,7 @@ data class TiViUiState(
 class TiViViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = TiViPreferences(application)
+    private val playlistCache = PlaylistCacheStore(application)
     private val xtream = XtreamClient()
     private var loadJob: Job? = null
     private var autoStartHandled = false
@@ -251,7 +253,47 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
             val design = prefs.designConfigFlow.first()
             val lastChId = prefs.lastChannelIdFlow.first()
             _uiState.update { it.copy(playlistConfig = saved, designConfig = design) }
-            if (saved.type != PlaylistType.DEMO && saved.autoSyncOnStart) {
+
+            val cached = withContext(Dispatchers.IO) { playlistCache.load(saved) }
+            if (cached != null) {
+                val favIds = prefs.favoritesFlow.first()
+                val watchIds = prefs.watchlistFlow.first()
+                val progMap = prefs.vodProgressFlow.first()
+                val cachedChannels = withContext(Dispatchers.Default) {
+                    cached.channels.map { it.copy(isFavorite = it.id in favIds) }
+                }
+                val cachedVod = withContext(Dispatchers.Default) {
+                    cached.vodItems.map {
+                        it.copy(
+                            isInWatchlist = it.id in watchIds,
+                            progress = progMap[it.id] ?: it.progress
+                        )
+                    }
+                }
+                val indexedEpg = withContext(Dispatchers.Default) { indexEpg(cached.epgPrograms) }
+                val targetChannel = cachedChannels.firstOrNull { it.id == lastChId } ?: cachedChannels.firstOrNull()
+                _uiState.update { state ->
+                    val nextState = state.copy(
+                        playlistConfig = saved,
+                        channels = cachedChannels,
+                        vodItems = if (cachedVod.isNotEmpty()) cachedVod else state.vodItems,
+                        epgPrograms = cached.epgPrograms,
+                        epgByChannel = indexedEpg,
+                        selectedGroup = targetChannel?.group ?: state.selectedGroup,
+                        selectedChannel = targetChannel
+                    )
+                    recomputeGroupsAndFilter(nextState)
+                }
+                if (design.autoStartLastChannel && !autoStartHandled && targetChannel != null) {
+                    autoStartHandled = true
+                    playChannel(targetChannel, fullscreen = true)
+                }
+                // Only refresh silently in background if cache is older than 12 hours and autoSyncOnStart is on
+                val ageMs = System.currentTimeMillis() - cached.savedAtMillis
+                if (saved.type != PlaylistType.DEMO && saved.autoSyncOnStart && ageMs > 12 * 3_600_000L) {
+                    loadPlaylist(saved, persist = false, silentBackground = true)
+                }
+            } else if (saved.type != PlaylistType.DEMO && saved.autoSyncOnStart) {
                 loadPlaylist(saved, persist = false)
             } else if (design.autoStartLastChannel && !autoStartHandled) {
                 autoStartHandled = true
@@ -672,15 +714,17 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Lädt beim Anlegen, Bearbeiten oder Synchronisieren IMMER die gesamte Playlist ohne Limit.
      */
-    fun loadPlaylist(config: PlaylistConfig, persist: Boolean = true) {
+    fun loadPlaylist(config: PlaylistConfig, persist: Boolean = true, silentBackground: Boolean = false) {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isLoading = true,
-                    statusMessage = null,
-                    loadingProgress = "Verbinde mit Playlist-Quelle…"
-                )
+            if (!silentBackground) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = true,
+                        statusMessage = null,
+                        loadingProgress = "Verbinde mit Playlist-Quelle…"
+                    )
+                }
             }
             try {
                 val favIds = prefs.favoritesFlow.first()
@@ -691,6 +735,7 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
 
                 when (config.type) {
                     PlaylistType.DEMO -> {
+                        withContext(Dispatchers.IO) { playlistCache.clear() }
                         val demoCh = SampleData.demoChannels.map { it.copy(isFavorite = it.id in favIds || it.isFavorite) }
                         val demoEpg = SampleData.demoEpg()
                         val demoVod = SampleData.demoVod.map { it.copy(isInWatchlist = it.id in watchIds || it.isInWatchlist) }
@@ -756,6 +801,9 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
                                     if (epg.isNotEmpty()) " & ${epg.size} EPG-Einträge komplett geladen" else " komplett geladen"
                             )
                         }
+                        withContext(Dispatchers.IO) {
+                            playlistCache.save(finalConfig, parsed, emptyList(), epg)
+                        }
                     }
 
                     PlaylistType.XTREAM -> {
@@ -813,6 +861,9 @@ class TiViViewModel(application: Application) : AndroidViewModel(application) {
                                 statusMessage = "${live.size} Sender, ${movies.size} Filme, ${series.size} Serien" +
                                     if (epg.isNotEmpty()) " & ${epg.size} EPG-Einträge geladen" else " komplett geladen"
                             )
+                        }
+                        withContext(Dispatchers.IO) {
+                            playlistCache.save(updatedConfig, live, allVod, epg)
                         }
                     }
                 }

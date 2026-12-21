@@ -12,8 +12,8 @@ android {
         applicationId = "com.tivi.app"
         minSdk = 23
         targetSdk = 34
-        versionCode = 201
-        versionName = "2.0.1"
+        versionCode = 202
+        versionName = "2.0.2"
         vectorDrawables {
             useSupportLibrary = true
         }
