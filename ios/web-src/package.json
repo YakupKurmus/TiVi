@@ -1,7 +1,7 @@
 {
   "name": "tivi-ios-web",
   "private": true,
-  "version": "1.11.3",
+  "version": "1.11.4",
   "description": "TiVi iOS Native Web-UI (läuft in WKWebView über tivi:// mit KSPlayer-Bridge)",
   "scripts": {
     "dev": "vite",

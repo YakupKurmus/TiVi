@@ -114,6 +114,7 @@ const MobileVodTab: React.FC<{
 }> = ({ t, vod, genre, watchlist, progressMap = {}, onGenre, onOpen, onToggleWatchlist }) => {
   const [heroIdx, setHeroIdx] = useState(0);
   const [sortBy, setSortBy] = useState<'default' | 'title' | 'year' | 'recent' | 'rating'>('default');
+  const [visibleVodCount, setVisibleVodCount] = useState(120);
   const items = useMemo(() => vod.filter((v) => v.type === t), [vod, t]);
   const genres = useMemo(() => {
     const core = ['Action', 'Komödie', 'Drama', 'Thriller', 'Dokumentation'];
@@ -153,7 +154,8 @@ const MobileVodTab: React.FC<{
 
   useEffect(() => {
     setHeroIdx(0);
-  }, [t]);
+    setVisibleVodCount(120);
+  }, [t, genre, sortBy, items.length]);
 
   const heroItem = heroList[heroIdx % Math.max(1, heroList.length)];
   const plural = t === 'series' ? 'Serien' : 'Filme';
@@ -280,16 +282,61 @@ const MobileVodTab: React.FC<{
               ))}
             </div>
           </section>
+
+          <section className="space-y-3">
+            <div className="px-4 flex items-center justify-between">
+              <h3 className="text-lg font-bold">Alle {plural} ({filtered.length})</h3>
+            </div>
+            <div className="grid grid-cols-2 gap-x-3 gap-y-4 px-4">
+              {filtered.slice(0, visibleVodCount).map((v) => (
+                <MobilePoster key={`mall_${v.id}`} v={v} progress={progressMap[v.id] ?? 0} onOpen={onOpen} />
+              ))}
+            </div>
+            {visibleVodCount < filtered.length && (
+              <div className="px-4 flex gap-2">
+                <button
+                  onClick={() => setVisibleVodCount((c) => c + 120)}
+                  className="btn-pill glass flex-1 text-xs font-semibold"
+                >
+                  Mehr laden ({visibleVodCount} / {filtered.length})
+                </button>
+                <button
+                  onClick={() => setVisibleVodCount(filtered.length)}
+                  className="btn-pill pill-active text-xs font-semibold"
+                >
+                  Alle ({filtered.length})
+                </button>
+              </div>
+            )}
+          </section>
         </>
       ) : filtered.length === 0 ? (
         <p className="text-center text-white/50 py-10 text-sm">
           {genre === 'Merkliste' ? 'Noch nichts auf der Merkliste.' : `Keine ${plural} in „${genre}“.`}
         </p>
       ) : (
-        <div className="grid grid-cols-2 gap-x-3 gap-y-4 px-4">
-          {filtered.slice(0, 300).map((v) => (
-            <MobilePoster key={v.id} v={v} progress={progressMap[v.id] ?? 0} onOpen={onOpen} />
-          ))}
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-x-3 gap-y-4 px-4">
+            {filtered.slice(0, visibleVodCount).map((v) => (
+              <MobilePoster key={v.id} v={v} progress={progressMap[v.id] ?? 0} onOpen={onOpen} />
+            ))}
+          </div>
+          {visibleVodCount < filtered.length && (
+            <div className="px-4 flex gap-2">
+              <button
+                onClick={() => setVisibleVodCount((c) => c + 120)}
+                className="btn-pill glass flex-1 text-xs font-semibold"
+              >
+                Mehr laden ({visibleVodCount} / {filtered.length})
+              </button>
+              <button
+                onClick={() => setVisibleVodCount(filtered.length)}
+                className="btn-pill pill-active text-xs font-semibold"
+              >
+                Alle ({filtered.length})
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -518,8 +565,7 @@ export default function MobileApp() {
     if (nativePlay) {
       const pool = channels.length ? channels : list;
       const fullIdx = Math.max(0, pool.findIndex((ch) => ch.id === c.id));
-      const slice = pool.slice(0, 4000);
-      const queue = slice.map((ch) => ({
+      const queue = pool.map((ch) => ({
         url: ch.streamUrl,
         title: ch.name,
         subtitle: ch.show ?? ch.group,
@@ -539,7 +585,7 @@ export default function MobileApp() {
         itemId: c.id,
         startPosition: 0,
         queue,
-        currentIndex: fullIdx >= 0 && fullIdx < slice.length ? fullIdx : 0,
+        currentIndex: fullIdx >= 0 && fullIdx < pool.length ? fullIdx : 0,
         autoPlayNext: true,
         playerEngine: defaultPlayer
       });
@@ -687,15 +733,15 @@ export default function MobileApp() {
         await clearPlaylistCache();
         setStatus(`Demo-Daten geladen (${DEMO_CHANNELS.length} Sender)`);
       } else if (target.type === 'm3u') {
-        if (!target.m3uUrl.trim()) throw new Error('Bitte gib eine M3U-URL ein');
+        if (!target.m3uUrl.trim()) throw new Error('Bitte gib eine M3U/M3U8+-URL ein');
         const raw = await fetchTextMaybeGzip(target.m3uUrl.trim());
-        const { channels: parsed, detectedEpgUrl } = parseM3uWithMeta(raw);
-        if (!parsed.length) throw new Error('Keine Sender in der M3U gefunden');
+        const { channels: parsed, vod: parsedVod, movieCount, seriesCount, detectedEpgUrl } = parseM3uWithMeta(raw);
+        if (!parsed.length && !parsedVod.length) throw new Error('Keine Sender oder VOD in der Playlist gefunden');
         let loaded = parsed;
         let epgMap = {};
         const epgUrl = target.epgUrl.trim() || detectedEpgUrl || '';
-        if (target.loadEpg !== false && epgUrl) {
-          setStatus(`${parsed.length} Sender geladen · Lade EPG …`);
+        if (target.loadEpg !== false && epgUrl && parsed.length) {
+          setStatus(`${parsed.length} Sender, ${movieCount} Filme, ${seriesCount} Serien · Lade EPG …`);
           try {
             const xml = await fetchTextMaybeGzip(epgUrl);
             const keys = new Set<string>();
@@ -707,15 +753,17 @@ export default function MobileApp() {
             loaded = attachEpgToChannels(parsed, epgMap);
           } catch {}
         }
+        const nextVod = parsedVod.length ? parsedVod : DEMO_VOD;
         setChannels(loaded);
+        setVod(nextVod);
         setCfg((p) => ({ ...p, epgUrl, lastSyncedAt: syncedAt }));
         await savePlaylistCache({
           playlistKey: target.m3uUrl.trim(),
           channels: loaded,
-          vod,
+          vod: nextVod,
           epgByChannel: epgMap
         });
-        setStatus(`${loaded.length} Sender komplett geladen & in IndexedDB gespeichert`);
+        setStatus(`${loaded.length} Sender, ${movieCount} Filme & ${seriesCount} Serien komplett geladen & gespeichert`);
       } else {
         if (!target.xtreamHost.trim() || !target.xtreamUser.trim()) {
           throw new Error('Bitte Server-URL, Benutzername und Passwort eingeben');
@@ -764,8 +812,8 @@ export default function MobileApp() {
     () =>
       q
         ? {
-            ch: channels.filter((c) => c.name.toLowerCase().includes(q) || (c.show ?? '').toLowerCase().includes(q) || c.group.toLowerCase().includes(q)).slice(0, 80),
-            vod: vod.filter((v) => v.title.toLowerCase().includes(q) || v.genre.toLowerCase().includes(q)).slice(0, 60),
+            ch: channels.filter((c) => c.name.toLowerCase().includes(q) || (c.show ?? '').toLowerCase().includes(q) || c.group.toLowerCase().includes(q)).slice(0, 200),
+            vod: vod.filter((v) => v.title.toLowerCase().includes(q) || v.genre.toLowerCase().includes(q)).slice(0, 200),
           }
         : null,
     [q, channels, vod]
@@ -1022,14 +1070,14 @@ export default function MobileApp() {
               <div className="flex gap-2">
                 {(['demo', 'm3u', 'xtream'] as PlaylistType[]).map((t) => (
                   <button key={t} onClick={() => setCfg({ ...cfg, type: t })} className={`chip flex-1 justify-center ${cfg.type === t ? 'pill-active' : ''}`}>
-                    {t === 'demo' ? 'Demo' : t === 'm3u' ? 'M3U' : 'Xtream'}
+                    {t === 'demo' ? 'Demo' : t === 'm3u' ? 'M3U / M3U8+' : 'Xtream'}
                   </button>
                 ))}
               </div>
               <input className="field" placeholder="Playlist-Name" value={cfg.name || ''} onChange={(e) => setCfg({ ...cfg, name: e.target.value })} />
               {cfg.type === 'm3u' && (
                 <>
-                  <input className="field" inputMode="url" autoCapitalize="none" autoCorrect="off" placeholder="M3U-URL (auch .gz)" value={cfg.m3uUrl} onChange={(e) => setCfg({ ...cfg, m3uUrl: e.target.value })} />
+                  <input className="field" inputMode="url" autoCapitalize="none" autoCorrect="off" placeholder="M3U / M3U8+-URL (m3u_plus, .m3u8, .gz)" value={cfg.m3uUrl} onChange={(e) => setCfg({ ...cfg, m3uUrl: e.target.value })} />
                   <input className="field" inputMode="url" autoCapitalize="none" autoCorrect="off" placeholder="EPG-URL (optional, auch .xml.gz)" value={cfg.epgUrl} onChange={(e) => setCfg({ ...cfg, epgUrl: e.target.value })} />
                 </>
               )}
@@ -1039,13 +1087,13 @@ export default function MobileApp() {
                   <input className="field" autoCapitalize="none" autoCorrect="off" placeholder="Benutzername" value={cfg.xtreamUser} onChange={(e) => setCfg({ ...cfg, xtreamUser: e.target.value })} />
                   <input className="field" type="password" placeholder="Passwort" value={cfg.xtreamPass} onChange={(e) => setCfg({ ...cfg, xtreamPass: e.target.value })} />
                   <div className="flex gap-2">
-                    {(['m3u8', 'ts'] as const).map((fmt) => (
+                    {(['m3u8', 'm3u_plus', 'ts'] as const).map((fmt) => (
                       <button
                         key={fmt}
                         onClick={() => setCfg({ ...cfg, xtreamFormat: fmt })}
                         className={`chip flex-1 justify-center text-xs ${(cfg.xtreamFormat || 'm3u8') === fmt ? 'pill-active' : ''}`}
                       >
-                        {fmt === 'm3u8' ? 'HLS (.m3u8)' : 'MPEG-TS (.ts)'}
+                        {fmt === 'm3u8' ? 'HLS (.m3u8)' : fmt === 'm3u_plus' ? 'M3U8+ (Plus)' : 'MPEG-TS (.ts)'}
                       </button>
                     ))}
                   </div>
@@ -1195,7 +1243,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.11.3 (Build 213) · Multi-Plattform &amp; MPVKit
+              <Tv size={14} /> TiVi v1.11.4 (Build 214) · Multi-Plattform &amp; MPVKit
             </p>
           </div>
         )}
