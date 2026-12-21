@@ -70,7 +70,7 @@ final class MPVEngine: NSObject, GLKViewDelegate {
     private var isInBackground = false
 
     override init() {
-        let ctx = EAGLContext(api: .openGLES3) ?? EAGLContext(api: .openGLES2)!
+        let ctx = EAGLContext(api: .openGLES2)!
         let gv = MPVGLView(frame: .zero, context: ctx)
         self.glContext = ctx
         self.glView = gv
@@ -119,6 +119,7 @@ final class MPVEngine: NSObject, GLKViewDelegate {
 
             mpv_set_option_string(ctx, "vo", "libmpv")
             mpv_set_option_string(ctx, "hwdec", "videotoolbox")
+            mpv_set_option_string(ctx, "hwdec-image-format", "nv12")
             mpv_set_option_string(ctx, "subs-match-os-language", "yes")
             mpv_set_option_string(ctx, "subs-fallback", "yes")
             mpv_set_option_string(ctx, "user-agent", "VLC/3.0.20 LibVLC/3.0.20")

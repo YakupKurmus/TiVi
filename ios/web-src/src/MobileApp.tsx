@@ -1243,7 +1243,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.11.4 (Build 214) · Multi-Plattform &amp; MPVKit
+              <Tv size={14} /> TiVi v1.11.5 (Build 215) · Multi-Plattform &amp; MPVKit
             </p>
           </div>
         )}
