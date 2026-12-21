@@ -506,10 +506,6 @@ private final class AppleSystemPlayerViewController: AVPlayerViewController, UIG
         swipeUp.direction = .up
         swipeUp.delegate = self
 
-        let swipeDown = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeDown))
-        swipeDown.direction = .down
-        swipeDown.delegate = self
-
         let swipeRight = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeRight))
         swipeRight.direction = .right
         swipeRight.delegate = self
@@ -519,7 +515,6 @@ private final class AppleSystemPlayerViewController: AVPlayerViewController, UIG
         swipeLeft.delegate = self
 
         view.addGestureRecognizer(swipeUp)
-        view.addGestureRecognizer(swipeDown)
         view.addGestureRecognizer(swipeRight)
         view.addGestureRecognizer(swipeLeft)
     }
@@ -532,11 +527,6 @@ private final class AppleSystemPlayerViewController: AVPlayerViewController, UIG
         guard queue.count > 1, playlistOverlay.isHidden else { return }
         let title = currentItem.isLive ? "Senderliste" : "Wiedergabeliste"
         playlistOverlay.show(queue: queue, currentIndex: currentIndex, title: title)
-    }
-
-    @objc private func handleSwipeDown() {
-        guard !playlistOverlay.isHidden else { return }
-        playlistOverlay.hide()
     }
 
     @objc private func handleSwipeRight() {

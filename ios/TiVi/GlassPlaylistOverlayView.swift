@@ -68,11 +68,6 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
         glassPanel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(glassPanel)
 
-        let swipeDown = UISwipeGestureRecognizer(target: self, action: #selector(closeTapped))
-        swipeDown.direction = .down
-        swipeDown.delegate = self
-        glassPanel.addGestureRecognizer(swipeDown)
-
         let content = glassPanel.contentView
 
         let grabber = UIView()

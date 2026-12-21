@@ -428,14 +428,11 @@ final class NativePlayerViewController: UIViewController {
 
         let swipeUp = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeUp))
         swipeUp.direction = .up
-        let swipeDown = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeDown))
-        swipeDown.direction = .down
         let swipeRight = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeRight))
         swipeRight.direction = .right
         let swipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeLeft))
         swipeLeft.direction = .left
         tapBackgroundView.addGestureRecognizer(swipeUp)
-        tapBackgroundView.addGestureRecognizer(swipeDown)
         tapBackgroundView.addGestureRecognizer(swipeRight)
         tapBackgroundView.addGestureRecognizer(swipeLeft)
 
@@ -889,12 +886,6 @@ final class NativePlayerViewController: UIViewController {
         hideTimer?.invalidate()
         let title = currentItem.isLive ? "Senderliste" : "Wiedergabeliste"
         playlistOverlay.show(queue: queue, currentIndex: currentIndex, title: title)
-    }
-
-    @objc private func handleSwipeDown() {
-        guard !playlistOverlay.isHidden else { return }
-        playlistOverlay.hide()
-        scheduleHideControls()
     }
 
     @objc private func handleSwipeRight() {
