@@ -268,9 +268,13 @@ final class NativePlayerViewController: UIViewController {
     private func registerSystemObservers() {
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(appDidEnterBackground),
+                       name: UIApplication.willResignActiveNotification, object: nil)
+        nc.addObserver(self, selector: #selector(appDidEnterBackground),
                        name: UIApplication.didEnterBackgroundNotification, object: nil)
         nc.addObserver(self, selector: #selector(appWillEnterForeground),
                        name: UIApplication.willEnterForegroundNotification, object: nil)
+        nc.addObserver(self, selector: #selector(appWillEnterForeground),
+                       name: UIApplication.didBecomeActiveNotification, object: nil)
         nc.addObserver(self, selector: #selector(audioInterrupted(_:)),
                        name: AVAudioSession.interruptionNotification, object: nil)
         nc.addObserver(self, selector: #selector(audioRouteChanged(_:)),

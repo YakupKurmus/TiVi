@@ -79,13 +79,19 @@ final class MPVEngine: NSObject, GLKViewDelegate {
         gv.delegate = self
         gv.onLayout = { [weak self] in
             guard let self, !self.isInBackground, !self.isDestroyed, self.mpvGL != nil else { return }
+            guard UIApplication.shared.applicationState != .background else { return }
             if self.glView.bounds.width > 1 && self.glView.bounds.height > 1 {
                 self.glView.display()
             }
         }
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(onWillResignActive), name: UIApplication.willResignActiveNotification, object: nil)
+        nc.addObserver(self, selector: #selector(onWillResignActive), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        nc.addObserver(self, selector: #selector(onDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         let gl = mpvGL
         let handle = mpv
         mpvGL = nil
@@ -98,6 +104,14 @@ final class MPVEngine: NSObject, GLKViewDelegate {
             mpv_set_wakeup_callback(handle, nil, nil)
             mpv_terminate_destroy(handle)
         }
+    }
+
+    @objc private func onWillResignActive() {
+        handleEnterBackground()
+    }
+
+    @objc private func onDidBecomeActive() {
+        handleEnterForeground()
     }
 
     // MARK: - Lifecycle
@@ -160,18 +174,7 @@ final class MPVEngine: NSObject, GLKViewDelegate {
                 return
             }
             self.mpvGL = renderCtx
-
-            let weakSelf = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
-            mpv_render_context_set_update_callback(renderCtx, { raw in
-                guard let raw else { return }
-                let engine = Unmanaged<MPVEngine>.fromOpaque(raw).takeUnretainedValue()
-                DispatchQueue.main.async {
-                    guard !engine.isInBackground, !engine.isDestroyed, engine.mpvGL != nil else { return }
-                    if engine.glView.bounds.width > 1 && engine.glView.bounds.height > 1 {
-                        engine.glView.display()
-                    }
-                }
-            }, weakSelf)
+            attachRenderUpdateCallback()
 
             mpv_observe_property(ctx, 1, "time-pos", MPV_FORMAT_DOUBLE)
             mpv_observe_property(ctx, 2, "duration", MPV_FORMAT_DOUBLE)
@@ -179,6 +182,7 @@ final class MPVEngine: NSObject, GLKViewDelegate {
             mpv_observe_property(ctx, 4, "paused-for-cache", MPV_FORMAT_FLAG)
             mpv_observe_property(ctx, 5, "seekable", MPV_FORMAT_FLAG)
 
+            let weakSelf = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
             mpv_set_wakeup_callback(ctx, { raw in
                 guard let raw else { return }
                 let engine = Unmanaged<MPVEngine>.fromOpaque(raw).takeUnretainedValue()
@@ -216,11 +220,27 @@ final class MPVEngine: NSObject, GLKViewDelegate {
         }
     }
 
+    private func attachRenderUpdateCallback() {
+        guard let gl = mpvGL else { return }
+        let weakSelf = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+        mpv_render_context_set_update_callback(gl, { raw in
+            guard let raw else { return }
+            let engine = Unmanaged<MPVEngine>.fromOpaque(raw).takeUnretainedValue()
+            DispatchQueue.main.async {
+                guard !engine.isInBackground, !engine.isDestroyed, engine.mpvGL != nil else { return }
+                guard UIApplication.shared.applicationState != .background else { return }
+                if engine.glView.bounds.width > 1 && engine.glView.bounds.height > 1 {
+                    engine.glView.display()
+                }
+            }
+        }, weakSelf)
+    }
+
     // MARK: - GLKViewDelegate
 
     nonisolated func glkView(_ view: GLKView, drawIn rect: CGRect) {
         MainActor.assumeIsolated {
-            guard !isInBackground, !isDestroyed, let mpvGL else { return }
+            guard !isInBackground, !isDestroyed, UIApplication.shared.applicationState != .background, let mpvGL else { return }
 
             glClearColor(0, 0, 0, 1)
             glClear(UInt32(GL_COLOR_BUFFER_BIT))
@@ -265,16 +285,27 @@ final class MPVEngine: NSObject, GLKViewDelegate {
     // MARK: - Background / Foreground
 
     func handleEnterBackground() {
+        guard !isInBackground else { return }
         isInBackground = true
-        guard let ctx = mpv else { return }
-        // Disable video decoding/rendering in background so OpenGL ES does not draw in background & audio keeps playing
-        mpv_set_property_string(ctx, "vid", "no")
+        if let gl = mpvGL {
+            // Stop all OpenGL ES update callbacks immediately and flush GPU before entering background
+            mpv_render_context_set_update_callback(gl, nil, nil)
+            EAGLContext.setCurrent(glContext)
+            glFinish()
+        }
+        if let ctx = mpv {
+            // Disable video decoding in background so audio continues smoothly
+            mpv_set_property_string(ctx, "vid", "no")
+        }
     }
 
     func handleEnterForeground() {
+        guard isInBackground else { return }
         isInBackground = false
-        guard let ctx = mpv else { return }
-        mpv_set_property_string(ctx, "vid", "auto")
+        attachRenderUpdateCallback()
+        if let ctx = mpv {
+            mpv_set_property_string(ctx, "vid", "auto")
+        }
         if mpvGL != nil, glView.bounds.width > 1, glView.bounds.height > 1 {
             glView.display()
         }
