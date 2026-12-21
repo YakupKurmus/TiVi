@@ -9,6 +9,7 @@ struct NativeQueueItem {
     let subtitle: String
     let group: String
     let logo: String
+    let isFavorite: Bool
     let isLive: Bool
     let itemId: String
     let episodeId: String
@@ -18,7 +19,7 @@ struct NativeQueueItem {
 /// Native full-screen iOS video player backed by Hybrid KSPlayer (AVPlayer for HLS/MP4 + FFmpeg/Metal for MKV/TS),
 /// styled after the Apple iOS System Player (frosted glass pills & circles), with a bottom-aligned frosted-glass
 /// Live-TV channel/group overlay (logos, name filter, ":" prefix stripping), AirPlay, Chromecast, Bluetooth & background audio.
-final class NativePlayerViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate {
+final class NativePlayerViewController: UIViewController {
     private var queue: [NativeQueueItem]
     private var currentIndex: Int
     private let autoPlayNext: Bool
@@ -73,27 +74,13 @@ final class NativePlayerViewController: UIViewController, UITableViewDataSource,
     private let liveTitleLabel = UILabel()
     private let liveListHintLabel = UILabel()
 
-    // Bottom-aligned frosted-glass Channel/Group Overlay
-    private let playlistBackdrop = UIView()
-    private let playlistGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-    private let playlistHeaderLabel = UILabel()
-    private let searchField = UITextField()
-    private let groupScrollView = UIScrollView()
-    private let groupStackView = UIStackView()
-    private let playlistTableView = UITableView(frame: .zero, style: .plain)
-    private var availableGroups: [String] = ["Alle"]
-    private var selectedGroup: String = "Alle"
-    private var searchQuery: String = ""
-    private var filteredIndices: [Int] = []
-    private var isPlaylistVisible = false
+    private let playlistOverlay = GlassPlaylistOverlayView()
 
     private let spinner = UIActivityIndicatorView(style: .large)
     private let toastLabel = UILabel()
     private let errorCard = UIView()
     private let errorHeadingLabel = UILabel()
     private let errorMessageLabel = UILabel()
-
-    private static let logoCache = NSCache<NSString, UIImage>()
 
     private var currentItem: NativeQueueItem {
         let safeIdx = max(0, min(currentIndex, queue.count - 1))
@@ -395,15 +382,14 @@ final class NativePlayerViewController: UIViewController, UITableViewDataSource,
         let displayTitle = Self.cleanChannelName(item.title)
 
         errorHeadingLabel.text = displayTitle
-        listGlass.isHidden = !hasMultiple
-        playlistHeaderLabel.text = isLive ? "Senderliste" : "Wiedergabeliste"
+        listGlass.isHidden = true
 
         timeLabel.isHidden = isLive
         remainingLabel.isHidden = isLive
         slider.isHidden = isLive
         livePillRow.isHidden = !isLive
         liveTitleLabel.text = displayTitle
-        liveListHintLabel.isHidden = !hasMultiple
+        liveListHintLabel.isHidden = true
 
         if isLive {
             leftButton.setImage(UIImage(systemName: "backward.end.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)), for: .normal)
@@ -417,9 +403,7 @@ final class NativePlayerViewController: UIViewController, UITableViewDataSource,
             rightGlass.isHidden = false
         }
 
-        if isPlaylistVisible {
-            playlistTableView.reloadData()
-        }
+
     }
 
     // MARK: - Apple iOS System-Player Layout
@@ -446,8 +430,14 @@ final class NativePlayerViewController: UIViewController, UITableViewDataSource,
         swipeUp.direction = .up
         let swipeDown = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeDown))
         swipeDown.direction = .down
+        let swipeRight = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeRight))
+        swipeRight.direction = .right
+        let swipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeLeft))
+        swipeLeft.direction = .left
         tapBackgroundView.addGestureRecognizer(swipeUp)
         tapBackgroundView.addGestureRecognizer(swipeDown)
+        tapBackgroundView.addGestureRecognizer(swipeRight)
+        tapBackgroundView.addGestureRecognizer(swipeLeft)
 
         topGradientView.translatesAutoresizingMaskIntoConstraints = false
         bottomGradientView.translatesAutoresizingMaskIntoConstraints = false
@@ -868,7 +858,7 @@ final class NativePlayerViewController: UIViewController, UITableViewDataSource,
         hideTimer = Timer.scheduledTimer(withTimeInterval: 4.5, repeats: false) { [weak self] _ in
             guard let self = self else { return }
             let playing = self.mediaPlayer?.isPlaying ?? false
-            guard playing, !self.isScrubbing, !self.isPlaylistVisible, self.presentedViewController == nil, self.errorCard.isHidden else { return }
+            guard playing, !self.isScrubbing, self.playlistOverlay.isHidden, self.presentedViewController == nil, self.errorCard.isHidden else { return }
             self.hideControlsAnimated()
         }
     }
@@ -895,13 +885,26 @@ final class NativePlayerViewController: UIViewController, UITableViewDataSource,
     }
 
     @objc private func handleSwipeUp() {
-        guard currentItem.isLive, queue.count > 1 else { return }
-        stepNextTapped()
+        guard queue.count > 1, playlistOverlay.isHidden else { return }
+        hideTimer?.invalidate()
+        let title = currentItem.isLive ? "Senderliste" : "Wiedergabeliste"
+        playlistOverlay.show(queue: queue, currentIndex: currentIndex, title: title)
     }
 
     @objc private func handleSwipeDown() {
-        guard currentItem.isLive, queue.count > 1 else { return }
+        guard !playlistOverlay.isHidden else { return }
+        playlistOverlay.hide()
+        scheduleHideControls()
+    }
+
+    @objc private func handleSwipeRight() {
+        guard playlistOverlay.isHidden else { return }
         stepPrevTapped()
+    }
+
+    @objc private func handleSwipeLeft() {
+        guard playlistOverlay.isHidden else { return }
+        stepNextTapped()
     }
 
     private func showToast(_ text: String) {
@@ -1175,399 +1178,31 @@ final class NativePlayerViewController: UIViewController, UITableViewDataSource,
         }
     }
 
-    // MARK: - Bottom-Aligned Transparent Glass Channel/Group Overlay
+    // MARK: - Shared Full-Screen Glass Playlist Overlay
 
     private func setupBottomPlaylistOverlay() {
-        playlistBackdrop.backgroundColor = UIColor.black.withAlphaComponent(0.38)
-        playlistBackdrop.alpha = 0
-        playlistBackdrop.isHidden = true
-        playlistBackdrop.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(playlistBackdrop)
-
-        let backdropTapView = UIView()
-        backdropTapView.backgroundColor = .clear
-        backdropTapView.translatesAutoresizingMaskIntoConstraints = false
-        backdropTapView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(closePlaylistOverlay)))
-        playlistBackdrop.addSubview(backdropTapView)
-
-        playlistGlass.layer.cornerRadius = 24
-        playlistGlass.layer.borderWidth = 1
-        playlistGlass.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
-        playlistGlass.clipsToBounds = true
-        playlistGlass.translatesAutoresizingMaskIntoConstraints = false
-        playlistBackdrop.addSubview(playlistGlass)
-
-        let content = playlistGlass.contentView
-
-        playlistHeaderLabel.text = "Senderliste"
-        playlistHeaderLabel.font = .systemFont(ofSize: 17, weight: .bold)
-        playlistHeaderLabel.textColor = .white
-
-        let closeOverlayBtn = UIButton(type: .system)
-        closeOverlayBtn.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)), for: .normal)
-        closeOverlayBtn.tintColor = .white
-        closeOverlayBtn.backgroundColor = UIColor.white.withAlphaComponent(0.14)
-        closeOverlayBtn.layer.cornerRadius = 15
-        closeOverlayBtn.translatesAutoresizingMaskIntoConstraints = false
-        closeOverlayBtn.addTarget(self, action: #selector(closePlaylistOverlay), for: .touchUpInside)
+        playlistOverlay.translatesAutoresizingMaskIntoConstraints = false
+        playlistOverlay.onSelectIndex = { [weak self] qIdx in
+            guard let self = self, qIdx != self.currentIndex else { return }
+            self.reportCurrentProgressIfNeeded()
+            self.currentIndex = qIdx
+            self.loadCurrentItem(useSavedStartPosition: false)
+            self.showToast(Self.cleanChannelName(self.currentItem.title))
+        }
+        playlistOverlay.onClose = { [weak self] in
+            self?.scheduleHideControls()
+        }
+        view.addSubview(playlistOverlay)
         NSLayoutConstraint.activate([
-            closeOverlayBtn.widthAnchor.constraint(equalToConstant: 30),
-            closeOverlayBtn.heightAnchor.constraint(equalToConstant: 30)
-        ])
-
-        let headerRow = UIStackView(arrangedSubviews: [playlistHeaderLabel, closeOverlayBtn])
-        headerRow.axis = .horizontal
-        headerRow.alignment = .center
-        headerRow.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(headerRow)
-
-        // Filter search bar
-        searchField.delegate = self
-        searchField.backgroundColor = UIColor.white.withAlphaComponent(0.12)
-        searchField.textColor = .white
-        searchField.tintColor = .white
-        searchField.font = .systemFont(ofSize: 14)
-        searchField.layer.cornerRadius = 14
-        searchField.clearButtonMode = .whileEditing
-        searchField.returnKeyType = .done
-        searchField.attributedPlaceholder = NSAttributedString(
-            string: "Sender filtern…",
-            attributes: [.foregroundColor: UIColor.white.withAlphaComponent(0.48)]
-        )
-        let searchIcon = UIImageView(image: UIImage(systemName: "magnifyingglass"))
-        searchIcon.tintColor = UIColor.white.withAlphaComponent(0.55)
-        searchIcon.contentMode = .scaleAspectFit
-        let iconWrap = UIView(frame: CGRect(x: 0, y: 0, width: 32, height: 20))
-        searchIcon.frame = CGRect(x: 10, y: 2, width: 16, height: 16)
-        iconWrap.addSubview(searchIcon)
-        searchField.leftView = iconWrap
-        searchField.leftViewMode = .always
-        searchField.addTarget(self, action: #selector(searchChanged), for: .editingChanged)
-        searchField.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(searchField)
-
-        // Group switcher pills
-        groupScrollView.showsHorizontalScrollIndicator = false
-        groupScrollView.translatesAutoresizingMaskIntoConstraints = false
-        groupStackView.axis = .horizontal
-        groupStackView.spacing = 8
-        groupStackView.translatesAutoresizingMaskIntoConstraints = false
-        groupScrollView.addSubview(groupStackView)
-        content.addSubview(groupScrollView)
-
-        playlistTableView.backgroundColor = .clear
-        playlistTableView.separatorColor = UIColor.white.withAlphaComponent(0.08)
-        playlistTableView.separatorInset = UIEdgeInsets(top: 0, left: 66, bottom: 0, right: 14)
-        playlistTableView.dataSource = self
-        playlistTableView.delegate = self
-        playlistTableView.rowHeight = 58
-        playlistTableView.keyboardDismissMode = .onDrag
-        playlistTableView.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(playlistTableView)
-
-        let safe = view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            playlistBackdrop.topAnchor.constraint(equalTo: view.topAnchor),
-            playlistBackdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            playlistBackdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            playlistBackdrop.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
-            backdropTapView.topAnchor.constraint(equalTo: playlistBackdrop.topAnchor),
-            backdropTapView.leadingAnchor.constraint(equalTo: playlistBackdrop.leadingAnchor),
-            backdropTapView.trailingAnchor.constraint(equalTo: playlistBackdrop.trailingAnchor),
-            backdropTapView.bottomAnchor.constraint(equalTo: playlistBackdrop.bottomAnchor),
-
-            // Bottom-aligned sheet
-            playlistGlass.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
-            playlistGlass.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
-            playlistGlass.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -10),
-            playlistGlass.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.54).withPriority(.defaultHigh),
-            playlistGlass.heightAnchor.constraint(lessThanOrEqualToConstant: 460),
-            playlistGlass.heightAnchor.constraint(greaterThanOrEqualToConstant: 260),
-
-            headerRow.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
-            headerRow.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
-            headerRow.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
-
-            searchField.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 10),
-            searchField.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            searchField.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
-            searchField.heightAnchor.constraint(equalToConstant: 36),
-
-            groupScrollView.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
-            groupScrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            groupScrollView.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
-            groupScrollView.heightAnchor.constraint(equalToConstant: 32),
-
-            groupStackView.topAnchor.constraint(equalTo: groupScrollView.contentLayoutGuide.topAnchor),
-            groupStackView.bottomAnchor.constraint(equalTo: groupScrollView.contentLayoutGuide.bottomAnchor),
-            groupStackView.leadingAnchor.constraint(equalTo: groupScrollView.contentLayoutGuide.leadingAnchor),
-            groupStackView.trailingAnchor.constraint(equalTo: groupScrollView.contentLayoutGuide.trailingAnchor),
-            groupStackView.heightAnchor.constraint(equalTo: groupScrollView.frameLayoutGuide.heightAnchor),
-
-            playlistTableView.topAnchor.constraint(equalTo: groupScrollView.bottomAnchor, constant: 8),
-            playlistTableView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            playlistTableView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            playlistTableView.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+            playlistOverlay.topAnchor.constraint(equalTo: view.topAnchor),
+            playlistOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            playlistOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            playlistOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
     }
 
     @objc private func playlistButtonTapped() {
-        guard queue.count > 1 else { return }
-        if isPlaylistVisible {
-            closePlaylistOverlay()
-        } else {
-            openPlaylistOverlay()
-        }
-    }
-
-    private func openPlaylistOverlay() {
-        isPlaylistVisible = true
-        hideTimer?.invalidate()
-
-        var seen = Set<String>()
-        var groups = ["Alle"]
-        for item in queue where !item.group.isEmpty {
-            if seen.insert(item.group).inserted {
-                groups.append(item.group)
-            }
-        }
-        availableGroups = groups
-        if !availableGroups.contains(selectedGroup) {
-            selectedGroup = "Alle"
-        }
-        rebuildGroupChips()
-        applyFilter()
-
-        playlistBackdrop.isHidden = false
-        playlistGlass.transform = CGAffineTransform(translationX: 0, y: 40)
-        UIView.animate(withDuration: 0.22, delay: 0, options: .curveEaseOut) {
-            self.playlistBackdrop.alpha = 1
-            self.playlistGlass.transform = .identity
-        }
-
-        if let row = filteredIndices.firstIndex(of: currentIndex) {
-            playlistTableView.scrollToRow(at: IndexPath(row: row, section: 0), at: .middle, animated: false)
-        }
-    }
-
-    @objc private func closePlaylistOverlay() {
-        guard isPlaylistVisible else { return }
-        isPlaylistVisible = false
-        searchField.resignFirstResponder()
-        UIView.animate(withDuration: 0.18, animations: {
-            self.playlistBackdrop.alpha = 0
-            self.playlistGlass.transform = CGAffineTransform(translationX: 0, y: 32)
-        }) { _ in
-            self.playlistBackdrop.isHidden = true
-            self.playlistGlass.transform = .identity
-        }
-        scheduleHideControls()
-    }
-
-    private func rebuildGroupChips() {
-        for v in groupStackView.arrangedSubviews {
-            groupStackView.removeArrangedSubview(v)
-            v.removeFromSuperview()
-        }
-        groupScrollView.isHidden = availableGroups.count <= 1
-        for (idx, grp) in availableGroups.enumerated() {
-            let btn = UIButton(type: .system)
-            btn.tag = idx
-            btn.setTitle("  \(grp)  ", for: .normal)
-            btn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
-            btn.layer.cornerRadius = 14
-            let active = (grp == selectedGroup)
-            btn.backgroundColor = active ? .white : UIColor.white.withAlphaComponent(0.14)
-            btn.setTitleColor(active ? .black : .white, for: .normal)
-            btn.addTarget(self, action: #selector(groupChipTapped(_:)), for: .touchUpInside)
-            groupStackView.addArrangedSubview(btn)
-        }
-    }
-
-    @objc private func groupChipTapped(_ sender: UIButton) {
-        guard sender.tag >= 0 && sender.tag < availableGroups.count else { return }
-        selectedGroup = availableGroups[sender.tag]
-        rebuildGroupChips()
-        applyFilter()
-    }
-
-    @objc private func searchChanged() {
-        searchQuery = (searchField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        applyFilter()
-    }
-
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        textField.resignFirstResponder()
-        return true
-    }
-
-    private func applyFilter() {
-        filteredIndices = queue.enumerated().compactMap { idx, item in
-            if selectedGroup != "Alle" && item.group != selectedGroup {
-                return nil
-            }
-            if !searchQuery.isEmpty {
-                let clean = Self.cleanChannelName(item.title).lowercased()
-                let sub = item.subtitle.lowercased()
-                if !clean.contains(searchQuery) && !sub.contains(searchQuery) {
-                    return nil
-                }
-            }
-            return idx
-        }
-        playlistTableView.reloadData()
-    }
-
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        filteredIndices.count
-    }
-
-    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let reuseId = "GlassChannelLogoCell"
-        let cell = (tableView.dequeueReusableCell(withIdentifier: reuseId) as? GlassChannelCell)
-            ?? GlassChannelCell(style: .default, reuseIdentifier: reuseId)
-        let qIdx = filteredIndices[indexPath.row]
-        let item = queue[qIdx]
-        let cleanTitle = Self.cleanChannelName(item.title)
-        let sub = [item.subtitle, item.group].filter { !$0.isEmpty }.joined(separator: " · ")
-        cell.configure(title: cleanTitle, subtitle: sub, logoUrl: item.logo, isLive: item.isLive, isCurrent: qIdx == currentIndex, cache: Self.logoCache)
-        return cell
-    }
-
-    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        let qIdx = filteredIndices[indexPath.row]
-        guard qIdx != currentIndex else {
-            closePlaylistOverlay()
-            return
-        }
-        reportCurrentProgressIfNeeded()
-        currentIndex = qIdx
-        closePlaylistOverlay()
-        loadCurrentItem(useSavedStartPosition: false)
-        showToast(Self.cleanChannelName(currentItem.title))
-    }
-}
-
-private final class GlassChannelCell: UITableViewCell {
-    private let logoBox = UIView()
-    private let logoImageView = UIImageView()
-    private let monogramLabel = UILabel()
-    private let titleLbl = UILabel()
-    private let subtitleLbl = UILabel()
-    private let livePill = UILabel()
-    private var currentLogoKey: String = ""
-
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        selectionStyle = .none
-
-        logoBox.backgroundColor = UIColor.white.withAlphaComponent(0.10)
-        logoBox.layer.cornerRadius = 10
-        logoBox.layer.borderWidth = 0.75
-        logoBox.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
-        logoBox.clipsToBounds = true
-        logoBox.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(logoBox)
-
-        logoImageView.contentMode = .scaleAspectFit
-        logoImageView.translatesAutoresizingMaskIntoConstraints = false
-        logoBox.addSubview(logoImageView)
-
-        monogramLabel.font = .systemFont(ofSize: 13, weight: .bold)
-        monogramLabel.textColor = UIColor.white.withAlphaComponent(0.7)
-        monogramLabel.textAlignment = .center
-        monogramLabel.translatesAutoresizingMaskIntoConstraints = false
-        logoBox.addSubview(monogramLabel)
-
-        titleLbl.font = .systemFont(ofSize: 14, weight: .semibold)
-        titleLbl.textColor = .white
-        titleLbl.lineBreakMode = .byTruncatingTail
-
-        subtitleLbl.font = .systemFont(ofSize: 11, weight: .regular)
-        subtitleLbl.textColor = UIColor.white.withAlphaComponent(0.62)
-        subtitleLbl.lineBreakMode = .byTruncatingTail
-
-        let textStack = UIStackView(arrangedSubviews: [titleLbl, subtitleLbl])
-        textStack.axis = .vertical
-        textStack.spacing = 2
-        textStack.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(textStack)
-
-        livePill.text = " ● LIVE "
-        livePill.font = .systemFont(ofSize: 10, weight: .bold)
-        livePill.textColor = .black
-        livePill.backgroundColor = .white
-        livePill.layer.cornerRadius = 8
-        livePill.clipsToBounds = true
-        livePill.translatesAutoresizingMaskIntoConstraints = false
-        livePill.setContentHuggingPriority(.required, for: .horizontal)
-        contentView.addSubview(livePill)
-
-        NSLayoutConstraint.activate([
-            logoBox.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
-            logoBox.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            logoBox.widthAnchor.constraint(equalToConstant: 40),
-            logoBox.heightAnchor.constraint(equalToConstant: 40),
-
-            logoImageView.topAnchor.constraint(equalTo: logoBox.topAnchor, constant: 3),
-            logoImageView.bottomAnchor.constraint(equalTo: logoBox.bottomAnchor, constant: -3),
-            logoImageView.leadingAnchor.constraint(equalTo: logoBox.leadingAnchor, constant: 3),
-            logoImageView.trailingAnchor.constraint(equalTo: logoBox.trailingAnchor, constant: -3),
-
-            monogramLabel.centerXAnchor.constraint(equalTo: logoBox.centerXAnchor),
-            monogramLabel.centerYAnchor.constraint(equalTo: logoBox.centerYAnchor),
-
-            textStack.leadingAnchor.constraint(equalTo: logoBox.trailingAnchor, constant: 12),
-            textStack.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: livePill.leadingAnchor, constant: -8),
-
-            livePill.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
-            livePill.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            livePill.heightAnchor.constraint(equalToConstant: 18)
-        ])
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func configure(title: String, subtitle: String, logoUrl: String, isLive: Bool, isCurrent: Bool, cache: NSCache<NSString, UIImage>) {
-        backgroundColor = isCurrent ? UIColor.white.withAlphaComponent(0.16) : .clear
-        titleLbl.text = title
-        titleLbl.font = .systemFont(ofSize: 14, weight: isCurrent ? .bold : .medium)
-        subtitleLbl.text = subtitle
-        subtitleLbl.isHidden = subtitle.isEmpty
-        livePill.isHidden = !isCurrent
-        livePill.text = isLive ? " ● LIVE " : " ▶ "
-
-        currentLogoKey = logoUrl
-        logoImageView.image = nil
-        monogramLabel.text = String(title.prefix(2)).uppercased()
-        monogramLabel.isHidden = false
-
-        guard !logoUrl.isEmpty, let url = URL(string: logoUrl) else { return }
-        if let cached = cache.object(forKey: logoUrl as NSString) {
-            logoImageView.image = cached
-            monogramLabel.isHidden = true
-            return
-        }
-        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-            guard let data = data, let img = UIImage(data: data) else { return }
-            cache.setObject(img, forKey: logoUrl as NSString)
-            DispatchQueue.main.async {
-                guard let self = self, self.currentLogoKey == logoUrl else { return }
-                self.logoImageView.image = img
-                self.monogramLabel.isHidden = true
-            }
-        }.resume()
-    }
-}
-
-private extension NSLayoutConstraint {
-    func withPriority(_ p: UILayoutPriority) -> NSLayoutConstraint {
-        priority = p
-        return self
+        handleSwipeUp()
     }
 }
 

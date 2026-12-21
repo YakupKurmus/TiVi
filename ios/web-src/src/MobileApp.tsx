@@ -525,6 +525,7 @@ export default function MobileApp() {
         subtitle: ch.show ?? ch.group,
         group: ch.group || 'Allgemein',
         logo: ch.logoUrl || '',
+        isFavorite: favs.has(ch.id),
         live: true,
         itemId: ch.id,
         episodeId: '',
@@ -1194,7 +1195,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.10.6 (Build 206) · Multi-Plattform &amp; VLCKit
+              <Tv size={14} /> TiVi v1.10.7 (Build 207) · Multi-Plattform &amp; VLCKit
             </p>
           </div>
         )}

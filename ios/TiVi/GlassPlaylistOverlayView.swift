@@ -205,7 +205,7 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
         headerLabel.text = title
 
         var seen = Set<String>()
-        var groups = ["Alle"]
+        var groups = ["Alle", "Favoriten"]
         for item in queue where !item.group.isEmpty {
             if seen.insert(item.group).inserted {
                 groups.append(item.group)
@@ -285,7 +285,9 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
 
     private func applyFilter() {
         filteredIndices = queue.enumerated().compactMap { idx, item in
-            if selectedGroup != "Alle" && item.group != selectedGroup {
+            if selectedGroup == "Favoriten" {
+                if !item.isFavorite { return nil }
+            } else if selectedGroup != "Alle" && item.group != selectedGroup {
                 return nil
             }
             if !searchQuery.isEmpty {
