@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -216,14 +217,25 @@ fun VodCatalogScreen(
                 }
             }
         }
-    } else {
-        // Apple TV Showcase View (IMG_5048, IMG_5049, IMG_5050)
+        val continueItems = remember(typeItems) { typeItems.filter { it.progress > 0.02f } }
+        val topRatedItems = remember(typeItems) {
+            typeItems.sortedByDescending { it.rating.toDoubleOrNull() ?: 0.0 }.take(30)
+        }
+        val genreGroups = remember(typeItems) {
+            typeItems
+                .groupBy { it.genre.substringBefore("•").trim().ifBlank { "Weitere" } }
+                .entries
+                .sortedByDescending { it.value.size }
+                .take(10)
+        }
+
+        // StreamQuart VOD Showcase View (Hero + Expanding 16:9 Focus Rows)
         LazyColumn(
             modifier = modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
             contentPadding = PaddingValues(bottom = 28.dp)
         ) {
-            // 1. Full-Bleed Hero Showcase Banner with Carousel Dots
+            // 1. Hero Showcase Banner
             if (heroItems.isNotEmpty()) {
                 val safeIdx = heroIndex.coerceIn(0, heroItems.lastIndex)
                 val hero = heroItems[safeIdx]
@@ -241,80 +253,49 @@ fun VodCatalogScreen(
                 }
             }
 
-            // 2. Compact Genre & Sort Pills Rows
-            item(key = "genres") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp)
-                    ) {
-                        items(genres) { genre ->
-                            TvGlassPillItem(
-                                text = genre,
-                                selected = genre == selectedGenre,
-                                onClick = { onSelectGenre(genre) },
-                                shape = CircleShape
-                            )
-                        }
-                    }
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp)
-                    ) {
-                        items(VodSortOrder.entries) { order ->
-                            TvGlassPillItem(
-                                text = "Sortierung: ${order.label}",
-                                selected = order == sortOrder,
-                                onClick = { onSelectSortOrder(order) },
-                                shape = CircleShape
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 3. Shelf: Highlights (StreamQuart expanding 16:9 focus cards)
-            if (highlightItems.isNotEmpty()) {
-                item(key = "highlights") {
+            // 2. Weiter schauen (if any progress)
+            if (continueItems.isNotEmpty()) {
+                item(key = "continue") {
                     StreamQuartExpandingVodRow(
-                        title = if (vodType == VodType.SERIES) "Must-See Serien" else "Highlights",
-                        items = highlightItems,
+                        title = "Weiter schauen",
+                        items = continueItems,
                         onOpenDetail = onOpenDetail
                     )
                 }
             }
 
-            // 4. Shelf: Top 10 with bold ranking numbers (IMG_5048–5050)
-            if (top10Items.isNotEmpty()) {
-                item(key = "top10") {
-                    VodShelfHeader(
-                        title = "Top 10 $typePlural",
-                        subtitle = "Sortiert nach Bewertung"
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
-                    ) {
-                        itemsIndexed(top10Items, key = { _, it -> "top_${it.id}" }) { idx, item ->
-                            VodRankedPosterCard(
-                                rank = idx + 1,
-                                item = item,
-                                onClick = { onOpenDetail(item) }
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 5. Shelf: Neu (StreamQuart expanding 16:9 focus cards)
+            // 3. Neu & aktuell
             if (newItems.isNotEmpty()) {
                 item(key = "new") {
                     StreamQuartExpandingVodRow(
-                        title = "Neue $typePlural",
+                        title = "Neu & aktuell",
                         items = newItems,
                         onOpenDetail = onOpenDetail
                     )
+                }
+            }
+
+            // 4. Bestbewertet
+            if (topRatedItems.isNotEmpty()) {
+                item(key = "topRated") {
+                    StreamQuartExpandingVodRow(
+                        title = "Bestbewertet",
+                        items = topRatedItems,
+                        onOpenDetail = onOpenDetail
+                    )
+                }
+            }
+
+            // 5. Genre rows
+            genreGroups.forEach { (genreName, list) ->
+                if (list.isNotEmpty()) {
+                    item(key = "genre_$genreName") {
+                        StreamQuartExpandingVodRow(
+                            title = genreName,
+                            items = list,
+                            onOpenDetail = onOpenDetail
+                        )
+                    }
                 }
             }
         }
@@ -569,6 +550,7 @@ private fun StreamQuartExpandingVodRow(
     onOpenDetail: (VodItem) -> Unit
 ) {
     var focusedItem by remember(items) { mutableStateOf<VodItem?>(null) }
+    var rowHasFocus by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -590,6 +572,7 @@ private fun StreamQuartExpandingVodRow(
         }
 
         LazyRow(
+            modifier = Modifier.onFocusChanged { rowHasFocus = it.hasFocus },
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
         ) {
@@ -600,17 +583,17 @@ private fun StreamQuartExpandingVodRow(
                     if (focused) focusedItem = item
                 }
                 val width by animateDpAsState(
-                    targetValue = if (focused) 340.dp else 142.dp,
+                    targetValue = if (focused) 390.dp else 152.dp,
                     animationSpec = tween(190),
                     label = "sqCardW"
                 )
-                val shape = RoundedCornerShape(12.dp)
+                val shape = RoundedCornerShape(10.dp)
                 val imageUrl = if (focused && item.backdropUrl.isNotBlank()) item.backdropUrl else item.posterUrl
 
                 Box(
                     modifier = Modifier
                         .width(width)
-                        .height(210.dp)
+                        .height(224.dp)
                         .clip(shape)
                         .background(Brush.verticalGradient(listOf(Color(item.accentHex), Color(0xFF0B0F16))))
                         .border(
@@ -647,7 +630,7 @@ private fun StreamQuartExpandingVodRow(
                         Text(
                             text = item.title.uppercase(),
                             color = Color.White,
-                            fontSize = 18.sp,
+                            fontSize = 19.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -660,7 +643,7 @@ private fun StreamQuartExpandingVodRow(
             }
         }
 
-        val active = focusedItem
+        val active = if (rowHasFocus) focusedItem else null
         if (active != null) {
             Column(
                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -682,7 +665,7 @@ private fun StreamQuartExpandingVodRow(
                         text = active.synopsis,
                         color = TiViColors.TextSecondary,
                         fontSize = 13.sp,
-                        maxLines = 2,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth(0.78f)
                     )

@@ -13,6 +13,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.collectAsState
@@ -29,6 +30,7 @@ import com.tivi.app.data.model.EpgDesignMode
 import com.tivi.app.data.model.RemoteContext
 import com.tivi.app.data.model.VodType
 import com.tivi.app.ui.components.GlassAmbientBackground
+import com.tivi.app.ui.components.StreamQuartLeftRail
 import com.tivi.app.ui.components.StreamQuartToastBar
 import com.tivi.app.ui.components.TopPillNavBar
 import com.tivi.app.ui.epg.MainEpgScreen
@@ -128,56 +130,67 @@ class MainActivity : ComponentActivity() {
                         state.activeTab == AppTab.LIVE_TV &&
                             state.selectedVodItem == null &&
                             state.designConfig.epgDesign != EpgDesignMode.APPLE_GLASS
+                    val isStreamQuartVod =
+                        (state.activeTab == AppTab.MOVIES || state.activeTab == AppTab.SERIES) &&
+                            state.selectedVodItem == null
 
                     GlassAmbientBackground {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .onPreviewKeyEvent { keyEvent ->
-                                    val native = keyEvent.nativeKeyEvent
-                                    if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
-                                    when (native.keyCode) {
-                                        KeyEvent.KEYCODE_MENU -> {
-                                            viewModel.selectTab(
-                                                if (state.activeTab == AppTab.SETTINGS) AppTab.HOME else AppTab.SETTINGS
-                                            )
-                                            true
-                                        }
-                                        KeyEvent.KEYCODE_SEARCH -> {
-                                            viewModel.selectTab(AppTab.SEARCH)
-                                            true
-                                        }
-                                        KeyEvent.KEYCODE_GUIDE, KeyEvent.KEYCODE_TV -> {
-                                            viewModel.selectTab(AppTab.LIVE_TV)
-                                            true
-                                        }
-                                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                                            if (state.activeTab == AppTab.LIVE_TV && state.selectedVodItem == null) {
-                                                val target = state.selectedChannel ?: state.filteredChannels.firstOrNull()
-                                                if (target != null) {
-                                                    viewModel.playChannel(target, fullscreen = true)
-                                                    return@onPreviewKeyEvent true
-                                                }
-                                            }
-                                            false
-                                        }
-                                        else -> false
-                                    }
-                                }
-                                .padding(
-                                    horizontal = if (isImmersiveTiviMateGuide) 16.dp else 48.dp,
-                                    vertical = if (isImmersiveTiviMateGuide) 10.dp else 27.dp
-                                ),
-                            verticalArrangement = Arrangement.spacedBy(if (isImmersiveTiviMateGuide) 0.dp else 16.dp)
-                        ) {
-                            if (!isImmersiveTiviMateGuide) {
-                                TopPillNavBar(
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            if (isStreamQuartVod) {
+                                StreamQuartLeftRail(
                                     activeTab = state.activeTab,
                                     onSelectTab = viewModel::selectTab
                                 )
                             }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxSize()
+                                    .onPreviewKeyEvent { keyEvent ->
+                                        val native = keyEvent.nativeKeyEvent
+                                        if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                        when (native.keyCode) {
+                                            KeyEvent.KEYCODE_MENU -> {
+                                                viewModel.selectTab(
+                                                    if (state.activeTab == AppTab.SETTINGS) AppTab.HOME else AppTab.SETTINGS
+                                                )
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_SEARCH -> {
+                                                viewModel.selectTab(AppTab.SEARCH)
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_GUIDE, KeyEvent.KEYCODE_TV -> {
+                                                viewModel.selectTab(AppTab.LIVE_TV)
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                                                if (state.activeTab == AppTab.LIVE_TV && state.selectedVodItem == null) {
+                                                    val target = state.selectedChannel ?: state.filteredChannels.firstOrNull()
+                                                    if (target != null) {
+                                                        viewModel.playChannel(target, fullscreen = true)
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                }
+                                                false
+                                            }
+                                            else -> false
+                                        }
+                                    }
+                                    .padding(
+                                        horizontal = if (isImmersiveTiviMateGuide || isStreamQuartVod) 20.dp else 48.dp,
+                                        vertical = if (isImmersiveTiviMateGuide || isStreamQuartVod) 14.dp else 27.dp
+                                    ),
+                                verticalArrangement = Arrangement.spacedBy(if (isImmersiveTiviMateGuide || isStreamQuartVod) 0.dp else 16.dp)
+                            ) {
+                                if (!isImmersiveTiviMateGuide && !isStreamQuartVod) {
+                                    TopPillNavBar(
+                                        activeTab = state.activeTab,
+                                        onSelectTab = viewModel::selectTab
+                                    )
+                                }
 
-                            Box(modifier = Modifier.weight(1f)) {
+                                Box(modifier = Modifier.weight(1f)) {
                                 val currentVod = state.selectedVodItem
                                 if (currentVod != null) {
                                     VodDetailScreen(
@@ -305,6 +318,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
+                        }
                         }
                         StreamQuartToastBar(
                             message = state.toastMessage,
