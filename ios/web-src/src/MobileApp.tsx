@@ -2292,7 +2292,6 @@ export default function MobileApp() {
               <ul className="text-sm text-white/70 space-y-2">
                 <li>👆 Tippen im Player: Steuerung ein/aus (oder Entsperren bei aktivem Lock)</li>
                 <li>↔️ Links/Rechts wischen: Sender bzw. Episode wechseln</li>
-                <li>↕️ Links/Rechts vertikal wischen: Helligkeit (links) &amp; Lautstärke (rechts)</li>
                 <li>📋 Hochwischen oder Listen-Symbol: Glas-Senderliste &amp; Gruppen-Dropdown</li>
                 <li>🔒 Schloss, 🌙 Sleep-Timer, 1× Tempo &amp; ⭐ Favoriten direkt im Player</li>
                 <li>🎬 MPVKit-Vollbildplayer: Live-TV (.ts/.m3u8), MKV, AVI, MP4, HDR, AC3/DTS, AirPlay &amp; Chromecast</li>
@@ -2300,7 +2299,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.12.0 (Build 227) · Multi-Plattform &amp; MPVKit
+              <Tv size={14} /> TiVi v1.12.1 (Build 228) · Multi-Plattform &amp; MPVKit
             </p>
           </div>
         )}

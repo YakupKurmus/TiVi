@@ -33,4 +33,4 @@ Jede Plattform hat ihren eigenen Ordner und einen eigenen Workflow mit Pfad-Filt
 - `FLAG_KEEP_SCREEN_ON` verhindert Standby während der Wiedergabe
 
 ## iPhone-Optimierung
-Auf dem iPhone startet automatisch eine eigene Touch-Oberfläche: untere Tab-Leiste, Safe-Areas, große Touch-Ziele, Vollbild-Player (MPVKit + Apple System-Player) mit Wischgesten (links/rechts = Sender wechseln, hoch = Senderliste, vertikal links/rechts = Helligkeit/Lautstärke), Bildschirmsperre, Sleep-Timer, Catch-Up & Favoriten direkt im Player.
+Auf dem iPhone startet automatisch eine eigene Touch-Oberfläche: untere Tab-Leiste, Safe-Areas, große Touch-Ziele, Vollbild-Player (MPVKit + Apple System-Player) mit Wischgesten (links/rechts = Sender wechseln, hoch = Senderliste), Bildschirmsperre, Sleep-Timer, Catch-Up & Favoriten direkt im Player.

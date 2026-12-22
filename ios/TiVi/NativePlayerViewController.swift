@@ -19,7 +19,7 @@ struct NativeQueueItem {
 /// Native full-screen iOS video player backed by MPVKit (libmpv + Metal/OpenGL ES + VideoToolbox),
 /// styled after the Apple iOS System Player (frosted glass pills & circles), with a bottom-aligned frosted-glass
 /// Live-TV channel/group overlay (logos, name filter, ":" prefix stripping), AirPlay, Chromecast, Bluetooth & background audio.
-final class NativePlayerViewController: UIViewController, UIGestureRecognizerDelegate {
+final class NativePlayerViewController: UIViewController {
     private var queue: [NativeQueueItem]
     private var currentIndex: Int
     private let autoPlayNext: Bool
@@ -48,10 +48,6 @@ final class NativePlayerViewController: UIViewController, UIGestureRecognizerDel
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private var wasPlayingBeforeBackground = false
     private var resumeAfterInterruption = false
-    private let hiddenVolumeView = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 1, height: 1))
-    private var panStartBrightness: CGFloat = 0.5
-    private var panStartVolume: Float = 0.5
-    private var panMode: Int = 0
 
     // Apple iOS System-Player style HUD
     private let topGradientView = GradientPassthroughView(topToBottom: true)
@@ -493,16 +489,9 @@ final class NativePlayerViewController: UIViewController, UIGestureRecognizerDel
         swipeRight.direction = .right
         let swipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeLeft))
         swipeLeft.direction = .left
-        let panGesture = UIPanGestureRecognizer(target: self, action: #selector(handleVerticalPan(_:)))
-        panGesture.delegate = self
         tapBackgroundView.addGestureRecognizer(swipeUp)
         tapBackgroundView.addGestureRecognizer(swipeRight)
         tapBackgroundView.addGestureRecognizer(swipeLeft)
-        tapBackgroundView.addGestureRecognizer(panGesture)
-
-        hiddenVolumeView.alpha = 0.001
-        hiddenVolumeView.isUserInteractionEnabled = false
-        view.addSubview(hiddenVolumeView)
 
         topGradientView.translatesAutoresizingMaskIntoConstraints = false
         bottomGradientView.translatesAutoresizingMaskIntoConstraints = false
@@ -1047,52 +1036,6 @@ final class NativePlayerViewController: UIViewController, UIGestureRecognizerDel
                     self.unlockGlass.isHidden = true
                 }
             }
-        }
-    }
-
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
-        guard !isLocked, playlistOverlay.isHidden else { return false }
-        let vel = pan.velocity(in: tapBackgroundView)
-        guard abs(vel.y) > abs(vel.x) * 1.2 else { return false }
-        let x = pan.location(in: tapBackgroundView).x
-        let w = max(1, tapBackgroundView.bounds.width)
-        return x < w * 0.35 || x > w * 0.65
-    }
-
-    @objc private func handleVerticalPan(_ gesture: UIPanGestureRecognizer) {
-        let h = max(180, tapBackgroundView.bounds.height * 0.65)
-        switch gesture.state {
-        case .began:
-            let x = gesture.location(in: tapBackgroundView).x
-            let w = max(1, tapBackgroundView.bounds.width)
-            if x < w * 0.5 {
-                panMode = 1
-                panStartBrightness = view.window?.windowScene?.screen.brightness ?? UIScreen.main.brightness
-            } else {
-                panMode = 2
-                panStartVolume = AVAudioSession.sharedInstance().outputVolume
-            }
-        case .changed:
-            let dy = -gesture.translation(in: tapBackgroundView).y
-            let delta = Float(dy / h)
-            if panMode == 1 {
-                let target = max(0.0, min(1.0, panStartBrightness + CGFloat(delta)))
-                if let scr = view.window?.windowScene?.screen {
-                    scr.brightness = target
-                } else {
-                    UIScreen.main.brightness = target
-                }
-                showToast("Helligkeit: \(Int(round(target * 100))) %")
-            } else if panMode == 2 {
-                let target = max(0.0, min(1.0, panStartVolume + delta))
-                if let slider = hiddenVolumeView.subviews.compactMap({ $0 as? UISlider }).first {
-                    slider.setValue(target, animated: false)
-                }
-                showToast("Lautstärke: \(Int(round(target * 100))) %")
-            }
-        default:
-            panMode = 0
         }
     }
 
