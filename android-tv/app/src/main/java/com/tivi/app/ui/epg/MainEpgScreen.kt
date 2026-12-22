@@ -467,172 +467,29 @@ private fun TiviMateGuideScreen(
     Row(
         modifier = Modifier.fillMaxSize()
     ) {
-        // === IMG_5040 & IMG_5041: Groups Column ===
         if (showGroups) {
-            Column(
-                modifier = Modifier
-                    .width(220.dp)
-                    .fillMaxHeight()
-                    .background(TiViColors.ObsidianBg.copy(alpha = 0.96f))
-                    .border(width = 1.dp, color = Color(0x14FFFFFF))
-                    .padding(horizontal = 10.dp, vertical = 14.dp)
-            ) {
-                LazyColumn(
-                    state = groupListState,
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    itemsIndexed(groups, key = { idx, g -> "${idx}_$g" }) { idx, grp ->
-                        val isSelected = grp == selectedGroup
-                        val isLocked = grp in lockedGroups
-                        val isGrabbed = editMode == ChannelListEditMode.REORDER_GROUPS && grabbedId == grp
-                        val interaction = remember { MutableInteractionSource() }
-                        val focused by interaction.collectIsFocusedAsState()
-                        LaunchedEffect(focused) {
-                            if (focused && grp != selectedGroup && editMode != ChannelListEditMode.REORDER_GROUPS) {
-                                onSelectGroup(grp)
-                            }
-                        }
-                        val bg by animateColorAsState(
-                            when {
-                                isGrabbed -> TiViColors.Accent.copy(alpha = 0.30f)
-                                focused -> Color(0x28E6C97A)
-                                isSelected -> Color(0x20FFFFFF)
-                                else -> Color.Transparent
-                            },
-                            tween(110),
-                            label = "guideGrpBg"
-                        )
-                        val fg = if (focused || isSelected) TiViColors.TextPrimary else TiViColors.TextSecondary
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(bg)
-                                .border(
-                                    width = if (focused || isGrabbed) 1.3.dp else 0.dp,
-                                    color = if (focused || isGrabbed) TiViColors.Accent else Color.Transparent,
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                                .then(
-                                    if (isSelected || (selectedGroup !in groups && idx == 0)) {
-                                        Modifier.focusRequester(groupFocus)
-                                    } else Modifier
-                                )
-                                .sixKeyControls(
-                                    detector = keyDetector,
-                                    handlers = SixKeyHandlers(
-                                        onUpShort = if (isGrabbed && idx > 0) {
-                                            {
-                                                val mutable = groups.toMutableList()
-                                                val tmp = mutable[idx - 1]
-                                                mutable[idx - 1] = mutable[idx]
-                                                mutable[idx] = tmp
-                                                onReorderGroups(mutable)
-                                                true
-                                            }
-                                        } else null,
-                                        onDownShort = if (isGrabbed && idx < groups.lastIndex) {
-                                            {
-                                                val mutable = groups.toMutableList()
-                                                val tmp = mutable[idx + 1]
-                                                mutable[idx + 1] = mutable[idx]
-                                                mutable[idx] = tmp
-                                                onReorderGroups(mutable)
-                                                true
-                                            }
-                                        } else null,
-                                        onLeftShort = {
-                                            activeMode = EpgDesignMode.EPG_GROUPS_SETTINGS
-                                            true
-                                        },
-                                        onLeftLong = {
-                                            coroutineScope.launch {
-                                                groupListState.scrollToItem(0)
-                                                groups.firstOrNull()?.let(onSelectGroup)
-                                                onShowToast("Zum Anfang gesprungen")
-                                            }
-                                            true
-                                        },
-                                        onRightShort = {
-                                            if (isGroupLocked(grp)) {
-                                                pendingPinGroup = grp
-                                            } else {
-                                                onSelectGroup(grp)
-                                                if (initialDesign == EpgDesignMode.PLAYLIST_EPG) {
-                                                    activeMode = EpgDesignMode.PLAYLIST_EPG
-                                                } else {
-                                                    runCatching { epgFirstFocus.requestFocus() }
-                                                }
-                                            }
-                                            true
-                                        },
-                                        onOkShort = {
-                                            if (editMode == ChannelListEditMode.REORDER_GROUPS) {
-                                                grabbedId = if (grabbedId == grp) null else grp
-                                            } else if (isGroupLocked(grp)) {
-                                                pendingPinGroup = grp
-                                            } else {
-                                                onSelectGroup(grp)
-                                                runCatching { epgFirstFocus.requestFocus() }
-                                            }
-                                            true
-                                        },
-                                        onOkLong = {
-                                            showGroupsMenuFor = grp
-                                            true
-                                        }
-                                    )
-                                )
-                                .clickable(
-                                    interactionSource = interaction,
-                                    indication = null
-                                ) {
-                                    if (isGroupLocked(grp)) {
-                                        pendingPinGroup = grp
-                                    } else {
-                                        onSelectGroup(grp)
-                                        runCatching { epgFirstFocus.requestFocus() }
-                                    }
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (focused || isSelected) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(3.dp)
-                                        .height(16.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(TiViColors.Accent)
-                                )
-                            }
-                            Text(
-                                text = grp,
-                                color = fg,
-                                fontSize = 13.sp,
-                                fontWeight = if (focused || isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (isLocked) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Lock,
-                                    contentDescription = "Gesperrt",
-                                    tint = TiViColors.Accent,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            TiviMateGroupsColumn(
+                groups = groups,
+                selectedGroup = selectedGroup,
+                lockedGroups = lockedGroups,
+                editMode = editMode,
+                grabbedId = grabbedId,
+                groupListState = groupListState,
+                groupFocus = groupFocus,
+                epgFirstFocus = epgFirstFocus,
+                keyDetector = keyDetector,
+                initialDesign = initialDesign,
+                isGroupLocked = isGroupLocked,
+                onSelectGroup = onSelectGroup,
+                onReorderGroups = onReorderGroups,
+                onSetActiveMode = { activeMode = it },
+                onSetPendingPinGroup = { pendingPinGroup = it },
+                onSetGrabbedId = { grabbedId = it },
+                onShowGroupsMenu = { showGroupsMenuFor = it },
+                onShowToast = onShowToast
+            )
         }
 
-        // === Right Main Area (Preview + Program Details on Top, Horizontal EPG Grid on Bottom) ===
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -640,339 +497,55 @@ private fun TiviMateGuideScreen(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Top Split: 16:9 Live Preview Window + Program Detail Info
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(186.dp),
-                horizontalArrangement = Arrangement.spacedBy(18.dp)
-            ) {
-                // Live Video Preview Box
-                val previewInteraction = remember { MutableInteractionSource() }
-                val previewFocused by previewInteraction.collectIsFocusedAsState()
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            Brush.linearGradient(listOf(TiViColors.CharcoalBg, Color.Black))
-                        )
-                        .border(
-                            width = if (previewFocused) 2.5.dp else 1.dp,
-                            color = if (previewFocused) TiViColors.FocusWhite else TiViColors.GlassBorder,
-                            shape = RoundedCornerShape(12.dp)
-                        )
-                        .clickable(
-                            interactionSource = previewInteraction,
-                            indication = null
-                        ) { activeChannel?.let(onPlayChannel) }
-                ) {
-                    if (previewPlayer != null && !activeChannel?.streamUrl.isNullOrBlank()) {
-                        AndroidView(
-                            factory = { ctx ->
-                                PlayerView(ctx).apply {
-                                    player = previewPlayer
-                                    useController = false
-                                    isFocusable = false
-                                    isFocusableInTouchMode = false
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                activeChannel?.let {
-                                    ChannelLogoBox(it.logoUrl, it.name, size = 48.dp)
-                                }
-                                Text(
-                                    text = activeChannel?.name ?: "Kein Sender",
-                                    color = TiViColors.TextPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
+            TiviMatePreviewHeader(
+                previewPlayer = previewPlayer,
+                activeChannel = activeChannel,
+                shownProgram = shownProgram,
+                selectedGroup = selectedGroup,
+                nowMillis = nowMillis,
+                timeFmt = timeFmt,
+                onPlayChannel = onPlayChannel
+            )
 
-                    // Subtle LIVE corner pill
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0x99000000))
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(TiViColors.LiveDot)
-                        )
-                        Text("LIVE", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                // Program Info Area (matches IMG_5039–5041 top-right)
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Text(
-                            text = shownProgram?.title ?: activeChannel?.name ?: "TiVi Live TV",
-                            color = TiViColors.TextPrimary,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Column(horizontalAlignment = Alignment.End) {
-                            if (activeChannel != null) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Star,
-                                    contentDescription = "Favorit",
-                                    tint = if (activeChannel.isFavorite) TiViColors.StarGold else TiViColors.TextMuted,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Text(
-                                text = activeChannel?.group ?: selectedGroup,
-                                color = TiViColors.TextSecondary,
-                                fontSize = 12.sp,
-                                maxLines = 1
-                            )
-                        }
-                    }
-
-                    if (shownProgram != null) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = "${timeFmt.format(Date(shownProgram.startTimeMillis))} – ${timeFmt.format(Date(shownProgram.endTimeMillis))}",
-                                color = TiViColors.TextSecondary,
-                                fontSize = 13.sp
-                            )
-                            if (shownProgram.isLiveAt(nowMillis)) {
-                                GlassProgressBar(
-                                    progress = shownProgram.progressAt(nowMillis),
-                                    modifier = Modifier.width(68.dp)
-                                )
-                                Text(
-                                    text = "${shownProgram.remainingMinutesAt(nowMillis)} Min",
-                                    color = TiViColors.TextSecondary,
-                                    fontSize = 13.sp
-                                )
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = shownProgram?.description.orEmpty().ifBlank {
-                            "OK = Vollbild starten  •  ◀ = Gruppen & Menü  •  ● Rot = Favorit"
-                        },
-                        color = TiViColors.TextSecondary,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            // Bottom Horizontal Timeline EPG Grid (matches IMG_5039–5041)
-            val channelColWidth = if (showGroups) 220.dp else 255.dp
-            val slotWidth = 175.dp // 30 min = 175dp
-
-            Column(
+            TiviMateEpgGrid(
+                showGroups = showGroups,
+                channels = channels,
+                activeChannel = activeChannel,
+                activeChannelIndex = activeChannelIndex,
+                selectedGroup = selectedGroup,
+                nowMillis = nowMillis,
+                timelineOffsetHours = timelineOffsetHours,
+                timelineSlots = timelineSlots,
+                minutesIntoTimeline = minutesIntoTimeline,
+                headerDateFmt = headerDateFmt,
+                timeFmt = timeFmt,
+                channelListState = channelListState,
+                epgFirstFocus = epgFirstFocus,
+                groupFocus = groupFocus,
+                editMode = editMode,
+                copySelectedIds = copySelectedIds,
+                grabbedId = grabbedId,
+                previewChannelId = previewChannelId,
+                keyDetector = keyDetector,
+                programsForChannel = programsForChannel,
+                cleanChannelName = cleanChannelName,
+                onFocusChannel = onFocusChannel,
+                onFocusProgram = { focusedProgram = it },
+                onPlayChannel = onPlayChannel,
+                onToggleFavorite = onToggleFavorite,
+                onReorderChannels = onReorderChannels,
+                onSetActiveMode = { activeMode = it },
+                onSetTimelineOffsetHours = { timelineOffsetHours = it },
+                onSetCopySelectedIds = { copySelectedIds = it },
+                onSetGrabbedId = { grabbedId = it },
+                onSetPreviewChannelId = { previewChannelId = it },
+                onShowChannelsMenu = { showChannelsMenu = true },
+                onShowCopyTargetDrawer = { showCopyTargetDrawer = true },
+                onShowToast = onShowToast,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-            ) {
-                // Timeline Header Row: Date/Time + Half-Hour Markers
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = headerDateFmt.format(Date(nowMillis)),
-                        color = TiViColors.TextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.width(channelColWidth)
-                    )
-                    Row(modifier = Modifier.weight(1f)) {
-                        timelineSlots.forEach { slotMs ->
-                            Text(
-                                text = timeFmt.format(Date(slotMs)),
-                                color = TiViColors.TextSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.width(slotWidth)
-                            )
-                        }
-                    }
-                }
-
-                // Divider + "Now" vertical blue/accent line overlay
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                ) {
-                    if (channels.isEmpty()) {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = "Keine Kanäle in „$selectedGroup“",
-                                color = TiViColors.TextMuted,
-                                fontSize = 15.sp
-                            )
-                            Spacer(Modifier.height(12.dp))
-                            TvActionButton(
-                                text = "Gruppen öffnen",
-                                icon = Icons.Rounded.Apps,
-                                modifier = Modifier.focusRequester(epgFirstFocus),
-                                onClick = {
-                                    if (!showGroups) activeMode = EpgDesignMode.EPG_GROUPS
-                                    else runCatching { groupFocus.requestFocus() }
-                                }
-                            )
-                        }
-                    } else {
-                        LazyColumn(
-                            state = channelListState,
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                            contentPadding = PaddingValues(bottom = 8.dp)
-                        ) {
-                            itemsIndexed(channels, key = { idx, it -> "${idx}_${it.id}" }) { idx, ch ->
-                                val isCurrentCh = ch.id == activeChannel?.id
-                                val chPrograms = programsForChannel(ch)
-                                val isGrabbed = editMode == ChannelListEditMode.REORDER_CHANNELS && grabbedId == ch.id
-                                TiviMateEpgRow(
-                                    channel = ch,
-                                    displayName = cleanChannelName(ch),
-                                    isActiveChannel = isCurrentCh,
-                                    isPreviewing = previewChannelId == ch.id,
-                                    programs = chPrograms,
-                                    nowMillis = nowMillis + timelineOffsetHours * 3_600_000L,
-                                    channelColWidth = channelColWidth,
-                                    editMode = editMode,
-                                    isCopySelected = ch.id in copySelectedIds,
-                                    isGrabbed = isGrabbed,
-                                    keyDetector = keyDetector,
-                                    firstFocusModifier = if (idx == activeChannelIndex) Modifier.focusRequester(epgFirstFocus) else Modifier,
-                                    onMoveLeftToGroups = {
-                                        if (!showGroups) {
-                                            activeMode = EpgDesignMode.EPG_GROUPS
-                                        } else {
-                                            runCatching { groupFocus.requestFocus() }
-                                        }
-                                    },
-                                    onLeftLongCatchUp = {
-                                        if (ch.hasCatchUp) {
-                                            timelineOffsetHours -= 2
-                                            onShowToast("Catch-up-Archiv: ${timelineOffsetHours}h")
-                                        }
-                                    },
-                                    onFocusProgram = { prog ->
-                                        if (editMode != ChannelListEditMode.REORDER_CHANNELS) {
-                                            onFocusChannel(ch)
-                                        }
-                                        focusedProgram = prog
-                                    },
-                                    onOkShort = {
-                                        when (editMode) {
-                                            ChannelListEditMode.MANAGE_FAVORITES -> onToggleFavorite(ch)
-                                            ChannelListEditMode.COPY_CHANNELS -> {
-                                                copySelectedIds = if (ch.id in copySelectedIds) copySelectedIds - ch.id else copySelectedIds + ch.id
-                                            }
-                                            ChannelListEditMode.REORDER_CHANNELS -> {
-                                                grabbedId = if (grabbedId == ch.id) null else ch.id
-                                            }
-                                            else -> {
-                                                if (previewChannelId != ch.id) {
-                                                    previewChannelId = ch.id
-                                                    onFocusChannel(ch)
-                                                    onShowToast("Vorschau: ${cleanChannelName(ch)} (erneut OK = Vollbild)")
-                                                } else {
-                                                    onPlayChannel(ch)
-                                                }
-                                            }
-                                        }
-                                    },
-                                    onOkDouble = { onPlayChannel(ch) },
-                                    onOkLong = { showChannelsMenu = true },
-                                    onCopyRight = {
-                                        if (editMode == ChannelListEditMode.COPY_CHANNELS && copySelectedIds.isNotEmpty()) {
-                                            showCopyTargetDrawer = true
-                                        }
-                                    },
-                                    onReorderStep = { dir ->
-                                        val targetIdx = idx + dir
-                                        if (isGrabbed && targetIdx in channels.indices) {
-                                            val mutable = channels.map { it.id }.toMutableList()
-                                            val tmp = mutable[targetIdx]
-                                            mutable[targetIdx] = mutable[idx]
-                                            mutable[idx] = tmp
-                                            onReorderChannels(mutable)
-                                        }
-                                    },
-                                    onToggleFavorite = { onToggleFavorite(ch) }
-                                )
-                            }
-                        }
-                    }
-
-                    // Vertical current-time indicator line across the timeline area
-                    val nowOffsetDp = channelColWidth + (slotWidth * (minutesIntoTimeline / 30f))
-                    Box(
-                        modifier = Modifier
-                            .offset(x = nowOffsetDp)
-                            .fillMaxHeight()
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .offset(x = (-3).dp, y = (-3).dp)
-                                .clip(CircleShape)
-                                .background(TiViColors.Accent)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(1.5.dp)
-                                .fillMaxHeight()
-                                .background(TiViColors.Accent.copy(alpha = 0.72f))
-                        )
-                    }
-                }
-            }
+            )
         }
     }
 
@@ -1086,6 +659,565 @@ private fun TiviMateGuideScreen(
                     }
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun TiviMateGroupsColumn(
+    groups: List<String>,
+    selectedGroup: String,
+    lockedGroups: Set<String>,
+    editMode: ChannelListEditMode,
+    grabbedId: String?,
+    groupListState: androidx.compose.foundation.lazy.LazyListState,
+    groupFocus: FocusRequester,
+    epgFirstFocus: FocusRequester,
+    keyDetector: com.tivi.app.ui.input.RemoteKeyDetector,
+    initialDesign: EpgDesignMode,
+    isGroupLocked: (String) -> Boolean,
+    onSelectGroup: (String) -> Unit,
+    onReorderGroups: (List<String>) -> Unit,
+    onSetActiveMode: (EpgDesignMode) -> Unit,
+    onSetPendingPinGroup: (String?) -> Unit,
+    onSetGrabbedId: (String?) -> Unit,
+    onShowGroupsMenu: (String) -> Unit,
+    onShowToast: (String) -> Unit
+) {
+    val coroutineScope = rememberCoroutineScope()
+    Column(
+        modifier = Modifier
+            .width(220.dp)
+            .fillMaxHeight()
+            .background(TiViColors.ObsidianBg.copy(alpha = 0.96f))
+            .border(width = 1.dp, color = Color(0x14FFFFFF))
+            .padding(horizontal = 10.dp, vertical = 14.dp)
+    ) {
+        LazyColumn(
+            state = groupListState,
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            itemsIndexed(groups, key = { idx, g -> "${idx}_$g" }) { idx, grp ->
+                val isSelected = grp == selectedGroup
+                val isLocked = grp in lockedGroups
+                val isGrabbed = editMode == ChannelListEditMode.REORDER_GROUPS && grabbedId == grp
+                val interaction = remember { MutableInteractionSource() }
+                val focused by interaction.collectIsFocusedAsState()
+                LaunchedEffect(focused) {
+                    if (focused && grp != selectedGroup && editMode != ChannelListEditMode.REORDER_GROUPS) {
+                        onSelectGroup(grp)
+                    }
+                }
+                val bg by animateColorAsState(
+                    when {
+                        isGrabbed -> TiViColors.Accent.copy(alpha = 0.30f)
+                        focused -> Color(0x28E6C97A)
+                        isSelected -> Color(0x20FFFFFF)
+                        else -> Color.Transparent
+                    },
+                    tween(110),
+                    label = "guideGrpBg"
+                )
+                val fg = if (focused || isSelected) TiViColors.TextPrimary else TiViColors.TextSecondary
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(bg)
+                        .border(
+                            width = if (focused || isGrabbed) 1.3.dp else 0.dp,
+                            color = if (focused || isGrabbed) TiViColors.Accent else Color.Transparent,
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .then(
+                            if (isSelected || (selectedGroup !in groups && idx == 0)) {
+                                Modifier.focusRequester(groupFocus)
+                            } else Modifier
+                        )
+                        .sixKeyControls(
+                            detector = keyDetector,
+                            handlers = SixKeyHandlers(
+                                onUpShort = if (isGrabbed && idx > 0) {
+                                    {
+                                        val mutable = groups.toMutableList()
+                                        val tmp = mutable[idx - 1]
+                                        mutable[idx - 1] = mutable[idx]
+                                        mutable[idx] = tmp
+                                        onReorderGroups(mutable)
+                                        true
+                                    }
+                                } else null,
+                                onDownShort = if (isGrabbed && idx < groups.lastIndex) {
+                                    {
+                                        val mutable = groups.toMutableList()
+                                        val tmp = mutable[idx + 1]
+                                        mutable[idx + 1] = mutable[idx]
+                                        mutable[idx] = tmp
+                                        onReorderGroups(mutable)
+                                        true
+                                    }
+                                } else null,
+                                onLeftShort = {
+                                    onSetActiveMode(EpgDesignMode.EPG_GROUPS_SETTINGS)
+                                    true
+                                },
+                                onLeftLong = {
+                                    coroutineScope.launch {
+                                        groupListState.scrollToItem(0)
+                                        groups.firstOrNull()?.let(onSelectGroup)
+                                        onShowToast("Zum Anfang gesprungen")
+                                    }
+                                    true
+                                },
+                                onRightShort = {
+                                    if (isGroupLocked(grp)) {
+                                        onSetPendingPinGroup(grp)
+                                    } else {
+                                        onSelectGroup(grp)
+                                        if (initialDesign == EpgDesignMode.PLAYLIST_EPG) {
+                                            onSetActiveMode(EpgDesignMode.PLAYLIST_EPG)
+                                        } else {
+                                            runCatching { epgFirstFocus.requestFocus() }
+                                        }
+                                    }
+                                    true
+                                },
+                                onOkShort = {
+                                    if (editMode == ChannelListEditMode.REORDER_GROUPS) {
+                                        onSetGrabbedId(if (grabbedId == grp) null else grp)
+                                    } else if (isGroupLocked(grp)) {
+                                        onSetPendingPinGroup(grp)
+                                    } else {
+                                        onSelectGroup(grp)
+                                        runCatching { epgFirstFocus.requestFocus() }
+                                    }
+                                    true
+                                },
+                                onOkLong = {
+                                    onShowGroupsMenu(grp)
+                                    true
+                                }
+                            )
+                        )
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null
+                        ) {
+                            if (isGroupLocked(grp)) {
+                                onSetPendingPinGroup(grp)
+                            } else {
+                                onSelectGroup(grp)
+                                runCatching { epgFirstFocus.requestFocus() }
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (focused || isSelected) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .height(16.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(TiViColors.Accent)
+                        )
+                    }
+                    Text(
+                        text = grp,
+                        color = fg,
+                        fontSize = 13.sp,
+                        fontWeight = if (focused || isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isLocked) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "Gesperrt",
+                            tint = TiViColors.Accent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TiviMatePreviewHeader(
+    previewPlayer: ExoPlayer?,
+    activeChannel: Channel?,
+    shownProgram: EpgProgram?,
+    selectedGroup: String,
+    nowMillis: Long,
+    timeFmt: SimpleDateFormat,
+    onPlayChannel: (Channel) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(186.dp),
+        horizontalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        val previewInteraction = remember { MutableInteractionSource() }
+        val previewFocused by previewInteraction.collectIsFocusedAsState()
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    Brush.linearGradient(listOf(TiViColors.CharcoalBg, Color.Black))
+                )
+                .border(
+                    width = if (previewFocused) 2.5.dp else 1.dp,
+                    color = if (previewFocused) TiViColors.FocusWhite else TiViColors.GlassBorder,
+                    shape = RoundedCornerShape(12.dp)
+                )
+                .clickable(
+                    interactionSource = previewInteraction,
+                    indication = null
+                ) { activeChannel?.let(onPlayChannel) }
+        ) {
+            if (previewPlayer != null && !activeChannel?.streamUrl.isNullOrBlank()) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            player = previewPlayer
+                            useController = false
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        activeChannel?.let {
+                            ChannelLogoBox(it.logoUrl, it.name, size = 48.dp)
+                        }
+                        Text(
+                            text = activeChannel?.name ?: "Kein Sender",
+                            color = TiViColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0x99000000))
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(TiViColors.LiveDot)
+                )
+                Text("LIVE", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Text(
+                    text = shownProgram?.title ?: activeChannel?.name ?: "TiVi Live TV",
+                    color = TiViColors.TextPrimary,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Column(horizontalAlignment = Alignment.End) {
+                    if (activeChannel != null) {
+                        Icon(
+                            imageVector = Icons.Rounded.Star,
+                            contentDescription = "Favorit",
+                            tint = if (activeChannel.isFavorite) TiViColors.StarGold else TiViColors.TextMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Text(
+                        text = activeChannel?.group ?: selectedGroup,
+                        color = TiViColors.TextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            if (shownProgram != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "${timeFmt.format(Date(shownProgram.startTimeMillis))} – ${timeFmt.format(Date(shownProgram.endTimeMillis))}",
+                        color = TiViColors.TextSecondary,
+                        fontSize = 13.sp
+                    )
+                    if (shownProgram.isLiveAt(nowMillis)) {
+                        GlassProgressBar(
+                            progress = shownProgram.progressAt(nowMillis),
+                            modifier = Modifier.width(68.dp)
+                        )
+                        Text(
+                            text = "${shownProgram.remainingMinutesAt(nowMillis)} Min",
+                            color = TiViColors.TextSecondary,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = shownProgram?.description.orEmpty().ifBlank {
+                    "OK = Vollbild starten  •  ◀ = Gruppen & Menü  •  ● Rot = Favorit"
+                },
+                color = TiViColors.TextSecondary,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun TiviMateEpgGrid(
+    showGroups: Boolean,
+    channels: List<Channel>,
+    activeChannel: Channel?,
+    activeChannelIndex: Int,
+    selectedGroup: String,
+    nowMillis: Long,
+    timelineOffsetHours: Int,
+    timelineSlots: List<Long>,
+    minutesIntoTimeline: Float,
+    headerDateFmt: SimpleDateFormat,
+    timeFmt: SimpleDateFormat,
+    channelListState: androidx.compose.foundation.lazy.LazyListState,
+    epgFirstFocus: FocusRequester,
+    groupFocus: FocusRequester,
+    editMode: ChannelListEditMode,
+    copySelectedIds: Set<String>,
+    grabbedId: String?,
+    previewChannelId: String?,
+    keyDetector: com.tivi.app.ui.input.RemoteKeyDetector,
+    programsForChannel: (Channel) -> List<EpgProgram>,
+    cleanChannelName: (Channel) -> String,
+    onFocusChannel: (Channel) -> Unit,
+    onFocusProgram: (EpgProgram?) -> Unit,
+    onPlayChannel: (Channel) -> Unit,
+    onToggleFavorite: (Channel) -> Unit,
+    onReorderChannels: (List<String>) -> Unit,
+    onSetActiveMode: (EpgDesignMode) -> Unit,
+    onSetTimelineOffsetHours: (Int) -> Unit,
+    onSetCopySelectedIds: (Set<String>) -> Unit,
+    onSetGrabbedId: (String?) -> Unit,
+    onSetPreviewChannelId: (String?) -> Unit,
+    onShowChannelsMenu: () -> Unit,
+    onShowCopyTargetDrawer: () -> Unit,
+    onShowToast: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val channelColWidth = if (showGroups) 220.dp else 255.dp
+    val slotWidth = 175.dp
+
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = headerDateFmt.format(Date(nowMillis)),
+                color = TiViColors.TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.width(channelColWidth)
+            )
+            Row(modifier = Modifier.weight(1f)) {
+                timelineSlots.forEach { slotMs ->
+                    Text(
+                        text = timeFmt.format(Date(slotMs)),
+                        color = TiViColors.TextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.width(slotWidth)
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            if (channels.isEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "Keine Kanäle in „$selectedGroup“",
+                        color = TiViColors.TextMuted,
+                        fontSize = 15.sp
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    TvActionButton(
+                        text = "Gruppen öffnen",
+                        icon = Icons.Rounded.Apps,
+                        modifier = Modifier.focusRequester(epgFirstFocus),
+                        onClick = {
+                            if (!showGroups) onSetActiveMode(EpgDesignMode.EPG_GROUPS)
+                            else runCatching { groupFocus.requestFocus() }
+                        }
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = channelListState,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    contentPadding = PaddingValues(bottom = 8.dp)
+                ) {
+                    itemsIndexed(channels, key = { idx, it -> "${idx}_${it.id}" }) { idx, ch ->
+                        val isCurrentCh = ch.id == activeChannel?.id
+                        val chPrograms = programsForChannel(ch)
+                        val isGrabbed = editMode == ChannelListEditMode.REORDER_CHANNELS && grabbedId == ch.id
+                        TiviMateEpgRow(
+                            channel = ch,
+                            displayName = cleanChannelName(ch),
+                            isActiveChannel = isCurrentCh,
+                            isPreviewing = previewChannelId == ch.id,
+                            programs = chPrograms,
+                            nowMillis = nowMillis + timelineOffsetHours * 3_600_000L,
+                            channelColWidth = channelColWidth,
+                            editMode = editMode,
+                            isCopySelected = ch.id in copySelectedIds,
+                            isGrabbed = isGrabbed,
+                            keyDetector = keyDetector,
+                            firstFocusModifier = if (idx == activeChannelIndex) Modifier.focusRequester(epgFirstFocus) else Modifier,
+                            onMoveLeftToGroups = {
+                                if (!showGroups) {
+                                    onSetActiveMode(EpgDesignMode.EPG_GROUPS)
+                                } else {
+                                    runCatching { groupFocus.requestFocus() }
+                                }
+                            },
+                            onLeftLongCatchUp = {
+                                if (ch.hasCatchUp) {
+                                    onSetTimelineOffsetHours(timelineOffsetHours - 2)
+                                    onShowToast("Catch-up-Archiv: ${timelineOffsetHours - 2}h")
+                                }
+                            },
+                            onFocusProgram = { prog ->
+                                if (editMode != ChannelListEditMode.REORDER_CHANNELS) {
+                                    onFocusChannel(ch)
+                                }
+                                onFocusProgram(prog)
+                            },
+                            onOkShort = {
+                                when (editMode) {
+                                    ChannelListEditMode.MANAGE_FAVORITES -> onToggleFavorite(ch)
+                                    ChannelListEditMode.COPY_CHANNELS -> {
+                                        onSetCopySelectedIds(
+                                            if (ch.id in copySelectedIds) copySelectedIds - ch.id else copySelectedIds + ch.id
+                                        )
+                                    }
+                                    ChannelListEditMode.REORDER_CHANNELS -> {
+                                        onSetGrabbedId(if (grabbedId == ch.id) null else ch.id)
+                                    }
+                                    else -> {
+                                        if (previewChannelId != ch.id) {
+                                            onSetPreviewChannelId(ch.id)
+                                            onFocusChannel(ch)
+                                            onShowToast("Vorschau: ${cleanChannelName(ch)} (erneut OK = Vollbild)")
+                                        } else {
+                                            onPlayChannel(ch)
+                                        }
+                                    }
+                                }
+                            },
+                            onOkDouble = { onPlayChannel(ch) },
+                            onOkLong = onShowChannelsMenu,
+                            onCopyRight = {
+                                if (editMode == ChannelListEditMode.COPY_CHANNELS && copySelectedIds.isNotEmpty()) {
+                                    onShowCopyTargetDrawer()
+                                }
+                            },
+                            onReorderStep = { dir ->
+                                val targetIdx = idx + dir
+                                if (isGrabbed && targetIdx in channels.indices) {
+                                    val mutable = channels.map { it.id }.toMutableList()
+                                    val tmp = mutable[targetIdx]
+                                    mutable[targetIdx] = mutable[idx]
+                                    mutable[idx] = tmp
+                                    onReorderChannels(mutable)
+                                }
+                            },
+                            onToggleFavorite = { onToggleFavorite(ch) }
+                        )
+                    }
+                }
+            }
+
+            val nowOffsetDp = channelColWidth + (slotWidth * (minutesIntoTimeline / 30f))
+            Box(
+                modifier = Modifier
+                    .offset(x = nowOffsetDp)
+                    .fillMaxHeight()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .offset(x = (-3).dp, y = (-3).dp)
+                        .clip(CircleShape)
+                        .background(TiViColors.Accent)
+                )
+                Box(
+                    modifier = Modifier
+                        .width(1.5.dp)
+                        .fillMaxHeight()
+                        .background(TiViColors.Accent.copy(alpha = 0.72f))
+                )
+            }
         }
     }
 }
