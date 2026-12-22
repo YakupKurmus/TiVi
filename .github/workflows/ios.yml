@@ -82,4 +82,4 @@ jobs:
           cp release-artifacts/TiVi-iOS-unsigned.ipa "TiVi-${TAG}-iOS-unsigned.ipa"
           gh release create "${TAG}" --repo "${{ github.repository }}" "TiVi-${TAG}-iOS-unsigned.ipa" \
             --title "TiVi iOS ${TAG}" \
-            --notes "iOS Native App (KSPlayer Metal) Release (${TAG})"
+            --notes "iOS Native App (MPVKit + Apple System-Player) Release (${TAG})"

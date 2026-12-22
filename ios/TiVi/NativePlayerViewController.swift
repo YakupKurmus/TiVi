@@ -9,21 +9,22 @@ struct NativeQueueItem {
     let subtitle: String
     let group: String
     let logo: String
-    let isFavorite: Bool
+    var isFavorite: Bool
     let isLive: Bool
     let itemId: String
     let episodeId: String
     let startPosition: Float
 }
 
-/// Native full-screen iOS video player backed by MPVKit (libmpv + MoltenVK Metal + VideoToolbox),
+/// Native full-screen iOS video player backed by MPVKit (libmpv + Metal/OpenGL ES + VideoToolbox),
 /// styled after the Apple iOS System Player (frosted glass pills & circles), with a bottom-aligned frosted-glass
 /// Live-TV channel/group overlay (logos, name filter, ":" prefix stripping), AirPlay, Chromecast, Bluetooth & background audio.
-final class NativePlayerViewController: UIViewController {
+final class NativePlayerViewController: UIViewController, UIGestureRecognizerDelegate {
     private var queue: [NativeQueueItem]
     private var currentIndex: Int
     private let autoPlayNext: Bool
     private let onProgressUpdate: ((String, String, Float) -> Void)?
+    private let onToggleFavorite: ((String, Bool) -> Void)?
 
     private var mediaPlayer: MPVEngine?
     private var videoContainerView = UIView()
@@ -31,15 +32,26 @@ final class NativePlayerViewController: UIViewController {
     private var didApplyInitialSeek = false
     private var isScrubbing = false
     private var controlsVisible = true
+    private var isLocked = false
     private var zoomFill = false
     private var isMuted = false
     private var hideTimer: Timer?
     private var toastTimer: Timer?
+    private var unlockHideTimer: Timer?
+    private var sleepTimer: Timer?
+    private var sleepEndDate: Date?
+    private var currentSpeed: Float = 1.0
+    private var reconnectAttempts = 0
+    private var reconnectWorkItem: DispatchWorkItem?
     private var lastKnownPosition: Float = 0
     private var lastReportedPosition: Float = 0
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private var wasPlayingBeforeBackground = false
     private var resumeAfterInterruption = false
+    private let hiddenVolumeView = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 1, height: 1))
+    private var panStartBrightness: CGFloat = 0.5
+    private var panStartVolume: Float = 0.5
+    private var panMode: Int = 0
 
     // Apple iOS System-Player style HUD
     private let topGradientView = GradientPassthroughView(topToBottom: true)
@@ -49,11 +61,21 @@ final class NativePlayerViewController: UIViewController {
     private let topLeftPill = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
     private let audioButton = UIButton(type: .system)
     private let subtitleButton = UIButton(type: .system)
+    private let speedButton = UIButton(type: .system)
+    private let sleepButton = UIButton(type: .system)
+    private let pipButton = UIButton(type: .system)
     private let zoomButton = UIButton(type: .system)
     private let muteGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
     private let muteButton = UIButton(type: .system)
+    private let lockGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let lockButton = UIButton(type: .system)
+    private let unlockGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let unlockButton = UIButton(type: .system)
+    private let favGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let favButton = UIButton(type: .system)
     private let listGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
     private let listButton = UIButton(type: .system)
+    private let rightControlsStack = UIStackView()
 
     // Center frosted-glass circles (Apple iOS style)
     private let centerControls = UIStackView()
@@ -111,12 +133,14 @@ final class NativePlayerViewController: UIViewController {
         queue: [NativeQueueItem],
         initialIndex: Int,
         autoPlayNext: Bool,
-        onProgressUpdate: ((String, String, Float) -> Void)? = nil
+        onProgressUpdate: ((String, String, Float) -> Void)? = nil,
+        onToggleFavorite: ((String, Bool) -> Void)? = nil
     ) {
         self.queue = queue
         self.currentIndex = max(0, min(initialIndex, max(0, queue.count - 1)))
         self.autoPlayNext = autoPlayNext
         self.onProgressUpdate = onProgressUpdate
+        self.onToggleFavorite = onToggleFavorite
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
         modalTransitionStyle = .coverVertical
@@ -163,6 +187,8 @@ final class NativePlayerViewController: UIViewController {
     deinit {
         hideTimer?.invalidate()
         toastTimer?.invalidate()
+        sleepTimer?.invalidate()
+        reconnectWorkItem?.cancel()
         teardownRemoteCommands()
         teardownPlayer()
     }
@@ -268,8 +294,6 @@ final class NativePlayerViewController: UIViewController {
     private func registerSystemObservers() {
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(appDidEnterBackground),
-                       name: UIApplication.willResignActiveNotification, object: nil)
-        nc.addObserver(self, selector: #selector(appDidEnterBackground),
                        name: UIApplication.didEnterBackgroundNotification, object: nil)
         nc.addObserver(self, selector: #selector(appWillEnterForeground),
                        name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -363,6 +387,10 @@ final class NativePlayerViewController: UIViewController {
     }
 
     private func loadCurrentItem(useSavedStartPosition: Bool) {
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+        reconnectAttempts = 0
+
         let item = currentItem
         errorCard.isHidden = true
         spinner.startAnimating()
@@ -393,6 +421,7 @@ final class NativePlayerViewController: UIViewController {
 
         mediaPlayer?.isMuted = isMuted
         mediaPlayer?.setFill(zoomFill)
+        mediaPlayer?.rate = item.isLive ? 1.0 : currentSpeed
         mediaPlayer?.open(url: item.url, isLive: item.isLive)
         updatePlayPauseIcon(isPlaying: true)
         refreshNowPlaying()
@@ -406,14 +435,17 @@ final class NativePlayerViewController: UIViewController {
         let displayTitle = Self.cleanChannelName(item.title)
 
         errorHeadingLabel.text = displayTitle
-        listGlass.isHidden = true
+        listGlass.isHidden = !hasMultiple
+        favGlass.isHidden = !isLive || item.itemId.isEmpty
+        speedButton.isHidden = isLive
+        updateFavoriteIcon()
 
         timeLabel.isHidden = isLive
         remainingLabel.isHidden = isLive
         slider.isHidden = isLive
         livePillRow.isHidden = !isLive
         liveTitleLabel.text = displayTitle
-        liveListHintLabel.isHidden = true
+        liveListHintLabel.isHidden = !hasMultiple
 
         if isLive {
             leftButton.setImage(UIImage(systemName: "backward.end.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)), for: .normal)
@@ -426,8 +458,13 @@ final class NativePlayerViewController: UIViewController {
             leftGlass.isHidden = false
             rightGlass.isHidden = false
         }
+    }
 
-
+    private func updateFavoriteIcon() {
+        let isFav = currentItem.isFavorite
+        let name = isFav ? "star.fill" : "star"
+        favButton.setImage(UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
+        favButton.tintColor = isFav ? .systemYellow : .white
     }
 
     // MARK: - Apple iOS System-Player Layout
@@ -456,9 +493,16 @@ final class NativePlayerViewController: UIViewController {
         swipeRight.direction = .right
         let swipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeLeft))
         swipeLeft.direction = .left
+        let panGesture = UIPanGestureRecognizer(target: self, action: #selector(handleVerticalPan(_:)))
+        panGesture.delegate = self
         tapBackgroundView.addGestureRecognizer(swipeUp)
         tapBackgroundView.addGestureRecognizer(swipeRight)
         tapBackgroundView.addGestureRecognizer(swipeLeft)
+        tapBackgroundView.addGestureRecognizer(panGesture)
+
+        hiddenVolumeView.alpha = 0.001
+        hiddenVolumeView.isUserInteractionEnabled = false
+        view.addSubview(hiddenVolumeView)
 
         topGradientView.translatesAutoresizingMaskIntoConstraints = false
         bottomGradientView.translatesAutoresizingMaskIntoConstraints = false
@@ -524,19 +568,30 @@ final class NativePlayerViewController: UIViewController {
 
         configurePillIcon(audioButton, systemName: "waveform", action: #selector(audioTracksTapped))
         configurePillIcon(subtitleButton, systemName: "captions.bubble", action: #selector(subtitleTracksTapped))
+        speedButton.setTitle("1×", for: .normal)
+        speedButton.setTitleColor(.white, for: .normal)
+        speedButton.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+        speedButton.translatesAutoresizingMaskIntoConstraints = false
+        speedButton.addTarget(self, action: #selector(speedTapped), for: .touchUpInside)
+        NSLayoutConstraint.activate([
+            speedButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 30),
+            speedButton.heightAnchor.constraint(equalToConstant: 30)
+        ])
+        configurePillIcon(sleepButton, systemName: "moon.zzz", action: #selector(sleepTimerTapped))
+        configurePillIcon(pipButton, systemName: "pip.enter", action: #selector(openAVPlayerFallback))
         configurePillIcon(zoomButton, systemName: "arrow.up.left.and.arrow.down.right", action: #selector(zoomTapped))
 
-        let pillStack = UIStackView(arrangedSubviews: [routePicker, castButton, audioButton, subtitleButton, zoomButton])
+        let pillStack = UIStackView(arrangedSubviews: [routePicker, castButton, audioButton, subtitleButton, speedButton, sleepButton, pipButton, zoomButton])
         pillStack.axis = .horizontal
         pillStack.alignment = .center
-        pillStack.spacing = 8
+        pillStack.spacing = 6
         pillStack.translatesAutoresizingMaskIntoConstraints = false
         topLeftPill.contentView.addSubview(pillStack)
         NSLayoutConstraint.activate([
             pillStack.topAnchor.constraint(equalTo: topLeftPill.contentView.topAnchor, constant: 6),
             pillStack.bottomAnchor.constraint(equalTo: topLeftPill.contentView.bottomAnchor, constant: -6),
-            pillStack.leadingAnchor.constraint(equalTo: topLeftPill.contentView.leadingAnchor, constant: 12),
-            pillStack.trailingAnchor.constraint(equalTo: topLeftPill.contentView.trailingAnchor, constant: -12),
+            pillStack.leadingAnchor.constraint(equalTo: topLeftPill.contentView.leadingAnchor, constant: 10),
+            pillStack.trailingAnchor.constraint(equalTo: topLeftPill.contentView.trailingAnchor, constant: -10),
             topLeftPill.heightAnchor.constraint(equalToConstant: 42)
         ])
 
@@ -544,13 +599,39 @@ final class NativePlayerViewController: UIViewController {
         muteButton.tintColor = .white
         muteButton.addTarget(self, action: #selector(muteTapped), for: .touchUpInside)
         configureGlassCircle(muteGlass, button: muteButton, size: 42)
-        topRow.addSubview(muteGlass)
+
+        favButton.setImage(UIImage(systemName: "star", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
+        favButton.tintColor = .white
+        favButton.addTarget(self, action: #selector(favoriteTapped), for: .touchUpInside)
+        configureGlassCircle(favGlass, button: favButton, size: 42)
 
         listButton.setImage(UIImage(systemName: "list.bullet", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
         listButton.tintColor = .white
         listButton.addTarget(self, action: #selector(playlistButtonTapped), for: .touchUpInside)
         configureGlassCircle(listGlass, button: listButton, size: 42)
-        topRow.addSubview(listGlass)
+
+        lockButton.setImage(UIImage(systemName: "lock.open", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)), for: .normal)
+        lockButton.tintColor = .white
+        lockButton.addTarget(self, action: #selector(lockTapped), for: .touchUpInside)
+        configureGlassCircle(lockGlass, button: lockButton, size: 42)
+
+        rightControlsStack.axis = .horizontal
+        rightControlsStack.alignment = .center
+        rightControlsStack.spacing = 8
+        rightControlsStack.translatesAutoresizingMaskIntoConstraints = false
+        rightControlsStack.addArrangedSubview(listGlass)
+        rightControlsStack.addArrangedSubview(favGlass)
+        rightControlsStack.addArrangedSubview(lockGlass)
+        rightControlsStack.addArrangedSubview(muteGlass)
+        topRow.addSubview(rightControlsStack)
+
+        unlockButton.setImage(UIImage(systemName: "lock.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .bold)), for: .normal)
+        unlockButton.tintColor = .systemYellow
+        unlockButton.addTarget(self, action: #selector(unlockTapped), for: .touchUpInside)
+        configureGlassCircle(unlockGlass, button: unlockButton, size: 48)
+        unlockGlass.isHidden = true
+        unlockGlass.alpha = 0
+        view.addSubview(unlockGlass)
 
         // Center frosted-glass circles (Apple iOS style)
         leftButton.tintColor = .white
@@ -687,11 +768,9 @@ final class NativePlayerViewController: UIViewController {
             topLeftPill.leadingAnchor.constraint(equalTo: closeGlassButton.trailingAnchor, constant: 10),
             topLeftPill.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
 
-            muteGlass.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
-            muteGlass.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
-
-            listGlass.trailingAnchor.constraint(equalTo: muteGlass.leadingAnchor, constant: -8),
-            listGlass.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
+            rightControlsStack.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
+            rightControlsStack.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
+            topLeftPill.trailingAnchor.constraint(lessThanOrEqualTo: rightControlsStack.leadingAnchor, constant: -8),
 
             centerControls.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             centerControls.centerYAnchor.constraint(equalTo: view.centerYAnchor),
@@ -723,7 +802,10 @@ final class NativePlayerViewController: UIViewController {
 
             toastLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             toastLabel.topAnchor.constraint(equalTo: topRow.bottomAnchor, constant: 14),
-            toastLabel.heightAnchor.constraint(equalToConstant: 32)
+            toastLabel.heightAnchor.constraint(equalToConstant: 32),
+
+            unlockGlass.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            unlockGlass.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12)
         ])
     }
 
@@ -885,10 +967,18 @@ final class NativePlayerViewController: UIViewController {
     }
 
     @objc private func backgroundTapped() {
+        if isLocked {
+            showUnlockButtonTemporarily()
+            return
+        }
         if controlsVisible { hideControlsAnimated() } else { showControls(autoHide: true) }
     }
 
     @objc private func backgroundDoubleTapped(_ gesture: UITapGestureRecognizer) {
+        guard !isLocked else {
+            showUnlockButtonTemporarily()
+            return
+        }
         guard !currentItem.isLive else {
             playPauseTapped()
             return
@@ -906,20 +996,104 @@ final class NativePlayerViewController: UIViewController {
     }
 
     @objc private func handleSwipeUp() {
-        guard queue.count > 1, playlistOverlay.isHidden else { return }
+        guard !isLocked, queue.count > 1, playlistOverlay.isHidden else { return }
         hideTimer?.invalidate()
         let title = currentItem.isLive ? "Senderliste" : "Wiedergabeliste"
         playlistOverlay.show(queue: queue, currentIndex: currentIndex, title: title)
     }
 
     @objc private func handleSwipeRight() {
-        guard playlistOverlay.isHidden else { return }
+        guard !isLocked, playlistOverlay.isHidden else { return }
         stepPrevTapped()
     }
 
     @objc private func handleSwipeLeft() {
-        guard playlistOverlay.isHidden else { return }
+        guard !isLocked, playlistOverlay.isHidden else { return }
         stepNextTapped()
+    }
+
+    @objc private func lockTapped() {
+        isLocked = true
+        hideControlsAnimated()
+        showUnlockButtonTemporarily()
+        showToast("Bildschirm gesperrt")
+    }
+
+    @objc private func unlockTapped() {
+        isLocked = false
+        unlockHideTimer?.invalidate()
+        unlockHideTimer = nil
+        UIView.animate(withDuration: 0.18, animations: {
+            self.unlockGlass.alpha = 0
+        }) { _ in
+            self.unlockGlass.isHidden = true
+        }
+        showControls(autoHide: true)
+        showToast("Entsperrt")
+    }
+
+    private func showUnlockButtonTemporarily() {
+        unlockHideTimer?.invalidate()
+        unlockGlass.isHidden = false
+        UIView.animate(withDuration: 0.18) {
+            self.unlockGlass.alpha = 1
+        }
+        unlockHideTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) { [weak self] _ in
+            guard let self = self, self.isLocked else { return }
+            UIView.animate(withDuration: 0.22, animations: {
+                self.unlockGlass.alpha = 0
+            }) { _ in
+                if self.isLocked {
+                    self.unlockGlass.isHidden = true
+                }
+            }
+        }
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+        guard !isLocked, playlistOverlay.isHidden else { return false }
+        let vel = pan.velocity(in: tapBackgroundView)
+        guard abs(vel.y) > abs(vel.x) * 1.2 else { return false }
+        let x = pan.location(in: tapBackgroundView).x
+        let w = max(1, tapBackgroundView.bounds.width)
+        return x < w * 0.35 || x > w * 0.65
+    }
+
+    @objc private func handleVerticalPan(_ gesture: UIPanGestureRecognizer) {
+        let h = max(180, tapBackgroundView.bounds.height * 0.65)
+        switch gesture.state {
+        case .began:
+            let x = gesture.location(in: tapBackgroundView).x
+            let w = max(1, tapBackgroundView.bounds.width)
+            if x < w * 0.5 {
+                panMode = 1
+                panStartBrightness = view.window?.windowScene?.screen.brightness ?? UIScreen.main.brightness
+            } else {
+                panMode = 2
+                panStartVolume = AVAudioSession.sharedInstance().outputVolume
+            }
+        case .changed:
+            let dy = -gesture.translation(in: tapBackgroundView).y
+            let delta = Float(dy / h)
+            if panMode == 1 {
+                let target = max(0.0, min(1.0, panStartBrightness + CGFloat(delta)))
+                if let scr = view.window?.windowScene?.screen {
+                    scr.brightness = target
+                } else {
+                    UIScreen.main.brightness = target
+                }
+                showToast("Helligkeit: \(Int(round(target * 100))) %")
+            } else if panMode == 2 {
+                let target = max(0.0, min(1.0, panStartVolume + delta))
+                if let slider = hiddenVolumeView.subviews.compactMap({ $0 as? UISlider }).first {
+                    slider.setValue(target, animated: false)
+                }
+                showToast("Lautstärke: \(Int(round(target * 100))) %")
+            }
+        default:
+            panMode = 0
+        }
     }
 
     private func showToast(_ text: String) {
@@ -1087,14 +1261,114 @@ final class NativePlayerViewController: UIViewController {
         loadCurrentItem(useSavedStartPosition: true)
     }
 
+    @objc private func favoriteTapped() {
+        guard currentIndex >= 0, currentIndex < queue.count else { return }
+        let newState = !queue[currentIndex].isFavorite
+        queue[currentIndex].isFavorite = newState
+        updateFavoriteIcon()
+        onToggleFavorite?(queue[currentIndex].itemId, newState)
+        showToast(newState ? "Zu Favoriten hinzugefügt" : "Aus Favoriten entfernt")
+        showControls(autoHide: true)
+    }
+
+    @objc private func speedTapped() {
+        guard !currentItem.isLive else { return }
+        hideTimer?.invalidate()
+        let speeds: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
+        let sheet = UIAlertController(title: "Wiedergabegeschwindigkeit", message: nil, preferredStyle: .actionSheet)
+        for spd in speeds {
+            let label = spd == 1.0 ? "1× (Normal)" : "\(String(format: "%g", spd))×"
+            let prefix = abs(currentSpeed - spd) < 0.01 ? "✓ " : ""
+            sheet.addAction(UIAlertAction(title: "\(prefix)\(label)", style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                self.currentSpeed = spd
+                self.mediaPlayer?.rate = spd
+                self.speedButton.setTitle("\(String(format: "%g", spd))×", for: .normal)
+                self.showToast("Tempo: \(label)")
+                self.scheduleHideControls()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "Abbrechen", style: .cancel) { [weak self] _ in
+            self?.scheduleHideControls()
+        })
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = speedButton
+            pop.sourceRect = speedButton.bounds
+        }
+        present(sheet, animated: true)
+    }
+
+    @objc private func sleepTimerTapped() {
+        hideTimer?.invalidate()
+        var statusMsg: String? = nil
+        if let end = sleepEndDate, end > Date() {
+            let mins = max(1, Int(ceil(end.timeIntervalSinceNow / 60)))
+            statusMsg = "Aktiv: noch ca. \(mins) Min."
+        }
+        let sheet = UIAlertController(title: "Sleep-Timer", message: statusMsg, preferredStyle: .actionSheet)
+        if sleepTimer != nil {
+            sheet.addAction(UIAlertAction(title: "Timer ausschalten", style: .destructive) { [weak self] _ in
+                self?.cancelSleepTimer()
+                self?.showToast("Sleep-Timer deaktiviert")
+                self?.scheduleHideControls()
+            })
+        }
+        for mins in [15, 30, 45, 60, 90] {
+            sheet.addAction(UIAlertAction(title: "\(mins) Minuten", style: .default) { [weak self] _ in
+                self?.startSleepTimer(minutes: mins)
+                self?.showToast("Sleep-Timer: \(mins) Min.")
+                self?.scheduleHideControls()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "Abbrechen", style: .cancel) { [weak self] _ in
+            self?.scheduleHideControls()
+        })
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = sleepButton
+            pop.sourceRect = sleepButton.bounds
+        }
+        present(sheet, animated: true)
+    }
+
+    private func startSleepTimer(minutes: Int) {
+        sleepTimer?.invalidate()
+        let seconds = TimeInterval(minutes * 60)
+        sleepEndDate = Date().addingTimeInterval(seconds)
+        sleepButton.setImage(UIImage(systemName: "moon.zzz.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)), for: .normal)
+        sleepButton.tintColor = .systemYellow
+        sleepTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            self.cancelSleepTimer()
+            self.mediaPlayer?.pause()
+            self.updatePlayPauseIcon(isPlaying: false)
+            self.refreshNowPlaying()
+            self.showToast("Sleep-Timer abgelaufen")
+        }
+    }
+
+    private func cancelSleepTimer() {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        sleepEndDate = nil
+        sleepButton.setImage(UIImage(systemName: "moon.zzz", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)), for: .normal)
+        sleepButton.tintColor = .white
+    }
+
     @objc private func openAVPlayerFallback() {
+        let resumeSeconds = (!currentItem.isLive && (mediaPlayer?.currentTime ?? 0) > 1) ? (mediaPlayer?.currentTime ?? 0) : 0
         mediaPlayer?.stop()
         let headers = ["User-Agent": "VLC/3.0.20 LibVLC/3.0.20"]
         let asset = AVURLAsset(url: currentItem.url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        if resumeSeconds > 1 {
+            player.seek(to: CMTime(seconds: resumeSeconds, preferredTimescale: 600))
+        }
         let vc = AVPlayerViewController()
         vc.player = player
         vc.allowsPictureInPicturePlayback = true
+        if #available(iOS 14.2, *) {
+            vc.canStartPictureInPictureAutomaticallyFromInline = true
+        }
         present(vc, animated: true) {
             player.play()
         }
@@ -1110,6 +1384,10 @@ final class NativePlayerViewController: UIViewController {
 
     @objc private func closeTapped() {
         reportCurrentProgressIfNeeded()
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+        sleepTimer?.invalidate()
+        sleepTimer = nil
         hideTimer?.invalidate()
         toastTimer?.invalidate()
         teardownRemoteCommands()
@@ -1130,7 +1408,7 @@ final class NativePlayerViewController: UIViewController {
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%02d:%02d", m, sec)
     }
 
-    // MARK: - KSPlayer Callbacks
+    // MARK: - MPVEngine Callbacks
 
     private func handleEngineState(_ state: EngineState) {
         guard let player = mediaPlayer else { return }
@@ -1138,6 +1416,9 @@ final class NativePlayerViewController: UIViewController {
         case .opening:
             spinner.startAnimating()
         case .playing:
+            reconnectAttempts = 0
+            reconnectWorkItem?.cancel()
+            reconnectWorkItem = nil
             spinner.stopAnimating()
             errorCard.isHidden = true
             updatePlayPauseIcon(isPlaying: true)
@@ -1165,6 +1446,20 @@ final class NativePlayerViewController: UIViewController {
                 }
             }
         case .error:
+            if currentItem.isLive && reconnectAttempts < 3 {
+                reconnectAttempts += 1
+                spinner.startAnimating()
+                showToast("Verbindung wird neu aufgebaut (\(reconnectAttempts)/3)…")
+                let targetUrl = currentItem.url
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self = self, self.currentItem.url == targetUrl else { return }
+                    self.mediaPlayer?.open(url: targetUrl, isLive: true)
+                }
+                reconnectWorkItem?.cancel()
+                reconnectWorkItem = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+                return
+            }
             spinner.stopAnimating()
             errorCard.isHidden = false
             showControls(autoHide: false)
@@ -1203,6 +1498,15 @@ final class NativePlayerViewController: UIViewController {
             self.currentIndex = qIdx
             self.loadCurrentItem(useSavedStartPosition: false)
             self.showToast(Self.cleanChannelName(self.currentItem.title))
+        }
+        playlistOverlay.onToggleFavorite = { [weak self] qIdx in
+            guard let self = self, qIdx >= 0, qIdx < self.queue.count else { return }
+            let newState = !self.queue[qIdx].isFavorite
+            self.queue[qIdx].isFavorite = newState
+            if qIdx == self.currentIndex {
+                self.updateFavoriteIcon()
+            }
+            self.onToggleFavorite?(self.queue[qIdx].itemId, newState)
         }
         playlistOverlay.onClose = { [weak self] in
             self?.scheduleHideControls()

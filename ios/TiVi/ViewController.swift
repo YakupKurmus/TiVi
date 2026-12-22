@@ -29,6 +29,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
         let ucc = WKUserContentController()
         ucc.addScriptMessageHandler(fetchHandler, contentWorld: .page, name: "nativeFetch")
         ucc.add(self, name: "nativePlay")
+        ucc.add(self, name: "nativeShare")
         ucc.addUserScript(WKUserScript(
             source: Self.nativeFetchShim,
             injectionTime: .atDocumentStart,
@@ -59,8 +60,27 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
         }
     }
 
-    /// Opens native full-screen MobileVLCKit player (MKV, AVI, MP4, TS, HLS, H.265, AC3, DTS, subtitles & full queue navigation).
+    /// Opens native full-screen MPVKit/Apple player or presents native iOS Share Sheet for backups.
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "nativeShare",
+           let body = message.body as? [String: Any],
+           let content = body["content"] as? String {
+            let rawName = (body["filename"] as? String) ?? "tivi-backup.json"
+            let safeName = (rawName as NSString).lastPathComponent
+            let tmpUrl = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
+            try? content.write(to: tmpUrl, atomically: true, encoding: .utf8)
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                let activity = UIActivityViewController(activityItems: [tmpUrl], applicationActivities: nil)
+                if let pop = activity.popoverPresentationController {
+                    pop.sourceView = self.view
+                    pop.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 1, height: 1)
+                }
+                self.present(activity, animated: true)
+            }
+            return
+        }
+
         guard message.name == "nativePlay",
               let body = message.body as? [String: Any] else { return }
 
@@ -122,6 +142,17 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
                 }
             }
 
+            let favoriteCallback: (String, Bool) -> Void = { [weak self] itemId, isFav in
+                guard let self = self, !itemId.isEmpty else { return }
+                if let escapedData = try? JSONSerialization.data(withJSONObject: [itemId, isFav]),
+                   let json = String(data: escapedData, encoding: .utf8) {
+                    self.webView.evaluateJavaScript(
+                        "window.__tiviOnNativeFavorite && window.__tiviOnNativeFavorite.apply(null, \(json));",
+                        completionHandler: nil
+                    )
+                }
+            }
+
             let targetVC: UIViewController
             if playerEngine == "apple" {
                 targetVC = AppleSystemPlayerViewController(
@@ -134,7 +165,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
                     queue: parsedQueue,
                     initialIndex: initialIndex,
                     autoPlayNext: autoPlayNext,
-                    onProgressUpdate: progressCallback
+                    onProgressUpdate: progressCallback,
+                    onToggleFavorite: favoriteCallback
                 )
             }
 
@@ -393,7 +425,7 @@ private final class NativeFetchHandler: NSObject, WKScriptMessageHandlerWithRepl
 
 /// Native Apple iOS System-Player (`AVPlayerViewController`) with full-group glass playlist, AirPlay, PiP,
 /// Bluetooth remote control, background audio playback & progress reporting.
-private final class AppleSystemPlayerViewController: AVPlayerViewController, UIGestureRecognizerDelegate {
+private final class AppleSystemPlayerViewController: AVPlayerViewController, UIGestureRecognizerDelegate, AVPlayerViewControllerDelegate {
     private let queue: [NativeQueueItem]
     private var currentIndex: Int
     private let onProgressUpdate: ((String, String, Float) -> Void)?
@@ -404,6 +436,7 @@ private final class AppleSystemPlayerViewController: AVPlayerViewController, UIG
     private var didSeekInitial = false
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private var wasPlayingBeforeBackground = false
+    private var isPiPActive = false
 
     private let playlistOverlay = GlassPlaylistOverlayView()
     private let toastLabel = UILabel()
@@ -419,6 +452,7 @@ private final class AppleSystemPlayerViewController: AVPlayerViewController, UIG
         self.currentIndex = max(0, min(initialIndex, max(0, queue.count - 1)))
         self.onProgressUpdate = onProgressUpdate
         super.init(nibName: nil, bundle: nil)
+        delegate = self
         allowsPictureInPicturePlayback = true
         if #available(iOS 14.2, *) {
             canStartPictureInPictureAutomaticallyFromInline = true
@@ -623,8 +657,10 @@ private final class AppleSystemPlayerViewController: AVPlayerViewController, UIG
     @objc private func didEnterBg() {
         guard let p = activePlayer else { return }
         wasPlayingBeforeBackground = (p.rate > 0)
-        // Detach player from AVPlayerViewController so iOS does not auto-pause video in background
-        self.player = nil
+        // Detach player from AVPlayerViewController only when PiP is not active so iOS does not cancel PiP
+        if !isPiPActive {
+            self.player = nil
+        }
         try? AVAudioSession.sharedInstance().setActive(true)
         if wasPlayingBeforeBackground && p.rate == 0 {
             p.play()
@@ -637,6 +673,17 @@ private final class AppleSystemPlayerViewController: AVPlayerViewController, UIG
             self.player = activePlayer
         }
         refreshNowPlaying()
+    }
+
+    func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
+        isPiPActive = true
+    }
+
+    func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
+        isPiPActive = false
+        if self.player == nil {
+            self.player = activePlayer
+        }
     }
 
     @objc private func audioRouteChanged(_ note: Notification) {

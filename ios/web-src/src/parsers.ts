@@ -230,6 +230,25 @@ export function xtreamXmltvUrl(config: PlaylistConfig): string {
   return `${host}/xmltv.php?${q}`;
 }
 
+export function buildXtreamCatchupUrl(
+  config: PlaylistConfig,
+  channelId: string,
+  startMs: number,
+  endMs: number
+): string {
+  const host = normalizeHost(config.xtreamHost);
+  const encUser = encodeURIComponent(config.xtreamUser.trim());
+  const encPass = encodeURIComponent(config.xtreamPass.trim());
+  const ext = config.xtreamFormat || 'm3u8';
+  const match = channelId.match(/^xt_([^_]+)_/);
+  const streamId = match ? match[1] : channelId;
+  const durationMin = Math.max(1, Math.round((endMs - startMs) / 60_000));
+  const d = new Date(startMs);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const startFmt = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}:${pad(d.getHours())}-${pad(d.getMinutes())}`;
+  return `${host}/timeshift/${encUser}/${encPass}/${durationMin}/${startFmt}/${streamId}.${ext}`;
+}
+
 async function fetchJsonStrict(url: string): Promise<any> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Server antwortete mit HTTP ${res.status}`);
@@ -291,7 +310,9 @@ export async function loadXtream(
       logoUrl: s.stream_icon || '',
       tvgId: s.epg_channel_id || name,
       badge,
-      timeRange: 'Live'
+      timeRange: 'Live',
+      tvArchive: Boolean(Number(s.tv_archive)),
+      tvArchiveDuration: Number(s.tv_archive_duration || 0) || undefined
     };
   });
 

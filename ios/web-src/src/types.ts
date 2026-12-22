@@ -53,6 +53,8 @@ export interface Channel {
   nextShow?: string;
   nextTime?: string;
   progress?: number;
+  tvArchive?: boolean;
+  tvArchiveDuration?: number;
 }
 
 export interface Episode {

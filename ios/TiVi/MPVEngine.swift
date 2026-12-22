@@ -85,8 +85,8 @@ final class MPVEngine: NSObject, GLKViewDelegate {
             }
         }
         let nc = NotificationCenter.default
-        nc.addObserver(self, selector: #selector(onWillResignActive), name: UIApplication.willResignActiveNotification, object: nil)
-        nc.addObserver(self, selector: #selector(onWillResignActive), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        nc.addObserver(self, selector: #selector(onDidEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        nc.addObserver(self, selector: #selector(onDidBecomeActive), name: UIApplication.willEnterForegroundNotification, object: nil)
         nc.addObserver(self, selector: #selector(onDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
     }
 
@@ -97,6 +97,7 @@ final class MPVEngine: NSObject, GLKViewDelegate {
         mpvGL = nil
         mpv = nil
         if let gl {
+            EAGLContext.setCurrent(glContext)
             mpv_render_context_set_update_callback(gl, nil, nil)
             mpv_render_context_free(gl)
         }
@@ -106,7 +107,7 @@ final class MPVEngine: NSObject, GLKViewDelegate {
         }
     }
 
-    @objc private func onWillResignActive() {
+    @objc private func onDidEnterBackground() {
         handleEnterBackground()
     }
 

@@ -4,6 +4,7 @@ import UIKit
 /// Animates flying in from bottom to top, and out from top to bottom.
 final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate {
     var onSelectIndex: ((Int) -> Void)?
+    var onToggleFavorite: ((Int) -> Void)?
     var onClose: (() -> Void)?
 
     private static let cellReuseId = "SharedGlassChannelCell"
@@ -357,8 +358,20 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
             logoUrl: item.logo,
             isLive: item.isLive,
             isCurrent: qIdx == currentIndex,
+            isFavorite: item.isFavorite,
+            showFavorite: !item.itemId.isEmpty && item.isLive,
             cache: Self.logoCache,
-            session: Self.logoSession
+            session: Self.logoSession,
+            onFavoriteTap: { [weak self] in
+                guard let self = self, qIdx < self.queue.count else { return }
+                self.queue[qIdx].isFavorite.toggle()
+                self.onToggleFavorite?(qIdx)
+                if self.selectedGroup == "Favoriten" {
+                    self.applyFilter()
+                } else {
+                    self.tableView.reloadData()
+                }
+            }
         )
         return cell
     }
@@ -377,6 +390,8 @@ private final class SharedGlassChannelCell: UITableViewCell {
     private let titleLbl = UILabel()
     private let subtitleLbl = UILabel()
     private let livePill = UILabel()
+    private let favButton = UIButton(type: .system)
+    private var onFavoriteTap: (() -> Void)?
     private var currentLogoKey: String = ""
     private var imageTask: URLSessionDataTask?
 
@@ -424,6 +439,10 @@ private final class SharedGlassChannelCell: UITableViewCell {
         livePill.setContentHuggingPriority(.required, for: .horizontal)
         contentView.addSubview(livePill)
 
+        favButton.translatesAutoresizingMaskIntoConstraints = false
+        favButton.addTarget(self, action: #selector(favTapped), for: .touchUpInside)
+        contentView.addSubview(favButton)
+
         NSLayoutConstraint.activate([
             logoBox.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
             logoBox.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
@@ -442,7 +461,12 @@ private final class SharedGlassChannelCell: UITableViewCell {
             textStack.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
             textStack.trailingAnchor.constraint(lessThanOrEqualTo: livePill.leadingAnchor, constant: -8),
 
-            livePill.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
+            favButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
+            favButton.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            favButton.widthAnchor.constraint(equalToConstant: 34),
+            favButton.heightAnchor.constraint(equalToConstant: 34),
+
+            livePill.trailingAnchor.constraint(equalTo: favButton.leadingAnchor, constant: -6),
             livePill.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
             livePill.heightAnchor.constraint(equalToConstant: 18)
         ])
@@ -452,10 +476,15 @@ private final class SharedGlassChannelCell: UITableViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
+    @objc private func favTapped() {
+        onFavoriteTap?()
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         imageTask?.cancel()
         imageTask = nil
+        onFavoriteTap = nil
         currentLogoKey = ""
         logoImageView.image = nil
         monogramLabel.isHidden = false
@@ -467,8 +496,11 @@ private final class SharedGlassChannelCell: UITableViewCell {
         logoUrl: String,
         isLive: Bool,
         isCurrent: Bool,
+        isFavorite: Bool,
+        showFavorite: Bool,
         cache: NSCache<NSString, UIImage>,
-        session: URLSession
+        session: URLSession,
+        onFavoriteTap: @escaping () -> Void
     ) {
         backgroundColor = isCurrent ? UIColor.white.withAlphaComponent(0.16) : .clear
         titleLbl.text = title
@@ -477,6 +509,16 @@ private final class SharedGlassChannelCell: UITableViewCell {
         subtitleLbl.isHidden = subtitle.isEmpty
         livePill.isHidden = !isCurrent
         livePill.text = isLive ? " ● LIVE " : " ▶ "
+        favButton.isHidden = !showFavorite
+        favButton.setImage(
+            UIImage(
+                systemName: isFavorite ? "star.fill" : "star",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+            ),
+            for: .normal
+        )
+        favButton.tintColor = isFavorite ? .systemYellow : UIColor.white.withAlphaComponent(0.45)
+        self.onFavoriteTap = onFavoriteTap
 
         imageTask?.cancel()
         imageTask = nil

@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clapperboard, Download, Film, Heart, LayoutGrid, List, MoreHorizontal, Pencil, Play, Plus, Radio, RefreshCw, Search, Settings, SkipForward, Star, Trash2, Tv, Upload } from 'lucide-react';
+import { Calendar, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clapperboard, Clock, Download, Eye, EyeOff, Film, Heart, LayoutGrid, List, MoreHorizontal, Pencil, Pin, Play, Plus, Radio, RefreshCw, RotateCcw, Search, Settings, SkipForward, Star, Trash2, Tv, Upload, X } from 'lucide-react';
 import { MobilePlayer } from './components/MobilePlayer';
 import {
   attachEpgToChannels,
+  buildXtreamCatchupUrl,
   fetchTextMaybeGzip,
   loadXtream,
   loadXtreamSeriesEpisodes,
@@ -11,7 +12,7 @@ import {
   xtreamXmltvUrl
 } from './parsers';
 import { DEMO_CHANNELS, DEMO_VOD } from './sampleData';
-import { AppTab, Channel, ColorThemeId, PlaylistConfig, PlaylistType, VodItem } from './types';
+import { AppTab, Channel, ColorThemeId, EpgProgram, PlaylistConfig, PlaylistType, VodItem } from './types';
 import { useClock } from './hooks';
 import {
   clearPlaylistCache,
@@ -22,8 +23,10 @@ import {
   savePlaylistCacheFor
 } from './db';
 import {
+  ContinueWatchingItem,
   WatchHistoryState,
   buildBackupPayload,
+  buildContinueWatching,
   clearWatchHistory,
   loadWatchHistory,
   recordWatchEntry,
@@ -129,14 +132,17 @@ const MobileVodTab: React.FC<{
   genre: string;
   watchlist: Set<string>;
   progressMap?: Record<string, number>;
+  continueItems?: ContinueWatchingItem[];
   onGenre: (g: string) => void;
   onOpen: (v: VodItem) => void;
   onToggleWatchlist: (id: string) => void;
-}> = ({ t, vod, genre, watchlist, progressMap = {}, onGenre, onOpen, onToggleWatchlist }) => {
+}> = ({ t, vod, genre, watchlist, progressMap = {}, continueItems = [], onGenre, onOpen, onToggleWatchlist }) => {
   const [heroIdx, setHeroIdx] = useState(0);
   const heroTouchX = useRef<number | null>(null);
   const [sortBy, setSortBy] = useState<'default' | 'title' | 'year' | 'recent' | 'rating'>('default');
   const [groupMenuOpen, setGroupMenuOpen] = useState(false);
+  const [vodQuery, setVodQuery] = useState('');
+  const [vodVisibleCount, setVodVisibleCount] = useState(120);
   const items = useMemo(() => vod.filter((v) => v.type === t), [vod, t]);
   const genreOptions = useMemo(() => {
     const counts = new Map<string, number>();
@@ -162,13 +168,17 @@ const MobileVodTab: React.FC<{
     [items]
   );
   const filtered = useMemo(() => {
+    const qLower = vodQuery.trim().toLowerCase();
     const base =
       genre === 'Alle'
         ? items
         : genre === 'Merkliste'
         ? items.filter((v) => watchlist.has(v.id))
         : items.filter((v) => (v.genre || '').trim() === genre);
-    const copy = [...base];
+    const searched = qLower
+      ? base.filter((v) => v.title.toLowerCase().includes(qLower) || v.genre.toLowerCase().includes(qLower))
+      : base;
+    const copy = [...searched];
     switch (sortBy) {
       case 'title':
         return copy.sort((a, b) => a.title.localeCompare(b.title, 'de'));
@@ -180,11 +190,17 @@ const MobileVodTab: React.FC<{
       default:
         return copy;
     }
-  }, [items, genre, watchlist, sortBy]);
+  }, [items, genre, watchlist, sortBy, vodQuery]);
 
   useEffect(() => {
     setHeroIdx(0);
+    setVodQuery('');
+    setVodVisibleCount(120);
   }, [t]);
+
+  useEffect(() => {
+    setVodVisibleCount(120);
+  }, [genre, sortBy, vodQuery]);
 
   const heroItem = heroList[heroIdx % Math.max(1, heroList.length)];
   const plural = t === 'series' ? 'Serien' : 'Filme';
@@ -262,8 +278,28 @@ const MobileVodTab: React.FC<{
         </div>
       )}
 
-      {/* Gruppen-Dropdown in Glas-Optik + Sortierung */}
+      {/* In-Tab-Suche + Gruppen-Dropdown in Glas-Optik + Sortierung */}
       <div className={`px-4 space-y-2.5 relative ${genre !== 'Alle' ? 'pt-1' : ''}`}>
+        <div className="relative">
+          <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/45 pointer-events-none" />
+          <input
+            value={vodQuery}
+            onChange={(e) => setVodQuery(e.target.value)}
+            placeholder={`${plural} durchsuchen…`}
+            type="search"
+            className="glass w-full rounded-2xl pl-9 pr-9 py-2.5 text-sm text-white placeholder:text-white/45 outline-none"
+          />
+          {vodQuery && (
+            <button
+              onClick={() => setVodQuery('')}
+              aria-label="Suche leeren"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-white/55"
+            >
+              <X size={15} />
+            </button>
+          )}
+        </div>
+
         <div className="relative">
           <button
             onClick={() => setGroupMenuOpen((v) => !v)}
@@ -326,8 +362,42 @@ const MobileVodTab: React.FC<{
         </div>
       </div>
 
-      {genre === 'Alle' && sortBy === 'default' ? (
+      {genre === 'Alle' && sortBy === 'default' && !vodQuery.trim() ? (
         <>
+          {continueItems.length > 0 && (
+            <section className="space-y-2.5">
+              <div className="px-4">
+                <h3 className="text-lg font-bold">Weiterschauen ›</h3>
+              </div>
+              <div className="flex gap-3 overflow-x-auto no-scrollbar px-4 pb-1">
+                {continueItems.map(({ item, progress, episodeLabel }) => (
+                  <button
+                    key={`vcw_${item.id}`}
+                    onClick={() => onOpen(item)}
+                    className={`shrink-0 w-[210px] aspect-video rounded-2xl border border-white/15 bg-gradient-to-br ${
+                      item.gradient || 'from-slate-700/70 to-zinc-950'
+                    } overflow-hidden relative text-left p-3 flex flex-col justify-between active:scale-95 transition`}
+                  >
+                    {item.posterUrl && (
+                      <img src={item.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover opacity-70" loading="lazy" />
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/30 to-black/15" />
+                    <span className="relative self-end text-[10px] px-1.5 py-0.5 rounded bg-black/55 tabular-nums font-medium">
+                      {Math.round(progress * 100)} %
+                    </span>
+                    <div className="relative space-y-1">
+                      <div className="text-xs font-bold truncate">{item.title}</div>
+                      <div className="text-[10px] text-white/75 truncate">{episodeLabel || item.genre}</div>
+                      <div className="w-full h-1 rounded-full bg-white/25 overflow-hidden">
+                        <div className="h-full bg-white" style={{ width: `${Math.max(4, Math.round(progress * 100))}%` }} />
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
           <section className="space-y-2.5">
             <div className="px-4">
               <h3 className="text-lg font-bold">{t === 'series' ? 'Must-See Serien ›' : 'Highlights ›'}</h3>
@@ -367,14 +437,26 @@ const MobileVodTab: React.FC<{
         </>
       ) : filtered.length === 0 ? (
         <p className="text-center text-white/50 py-10 text-sm">
-          {genre === 'Merkliste' ? 'Noch nichts auf der Merkliste.' : `Keine ${plural} in „${genre}“.`}
+          {genre === 'Merkliste' ? 'Noch nichts auf der Merkliste.' : `Keine ${plural} gefunden.`}
         </p>
       ) : (
-        <div className="grid grid-cols-2 gap-x-3 gap-y-4 px-4">
-          {filtered.slice(0, 300).map((v) => (
-            <MobilePoster key={v.id} v={v} progress={progressMap[v.id] ?? 0} onOpen={onOpen} />
-          ))}
-        </div>
+        <>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-4 px-4">
+            {filtered.slice(0, vodVisibleCount).map((v) => (
+              <MobilePoster key={v.id} v={v} progress={progressMap[v.id] ?? 0} onOpen={onOpen} />
+            ))}
+          </div>
+          {vodVisibleCount < filtered.length && (
+            <div className="px-4 pt-2">
+              <button
+                onClick={() => setVodVisibleCount((c) => Math.min(filtered.length, c + 120))}
+                className="glass rounded-2xl w-full py-3.5 text-sm font-semibold text-white/85 active:bg-white/10"
+              >
+                Weitere {plural} laden ({Math.min(vodVisibleCount, filtered.length)} / {filtered.length})
+              </button>
+            </div>
+          )}
+        </>
       )}
     </div>
   );
@@ -386,11 +468,38 @@ export default function MobileApp() {
   const [channels, setChannels] = useState<Channel[]>(DEMO_CHANNELS);
   const [vod, setVod] = useState<VodItem[]>(DEMO_VOD);
   const [watchHistory, setWatchHistory] = useState<WatchHistoryState>(() => loadWatchHistory());
+  const epgMapRef = useRef<Record<string, EpgProgram[]>>({});
+  const [catchupChannel, setCatchupChannel] = useState<Channel | null>(null);
+  const continueItemsAll = useMemo(() => buildContinueWatching(vod, watchHistory), [vod, watchHistory]);
+  const continueMovies = useMemo(() => continueItemsAll.filter((c) => c.item.type === 'movie'), [continueItemsAll]);
+  const continueSeries = useMemo(() => continueItemsAll.filter((c) => c.item.type === 'series'), [continueItemsAll]);
   const [group, setGroup] = useState('Alle');
   const [liveSelectedGroup, setLiveSelectedGroup] = useState<string | null>(null);
   const [liveViewMode, setLiveViewMode] = useState<'grid' | 'list' | 'guide'>('list');
   const [liveSort, setLiveSort] = useState<'default' | 'recent' | 'asc' | 'desc'>('default');
   const [liveMenuOpen, setLiveMenuOpen] = useState(false);
+  const [liveOverviewQuery, setLiveOverviewQuery] = useState('');
+  const [livePrefixFilter, setLivePrefixFilter] = useState('Alle');
+  const [liveEditGroups, setLiveEditGroups] = useState(false);
+  const [liveChannelQuery, setLiveChannelQuery] = useState('');
+  const [liveChannelSearchOpen, setLiveChannelSearchOpen] = useState(false);
+  const [liveGroupDropdownOpen, setLiveGroupDropdownOpen] = useState(false);
+  const [pinnedGroups, setPinnedGroups] = useState<Set<string>>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('tivi_pinned_groups_v1') || '[]');
+      return new Set(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const [hiddenGroups, setHiddenGroups] = useState<Set<string>>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('tivi_hidden_groups_v1') || '[]');
+      return new Set(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      return new Set();
+    }
+  });
   const [genre, setGenre] = useState('Alle');
   const [query, setQuery] = useState('');
   const [visibleCount, setVisibleCount] = useState(CHANNEL_BATCH);
@@ -535,17 +644,20 @@ export default function MobileApp() {
       const cached = (await loadPlaylistCacheFor(plId)) || (await loadPlaylistCache());
       let initial = DEMO_CHANNELS;
       if (!cancelled && cached && cached.channels.length > 0 && targetPl.type !== 'demo') {
-        setChannels(cached.channels);
+        epgMapRef.current = cached.epgByChannel || {};
+        const refreshed = Object.keys(epgMapRef.current).length > 0
+          ? attachEpgToChannels(cached.channels, epgMapRef.current)
+          : cached.channels;
+        setChannels(refreshed);
         if (cached.vod.length) setVod(cached.vod);
-        initial = cached.channels;
+        initial = refreshed;
         setStatus(`Aus IndexedDB geladen: ${cached.meta.channelCount} Sender`);
       }
       if (!cancelled && autoStart) {
         const lastId = localStorage.getItem('tivi_last_channel');
         const target = (lastId && initial.find((c) => c.id === lastId)) || initial[0];
         if (target) {
-          setActiveCh(target);
-          setPlay({ url: target.streamUrl, title: target.name, subtitle: target.show ?? target.group, live: true });
+          playChannel(target, initial);
         }
       }
       if (!cancelled && targetPl.type !== 'demo' && targetPl.autoSyncOnStart !== false) {
@@ -556,6 +668,42 @@ export default function MobileApp() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (Object.keys(epgMapRef.current).length > 0) {
+        setChannels((prev) => attachEpgToChannels(prev, epgMapRef.current));
+      }
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const togglePinGroup = (name: string) => {
+    setPinnedGroups((prev) => {
+      const next = new Set(prev);
+      next.has(name) ? next.delete(name) : next.add(name);
+      try {
+        localStorage.setItem('tivi_pinned_groups_v1', JSON.stringify([...next]));
+      } catch {}
+      return next;
+    });
+  };
+
+  const toggleHideGroup = (name: string) => {
+    setHiddenGroups((prev) => {
+      const next = new Set(prev);
+      next.has(name) ? next.delete(name) : next.add(name);
+      try {
+        localStorage.setItem('tivi_hidden_groups_v1', JSON.stringify([...next]));
+      } catch {}
+      return next;
+    });
+  };
+
+  const extractGroupPrefix = (name: string): string | null => {
+    const m = name.trim().match(/^([A-Za-zÀ-ÿ0-9]{2,6})\s*[|:\-–•]\s*.+/);
+    return m ? m[1].toUpperCase() : null;
+  };
 
   const groups = useMemo(() => ['Alle', 'Favoriten', ...Array.from(new Set(channels.map((c) => c.group)))], [channels]);
   const groupCounts = useMemo(() => {
@@ -571,21 +719,94 @@ export default function MobileApp() {
       favCategories: Array.from(favCounts.entries()).map(([name, count]) => ({ name, count }))
     };
   }, [channels, favs]);
+
+  const livePrefixOptions = useMemo(() => {
+    const prefixCounts = new Map<string, number>();
+    for (const cat of groupCounts.categories) {
+      if (hiddenGroups.has(cat.name)) continue;
+      const pfx = extractGroupPrefix(cat.name);
+      if (pfx) prefixCounts.set(pfx, (prefixCounts.get(pfx) || 0) + 1);
+    }
+    const detected = Array.from(prefixCounts.entries())
+      .filter(([, count]) => count >= 2)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 12)
+      .map(([pfx]) => pfx);
+    const chips: string[] = ['Alle'];
+    if (pinnedGroups.size > 0) chips.push('Angepinnt');
+    return [...chips, ...detected];
+  }, [groupCounts.categories, hiddenGroups, pinnedGroups.size]);
+
+  const recentLiveChannels = useMemo(() => {
+    const chMap = new Map(channels.map((c) => [c.id, c]));
+    const out: Channel[] = [];
+    const seen = new Set<string>();
+    for (const entry of watchHistory.recent) {
+      if (entry.kind !== 'channel') continue;
+      const ch = chMap.get(entry.id);
+      if (ch && !seen.has(ch.id)) {
+        seen.add(ch.id);
+        out.push(ch);
+        if (out.length >= 6) break;
+      }
+    }
+    return out;
+  }, [channels, watchHistory.recent]);
+
+  const filteredOverviewCategories = useMemo(() => {
+    const qLower = liveOverviewQuery.trim().toLowerCase();
+    return groupCounts.categories.filter((cat) => {
+      if (!liveEditGroups && hiddenGroups.has(cat.name)) return false;
+      if (livePrefixFilter === 'Angepinnt' && !pinnedGroups.has(cat.name)) return false;
+      if (livePrefixFilter !== 'Alle' && livePrefixFilter !== 'Angepinnt') {
+        if (extractGroupPrefix(cat.name) !== livePrefixFilter) return false;
+      }
+      if (qLower && !cat.name.toLowerCase().includes(qLower)) return false;
+      return true;
+    });
+  }, [groupCounts.categories, liveOverviewQuery, livePrefixFilter, liveEditGroups, hiddenGroups, pinnedGroups]);
+
+  const pinnedOverviewCategories = useMemo(
+    () => filteredOverviewCategories.filter((cat) => pinnedGroups.has(cat.name) && !hiddenGroups.has(cat.name)),
+    [filteredOverviewCategories, pinnedGroups, hiddenGroups]
+  );
+
+  const overviewMatchingChannels = useMemo(() => {
+    const qLower = liveOverviewQuery.trim().toLowerCase();
+    if (qLower.length < 2) return [];
+    return channels
+      .filter(
+        (c) =>
+          c.name.toLowerCase().includes(qLower) ||
+          (c.show ?? '').toLowerCase().includes(qLower)
+      )
+      .slice(0, 20);
+  }, [channels, liveOverviewQuery]);
+
   const list = useMemo(() => {
-    const base = channels.filter((c) =>
-      group === 'Alle' ? true : group === 'Favoriten' ? favs.has(c.id) : c.group === group
-    );
+    const qLower = liveChannelQuery.trim().toLowerCase();
+    const base = channels.filter((c) => {
+      const inGroup = group === 'Alle' ? true : group === 'Favoriten' ? favs.has(c.id) : c.group === group;
+      if (!inGroup) return false;
+      if (qLower) {
+        return (
+          c.name.toLowerCase().includes(qLower) ||
+          (c.show ?? '').toLowerCase().includes(qLower)
+        );
+      }
+      return true;
+    });
     if (liveSort === 'default') return base;
     const copy = [...base];
     if (liveSort === 'asc') return copy.sort((a, b) => a.name.localeCompare(b.name, 'de'));
     if (liveSort === 'desc') return copy.sort((a, b) => b.name.localeCompare(a.name, 'de'));
     return copy.reverse();
-  }, [channels, group, favs, liveSort]);
+  }, [channels, group, favs, liveSort, liveChannelQuery]);
   const visibleList = useMemo(() => list.slice(0, visibleCount), [list, visibleCount]);
 
   useEffect(() => {
     setVisibleCount(CHANNEL_BATCH);
-  }, [group, channels, liveSort]);
+  }, [group, channels, liveSort, liveChannelQuery]);
 
   const toggleFav = (id: string) => {
     setFavs((prev) => {
@@ -616,24 +837,39 @@ export default function MobileApp() {
         const clamped = Math.max(0, Math.min(1, progress));
         const itemProgress = { ...(prev.itemProgress || {}) };
         if (itemId) itemProgress[itemId] = clamped;
+        const episodeProgress = { ...(prev.episodeProgress || {}) };
+        if (epId) episodeProgress[epId] = clamped;
         const watchedEpisodes = { ...(prev.watchedEpisodes || {}) };
         if (epId && clamped >= 0.95) {
           watchedEpisodes[epId] = true;
         }
         const recent = itemId ? prev.recent.map((r) => (r.id === itemId ? { ...r, progress: clamped } : r)) : prev.recent;
-        const next = { ...prev, itemProgress, watchedEpisodes, recent };
+        const next = { ...prev, itemProgress, episodeProgress, watchedEpisodes, recent };
         try {
           localStorage.setItem('tivi_history_v1', JSON.stringify(next));
         } catch {}
         return next;
       });
     };
+    (window as any).__tiviOnNativeFavorite = (itemId: string, isFav: boolean) => {
+      if (!itemId) return;
+      setFavs((prev) => {
+        const next = new Set(prev);
+        if (isFav) next.add(itemId);
+        else next.delete(itemId);
+        try {
+          localStorage.setItem('tivi_favs', JSON.stringify([...next]));
+        } catch {}
+        return next;
+      });
+    };
     return () => {
       delete (window as any).__tiviOnNativeProgress;
+      delete (window as any).__tiviOnNativeFavorite;
     };
   }, []);
 
-  const playChannel = (c: Channel) => {
+  const playChannel = (c: Channel, poolOverride?: Channel[]) => {
     setActiveCh(c);
     localStorage.setItem('tivi_last_channel', c.id);
     setWatchHistory((prev) =>
@@ -647,11 +883,17 @@ export default function MobileApp() {
       })
     );
     const nativePlay = getNativePlay();
-    // On native iOS app, play ALL Live TV streams (.ts & .m3u8) in native KSPlayer (AirPlay, Chromecast, Bluetooth & Background)
+    // On native iOS app, play ALL Live TV streams (.ts & .m3u8) in native MPVKit (AirPlay, Chromecast, Bluetooth & Background)
     if (nativePlay) {
-      const pool = channels.length ? channels : list;
+      const pool = poolOverride && poolOverride.length ? poolOverride : (channels.length ? channels : list);
       const fullIdx = Math.max(0, pool.findIndex((ch) => ch.id === c.id));
-      const slice = pool.slice(0, 4000);
+      const maxQueue = 4000;
+      let start = 0;
+      if (pool.length > maxQueue) {
+        start = Math.max(0, Math.min(fullIdx - Math.floor(maxQueue / 2), pool.length - maxQueue));
+      }
+      const slice = pool.slice(start, start + maxQueue);
+      const currentIndex = Math.max(0, fullIdx - start);
       const queue = slice.map((ch) => ({
         url: ch.streamUrl,
         title: ch.name,
@@ -672,7 +914,7 @@ export default function MobileApp() {
         itemId: c.id,
         startPosition: 0,
         queue,
-        currentIndex: fullIdx >= 0 && fullIdx < slice.length ? fullIdx : 0,
+        currentIndex,
         autoPlayNext: true,
         playerEngine: defaultPlayer
       });
@@ -697,7 +939,11 @@ export default function MobileApp() {
     episodeLabel?: string
   ) => {
     if (!url) return;
-    const savedProgress = item ? watchHistory.itemProgress?.[item.id] ?? 0 : 0;
+    const savedProgress = episodeId
+      ? watchHistory.episodeProgress?.[episodeId] ?? 0
+      : item
+      ? watchHistory.itemProgress?.[item.id] ?? 0
+      : 0;
     const resumePos = savedProgress > 0.02 && savedProgress < 0.94 ? savedProgress : 0;
     lastNativeEpisodeRef.current = episodeId;
     if (item) {
@@ -715,7 +961,7 @@ export default function MobileApp() {
       );
     }
     const nativePlay = getNativePlay();
-    // On native iOS app, ALWAYS play Movies & Series in built-in MobileVLCKit with full episode/movie queue
+    // On native iOS app, ALWAYS play Movies & Series in native player with full episode/movie queue
     if (nativePlay) {
       let queue: Array<{
         url: string;
@@ -731,15 +977,18 @@ export default function MobileApp() {
       if (item && item.type === 'series' && item.episodes && item.episodes.length > 0) {
         queue = item.episodes
           .filter((ep) => Boolean(ep.streamUrl || item.streamUrl))
-          .map((ep) => ({
-            url: ep.streamUrl || item.streamUrl || url,
-            title: `${item.title} · S${ep.season}E${ep.number}`,
-            subtitle: ep.title,
-            live: false,
-            itemId: item.id,
-            episodeId: ep.id,
-            startPosition: ep.id === episodeId ? resumePos : 0
-          }));
+          .map((ep) => {
+            const epProg = ep.id === episodeId ? resumePos : (watchHistory.episodeProgress?.[ep.id] ?? 0);
+            return {
+              url: ep.streamUrl || item.streamUrl || url,
+              title: `${item.title} · S${ep.season}E${ep.number}`,
+              subtitle: ep.title,
+              live: false,
+              itemId: item.id,
+              episodeId: ep.id,
+              startPosition: epProg > 0.02 && epProg < 0.94 ? epProg : 0
+            };
+          });
         const foundIdx = queue.findIndex((q) => q.episodeId === episodeId || q.url === url);
         currentIndex = foundIdx >= 0 ? foundIdx : 0;
       } else if (item && item.type === 'movie') {
@@ -833,6 +1082,7 @@ export default function MobileApp() {
       const plId = target.id || `pl_${syncedAt}`;
       const withId: PlaylistConfig = { ...target, id: plId };
       if (withId.type === 'demo') {
+        epgMapRef.current = {};
         setChannels(DEMO_CHANNELS);
         setVod(DEMO_VOD);
         upsertPlaylist({ ...withId, lastSyncedAt: syncedAt });
@@ -844,7 +1094,7 @@ export default function MobileApp() {
         const { channels: parsed, detectedEpgUrl } = parseM3uWithMeta(raw);
         if (!parsed.length) throw new Error('Keine Sender in der M3U gefunden');
         let loaded = parsed;
-        let epgMap = {};
+        let epgMap: Record<string, EpgProgram[]> = {};
         const epgUrl = withId.epgUrl.trim() || detectedEpgUrl || '';
         if (withId.loadEpg !== false && epgUrl) {
           setStatus(`${parsed.length} Sender geladen · Lade EPG …`);
@@ -859,6 +1109,7 @@ export default function MobileApp() {
             loaded = attachEpgToChannels(parsed, epgMap);
           } catch {}
         }
+        epgMapRef.current = epgMap;
         setChannels(loaded);
         upsertPlaylist({ ...withId, epgUrl, lastSyncedAt: syncedAt });
         const cacheData = {
@@ -876,7 +1127,7 @@ export default function MobileApp() {
         const r = await loadXtream(withId, setStatus);
         if (!r.channels.length) throw new Error('Keine Live-Sender vom Xtream-Server erhalten');
         let loaded = r.channels;
-        let epgMap = {};
+        let epgMap: Record<string, EpgProgram[]> = {};
         const epgUrl = withId.epgUrl.trim() || xtreamXmltvUrl(withId);
         if (withId.loadEpg !== false && epgUrl) {
           setStatus(`${r.channels.length} Sender · Lade EPG …`);
@@ -891,6 +1142,7 @@ export default function MobileApp() {
             loaded = attachEpgToChannels(r.channels, epgMap);
           } catch {}
         }
+        epgMapRef.current = epgMap;
         const nextVod = r.vod.length ? r.vod : DEMO_VOD;
         setChannels(loaded);
         setVod(nextVod);
@@ -906,6 +1158,9 @@ export default function MobileApp() {
       }
       setGroup('Alle');
       setLiveSelectedGroup(null);
+      setLiveChannelQuery('');
+      setLiveChannelSearchOpen(false);
+      setLiveGroupDropdownOpen(false);
       setGenre('Alle');
     } catch (e) {
       const msg = (e as Error)?.message || 'Verbindung fehlgeschlagen';
@@ -921,8 +1176,12 @@ export default function MobileApp() {
     setCfg(pl);
     setGroup('Alle');
     setLiveSelectedGroup(null);
+    setLiveChannelQuery('');
+    setLiveChannelSearchOpen(false);
+    setLiveGroupDropdownOpen(false);
     setGenre('Alle');
     if (pl.type === 'demo') {
+      epgMapRef.current = {};
       setChannels(DEMO_CHANNELS);
       setVod(DEMO_VOD);
       setStatus(`Aktive Wiedergabeliste: ${pl.name || 'TiVi Demo'}`);
@@ -930,15 +1189,19 @@ export default function MobileApp() {
     }
     const cached = await loadPlaylistCacheFor(id);
     if (cached && cached.channels.length > 0) {
-      setChannels(cached.channels);
+      epgMapRef.current = cached.epgByChannel || {};
+      const refreshed = Object.keys(epgMapRef.current).length > 0
+        ? attachEpgToChannels(cached.channels, epgMapRef.current)
+        : cached.channels;
+      setChannels(refreshed);
       setVod(cached.vod.length ? cached.vod : DEMO_VOD);
       await savePlaylistCache({
         playlistKey: cached.meta.playlistKey,
-        channels: cached.channels,
+        channels: refreshed,
         vod: cached.vod,
         epgByChannel: cached.epgByChannel
       });
-      setStatus(`Gewechselt zu „${pl.name || 'Playlist'}“ (${cached.channels.length} Sender)`);
+      setStatus(`Gewechselt zu „${pl.name || 'Playlist'}“ (${refreshed.length} Sender)`);
     } else {
       await loadPlaylist(pl);
     }
@@ -1036,86 +1299,310 @@ export default function MobileApp() {
         onScroll={handleMainScroll}
       >
         {tab === 'live' && liveSelectedGroup === null && (
-          <div className="px-4 space-y-5 pb-4">
-            {/* Favoriten Sektion (transparente Glas-Optik) */}
-            <section className="space-y-2">
-              <h2 className="text-sm font-medium text-white/60 px-1">Favoriten</h2>
-              <div className="glass rounded-2xl divide-y divide-white/10 overflow-hidden">
+          <div className="px-4 space-y-4 pb-4">
+            {/* 1. Kombi-Suche für Gruppen & Sender */}
+            <div className="relative">
+              <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/45 pointer-events-none" />
+              <input
+                value={liveOverviewQuery}
+                onChange={(e) => setLiveOverviewQuery(e.target.value)}
+                placeholder="Gruppe oder Sender suchen…"
+                type="search"
+                className="glass w-full rounded-2xl pl-10 pr-9 py-2.5 text-sm text-white placeholder:text-white/45 outline-none"
+              />
+              {liveOverviewQuery && (
                 <button
-                  onClick={() => {
-                    setGroup('Favoriten');
-                    setLiveSelectedGroup('Favoriten');
-                    setLiveMenuOpen(false);
-                  }}
-                  className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/10 transition-colors"
+                  onClick={() => setLiveOverviewQuery('')}
+                  aria-label="Suche leeren"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-white/55 hover:text-white"
                 >
-                  <span className="flex items-center gap-3 min-w-0">
-                    <Star size={18} className="text-amber-400 fill-amber-400 shrink-0" />
-                    <span className="text-[16px] font-semibold text-white truncate">Favoriten</span>
-                  </span>
-                  <span className="flex items-center gap-2 text-sm text-white/55 shrink-0">
-                    <span className="tabular-nums">{favs.size}</span>
-                    <ChevronRight size={16} />
-                  </span>
+                  <X size={16} />
                 </button>
-                {groupCounts.favCategories.map((fg) => (
+              )}
+            </div>
+
+            {/* 2. Auto-Präfix-Chips (DE, AT, TR, Angepinnt...) */}
+            {livePrefixOptions.length > 1 && (
+              <div className="flex gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                {livePrefixOptions.map((pfx) => {
+                  const active = livePrefixFilter === pfx;
+                  return (
+                    <button
+                      key={pfx}
+                      onClick={() => setLivePrefixFilter(pfx)}
+                      className={`chip !min-h-[34px] !px-3.5 text-xs font-semibold transition-colors ${
+                        active ? 'pill-active' : 'text-white/80'
+                      }`}
+                    >
+                      {pfx === 'Angepinnt' ? '📌 Angepinnt' : pfx}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 3. Zuletzt geschaut (1-Tap Schnellstart) */}
+            {!liveOverviewQuery.trim() && recentLiveChannels.length > 0 && (
+              <section className="space-y-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-white/55 px-1 flex items-center gap-1.5">
+                  <Clock size={12} /> Zuletzt geschaut
+                </h2>
+                <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-0.5">
+                  {recentLiveChannels.map((ch) => {
+                    const title = cleanChannelTitle(ch.name);
+                    return (
+                      <button
+                        key={`rec_live_${ch.id}`}
+                        onClick={() => playChannel(ch)}
+                        className="glass shrink-0 w-[164px] rounded-2xl p-2.5 flex items-center gap-2.5 text-left active:scale-95 transition-transform"
+                      >
+                        <span className="w-10 h-10 rounded-xl bg-white/10 border border-white/15 shrink-0 flex items-center justify-center p-1 overflow-hidden">
+                          {ch.logoUrl ? (
+                            <img src={ch.logoUrl} alt="" className="w-full h-full object-contain" loading="lazy" />
+                          ) : (
+                            <span className="text-xs font-bold text-white/75">{title.slice(0, 2).toUpperCase()}</span>
+                          )}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-xs font-semibold text-white truncate">{title}</span>
+                          <span className="block text-[10px] text-white/55 truncate mt-0.5">{ch.show || ch.group}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* Direkte Sendertreffer bei Suche */}
+            {overviewMatchingChannels.length > 0 && (
+              <section className="space-y-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-white/55 px-1">
+                  Passende Sender ({overviewMatchingChannels.length})
+                </h2>
+                <ul className="space-y-2">
+                  {overviewMatchingChannels.map((c) => {
+                    const title = cleanChannelTitle(c.name);
+                    return (
+                      <li key={`ov_ch_${c.id}`} className="glass rounded-2xl flex items-center gap-3 px-3.5 py-2.5">
+                        <button
+                          onClick={() => playChannel(c)}
+                          className="flex-1 min-w-0 flex items-center gap-3 text-left active:opacity-75 transition-opacity"
+                        >
+                          <span className="w-10 h-10 rounded-xl bg-white/10 border border-white/15 shrink-0 flex items-center justify-center p-1 overflow-hidden">
+                            {c.logoUrl ? (
+                              <img src={c.logoUrl} alt="" className="w-full h-full object-contain" loading="lazy" />
+                            ) : (
+                              <span className="text-xs font-bold text-white/75">{title.slice(0, 2).toUpperCase()}</span>
+                            )}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="flex items-center gap-1.5">
+                              <span className="text-sm font-semibold text-white truncate">{title}</span>
+                              {c.badge && c.badge !== 'SD' && (
+                                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-white/12 text-white/80 shrink-0">
+                                  {c.badge}
+                                </span>
+                              )}
+                            </span>
+                            <span className="block text-[11px] text-white/60 truncate mt-0.5">
+                              {c.show ? `${c.show}${c.timeRange && c.timeRange !== 'Live' ? ` (${c.timeRange})` : ''} · ` : ''}
+                              {c.group}
+                            </span>
+                          </span>
+                        </button>
+                        <button
+                          aria-label="Favorit"
+                          onClick={() => toggleFav(c.id)}
+                          className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 active:scale-90 transition-transform"
+                        >
+                          <Heart size={17} className={favs.has(c.id) ? 'text-amber-400 fill-amber-400' : 'text-white/40'} />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
+
+            {/* 4. Favoriten Sektion */}
+            {!liveOverviewQuery.trim() && livePrefixFilter === 'Alle' && (
+              <section className="space-y-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-white/55 px-1">Favoriten</h2>
+                <div className="glass rounded-2xl divide-y divide-white/10 overflow-hidden">
                   <button
-                    key={`favcat_${fg.name}`}
                     onClick={() => {
-                      setGroup(fg.name);
-                      setLiveSelectedGroup(fg.name);
+                      setGroup('Favoriten');
+                      setLiveSelectedGroup('Favoriten');
+                      setLiveChannelQuery('');
+                      setLiveChannelSearchOpen(false);
                       setLiveMenuOpen(false);
                     }}
                     className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/10 transition-colors"
                   >
                     <span className="flex items-center gap-3 min-w-0">
-                      <Radio size={17} className="text-white/75 shrink-0" />
-                      <span className="text-[16px] font-semibold text-white truncate">{fg.name}</span>
+                      <Star size={18} className="text-amber-400 fill-amber-400 shrink-0" />
+                      <span className="text-[16px] font-semibold text-white truncate">Favoriten</span>
                     </span>
                     <span className="flex items-center gap-2 text-sm text-white/55 shrink-0">
-                      <span className="tabular-nums">{fg.count}</span>
+                      <span className="tabular-nums">{favs.size}</span>
                       <ChevronRight size={16} />
                     </span>
                   </button>
-                ))}
-              </div>
-            </section>
+                  {groupCounts.favCategories.slice(0, 5).map((fg) => (
+                    <button
+                      key={`favcat_${fg.name}`}
+                      onClick={() => {
+                        setGroup(fg.name);
+                        setLiveSelectedGroup(fg.name);
+                        setLiveChannelQuery('');
+                        setLiveChannelSearchOpen(false);
+                        setLiveMenuOpen(false);
+                      }}
+                      className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-white/10 transition-colors"
+                    >
+                      <span className="flex items-center gap-3 min-w-0">
+                        <Radio size={16} className="text-white/75 shrink-0" />
+                        <span className="text-[15px] font-medium text-white truncate">{fg.name}</span>
+                      </span>
+                      <span className="flex items-center gap-2 text-sm text-white/55 shrink-0">
+                        <span className="tabular-nums">{fg.count}</span>
+                        <ChevronRight size={16} />
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
 
-            {/* Kategorien Sektion (transparente Glas-Optik) */}
+            {/* 5. Angepinnte Gruppen */}
+            {pinnedOverviewCategories.length > 0 && livePrefixFilter !== 'Angepinnt' && !liveEditGroups && (
+              <section className="space-y-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-white/55 px-1 flex items-center gap-1.5">
+                  <Pin size={12} className="text-amber-400" /> Angepinnt
+                </h2>
+                <div className="glass rounded-2xl divide-y divide-white/10 overflow-hidden">
+                  {pinnedOverviewCategories.map((cat) => (
+                    <button
+                      key={`pin_${cat.name}`}
+                      onClick={() => {
+                        setGroup(cat.name);
+                        setLiveSelectedGroup(cat.name);
+                        setLiveChannelQuery('');
+                        setLiveChannelSearchOpen(false);
+                        setLiveMenuOpen(false);
+                      }}
+                      className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/10 transition-colors"
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Pin size={14} className="text-amber-400 shrink-0" />
+                        <span className="text-[16px] font-semibold text-white truncate">{cat.name}</span>
+                      </span>
+                      <span className="flex items-center gap-2 text-sm text-white/55 shrink-0">
+                        <span className="tabular-nums">{cat.count}</span>
+                        <ChevronRight size={16} />
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* 6. Kategorien Sektion inkl. Bearbeiten (Anpinnen / Ausblenden) */}
             <section className="space-y-2">
-              <h2 className="text-sm font-medium text-white/60 px-1">Kategorien</h2>
-              <div className="glass rounded-2xl divide-y divide-white/10 overflow-hidden">
+              <div className="flex items-center justify-between px-1">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-white/55">
+                  Kategorien ({filteredOverviewCategories.length})
+                </h2>
                 <button
-                  onClick={() => {
-                    setGroup('Alle');
-                    setLiveSelectedGroup('Alle Sender');
-                    setLiveMenuOpen(false);
-                  }}
-                  className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/10 transition-colors"
+                  onClick={() => setLiveEditGroups((v) => !v)}
+                  className={`text-xs font-semibold px-2.5 py-1 rounded-full transition-colors ${
+                    liveEditGroups ? 'pill-active' : 'bg-white/10 text-white/75'
+                  }`}
                 >
-                  <span className="text-[16px] font-semibold text-white truncate">Alle Sender</span>
-                  <span className="flex items-center gap-2 text-sm text-white/55 shrink-0">
-                    <span className="tabular-nums">{channels.length}</span>
-                    <ChevronRight size={16} />
-                  </span>
+                  {liveEditGroups ? 'Fertig' : 'Bearbeiten'}
                 </button>
-                {groupCounts.categories.map((cat) => (
+              </div>
+              <div className="glass rounded-2xl divide-y divide-white/10 overflow-hidden">
+                {!liveOverviewQuery.trim() && livePrefixFilter === 'Alle' && !liveEditGroups && (
                   <button
-                    key={`cat_${cat.name}`}
                     onClick={() => {
-                      setGroup(cat.name);
-                      setLiveSelectedGroup(cat.name);
+                      setGroup('Alle');
+                      setLiveSelectedGroup('Alle Sender');
+                      setLiveChannelQuery('');
+                      setLiveChannelSearchOpen(false);
                       setLiveMenuOpen(false);
                     }}
                     className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/10 transition-colors"
                   >
-                    <span className="text-[16px] font-semibold text-white truncate">{cat.name}</span>
+                    <span className="text-[16px] font-semibold text-white truncate">Alle Sender</span>
                     <span className="flex items-center gap-2 text-sm text-white/55 shrink-0">
-                      <span className="tabular-nums">{cat.count}</span>
+                      <span className="tabular-nums">{channels.length}</span>
                       <ChevronRight size={16} />
                     </span>
                   </button>
-                ))}
+                )}
+                {filteredOverviewCategories.map((cat) => {
+                  const isPinned = pinnedGroups.has(cat.name);
+                  const isHidden = hiddenGroups.has(cat.name);
+                  if (liveEditGroups) {
+                    return (
+                      <div
+                        key={`cat_${cat.name}`}
+                        className={`w-full px-4 py-3 flex items-center justify-between gap-2 ${
+                          isHidden ? 'opacity-45' : ''
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[15px] font-semibold text-white truncate">{cat.name}</div>
+                          <div className="text-[11px] text-white/50 tabular-nums">{cat.count} Sender</div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            onClick={() => togglePinGroup(cat.name)}
+                            aria-label={isPinned ? 'Lösen' : 'Anpinnen'}
+                            className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
+                              isPinned ? 'bg-amber-400 text-black' : 'bg-white/10 text-white/70'
+                            }`}
+                          >
+                            <Pin size={15} />
+                          </button>
+                          <button
+                            onClick={() => toggleHideGroup(cat.name)}
+                            aria-label={isHidden ? 'Einblenden' : 'Ausblenden'}
+                            className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
+                              isHidden ? 'bg-red-500/30 text-red-200' : 'bg-white/10 text-white/70'
+                            }`}
+                          >
+                            {isHidden ? <EyeOff size={15} /> : <Eye size={15} />}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <button
+                      key={`cat_${cat.name}`}
+                      onClick={() => {
+                        setGroup(cat.name);
+                        setLiveSelectedGroup(cat.name);
+                        setLiveChannelQuery('');
+                        setLiveChannelSearchOpen(false);
+                        setLiveMenuOpen(false);
+                      }}
+                      className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-white/10 transition-colors"
+                    >
+                      <span className="text-[16px] font-semibold text-white truncate">{cat.name}</span>
+                      <span className="flex items-center gap-2 text-sm text-white/55 shrink-0">
+                        <span className="tabular-nums">{cat.count}</span>
+                        <ChevronRight size={16} />
+                      </span>
+                    </button>
+                  );
+                })}
+                {filteredOverviewCategories.length === 0 && (
+                  <p className="text-center text-sm text-white/50 py-6">Keine passenden Kategorien.</p>
+                )}
               </div>
             </section>
           </div>
@@ -1123,35 +1610,133 @@ export default function MobileApp() {
 
         {tab === 'live' && liveSelectedGroup !== null && (
           <div className="relative pb-4">
-            {/* Group Header (< Back | Group Title | ••• Menu) */}
+            {/* Group Header (< Back | Group Switcher Dropdown | Search + ••• Menu) */}
             <div
-              className="sticky top-0 z-20 px-4 pb-3 flex items-center justify-between gap-3 backdrop-blur-xl"
+              className="sticky top-0 z-20 px-4 pb-3 space-y-2 backdrop-blur-xl"
               style={{
                 paddingTop: 'max(10px, env(safe-area-inset-top))',
-                background: 'color-mix(in srgb, var(--tivi-bg) 78%, transparent)'
+                background: 'color-mix(in srgb, var(--tivi-bg) 82%, transparent)'
               }}
             >
-              <button
-                onClick={() => {
-                  setLiveSelectedGroup(null);
-                  setLiveMenuOpen(false);
-                }}
-                aria-label="Zurück"
-                className="btn-round glass !w-10 !h-10 shrink-0 active:scale-95 transition-transform"
-              >
-                <ChevronLeft size={22} />
-              </button>
-              <h2 className="text-[17px] font-bold tracking-tight truncate text-center flex-1">
-                {liveSelectedGroup}
-              </h2>
-              <button
-                onClick={() => setLiveMenuOpen((v) => !v)}
-                aria-label="Ansicht und Sortierung"
-                className="btn-round glass !w-10 !h-10 shrink-0 active:scale-95 transition-transform"
-              >
-                <MoreHorizontal size={20} />
-              </button>
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  onClick={() => {
+                    setLiveSelectedGroup(null);
+                    setLiveMenuOpen(false);
+                    setLiveGroupDropdownOpen(false);
+                    setLiveChannelSearchOpen(false);
+                    setLiveChannelQuery('');
+                  }}
+                  aria-label="Zurück"
+                  className="btn-round glass !w-10 !h-10 shrink-0 active:scale-95 transition-transform"
+                >
+                  <ChevronLeft size={22} />
+                </button>
+                <button
+                  onClick={() => {
+                    setLiveGroupDropdownOpen((v) => !v);
+                    setLiveMenuOpen(false);
+                  }}
+                  className="min-w-0 flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-full active:bg-white/10"
+                >
+                  <h2 className="text-[17px] font-bold tracking-tight truncate">{liveSelectedGroup}</h2>
+                  <ChevronDown
+                    size={16}
+                    className={`shrink-0 text-white/65 transition-transform ${liveGroupDropdownOpen ? 'rotate-180' : ''}`}
+                  />
+                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    onClick={() => {
+                      setLiveChannelSearchOpen((v) => {
+                        if (v) setLiveChannelQuery('');
+                        return !v;
+                      });
+                    }}
+                    aria-label="In Gruppe suchen"
+                    className={`btn-round glass !w-10 !h-10 active:scale-95 transition-transform ${
+                      liveChannelSearchOpen ? 'pill-active' : ''
+                    }`}
+                  >
+                    <Search size={18} />
+                  </button>
+                  <button
+                    onClick={() => {
+                      setLiveMenuOpen((v) => !v);
+                      setLiveGroupDropdownOpen(false);
+                    }}
+                    aria-label="Ansicht und Sortierung"
+                    className="btn-round glass !w-10 !h-10 active:scale-95 transition-transform"
+                  >
+                    <MoreHorizontal size={20} />
+                  </button>
+                </div>
+              </div>
+
+              {liveChannelSearchOpen && (
+                <div className="relative">
+                  <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/45 pointer-events-none" />
+                  <input
+                    value={liveChannelQuery}
+                    onChange={(e) => setLiveChannelQuery(e.target.value)}
+                    placeholder={`In „${liveSelectedGroup}“ suchen…`}
+                    type="search"
+                    autoFocus
+                    className="glass w-full rounded-2xl pl-9 pr-9 py-2 text-sm text-white placeholder:text-white/45 outline-none"
+                  />
+                  {liveChannelQuery && (
+                    <button
+                      onClick={() => setLiveChannelQuery('')}
+                      aria-label="Suche leeren"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-white/55"
+                    >
+                      <X size={15} />
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
+
+            {/* Schneller Gruppen-Wechsler im Header */}
+            {liveGroupDropdownOpen && (
+              <>
+                <div className="fixed inset-0 z-20" onClick={() => setLiveGroupDropdownOpen(false)} />
+                <div
+                  className="glass-strong fixed inset-x-4 z-30 rounded-2xl max-h-[60dvh] overflow-y-auto overscroll-contain divide-y divide-white/10 shadow-2xl"
+                  style={{ top: 'calc(max(10px, env(safe-area-inset-top)) + 52px)' }}
+                >
+                  {[
+                    { name: 'Favoriten', count: favs.size, targetGroup: 'Favoriten' },
+                    { name: 'Alle Sender', count: channels.length, targetGroup: 'Alle' },
+                    ...groupCounts.categories
+                      .filter((c) => !hiddenGroups.has(c.name))
+                      .map((c) => ({ name: c.name, count: c.count, targetGroup: c.name }))
+                  ].map((opt) => {
+                    const selected = liveSelectedGroup === opt.name;
+                    return (
+                      <button
+                        key={`sw_${opt.name}`}
+                        onClick={() => {
+                          setGroup(opt.targetGroup);
+                          setLiveSelectedGroup(opt.name);
+                          setLiveGroupDropdownOpen(false);
+                          setLiveChannelQuery('');
+                        }}
+                        className={`w-full px-4 py-3 flex items-center justify-between gap-3 text-left text-sm ${
+                          selected ? 'bg-white/12 text-amber-400 font-semibold' : 'text-white/90 active:bg-white/10'
+                        }`}
+                      >
+                        <span className="truncate">{opt.name}</span>
+                        <span className="flex items-center gap-2 shrink-0 text-xs text-white/55">
+                          <span className="tabular-nums">{opt.count}</span>
+                          {selected && <Check size={14} className="text-amber-400" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
 
             {/* ••• View & Sorting Menu */}
             {liveMenuOpen && (
@@ -1159,7 +1744,7 @@ export default function MobileApp() {
                 <div className="fixed inset-0 z-20" onClick={() => setLiveMenuOpen(false)} />
                 <div
                   className="glass-strong fixed right-4 z-30 w-64 rounded-2xl shadow-2xl overflow-hidden text-sm"
-                  style={{ top: 'calc(max(10px, env(safe-area-inset-top)) + 48px)' }}
+                  style={{ top: 'calc(max(10px, env(safe-area-inset-top)) + 52px)' }}
                 >
                   <div className="px-4 pt-3 pb-1.5 text-xs font-medium text-white/50">Ansicht</div>
                   {(
@@ -1213,7 +1798,7 @@ export default function MobileApp() {
               </>
             )}
 
-            {/* Channel List / Grid (transparente Glas-Optik wie Senderliste) */}
+            {/* Channel List / Grid / TV-Guide */}
             {liveViewMode === 'grid' ? (
               <div className="px-4 grid grid-cols-2 gap-3 pt-1">
                 {visibleList.map((c) => {
@@ -1229,6 +1814,11 @@ export default function MobileApp() {
                           <img src={c.logoUrl} alt="" className="max-h-12 max-w-[80%] object-contain" loading="lazy" />
                         ) : (
                           <span className="text-sm font-bold text-white/75">{title.slice(0, 2).toUpperCase()}</span>
+                        )}
+                        {c.badge && c.badge !== 'SD' && (
+                          <span className="absolute top-1.5 left-1.5 text-[9px] font-bold px-1.5 py-0.5 rounded bg-black/50 text-white/85">
+                            {c.badge}
+                          </span>
                         )}
                         <button
                           aria-label="Favorit"
@@ -1251,7 +1841,9 @@ export default function MobileApp() {
               <ul className="px-4 space-y-2 pt-1">
                 {visibleList.map((c) => {
                   const title = cleanChannelTitle(c.name);
-                  const sub = [c.show, c.group].filter(Boolean).join(' · ');
+                  const currentLine = c.show
+                    ? `${c.show}${c.timeRange && c.timeRange !== 'Live' ? ` · ${c.timeRange}` : ''}`
+                    : c.group;
                   return (
                     <li key={c.id} className="glass rounded-2xl flex items-center gap-3 px-3.5 py-2.5">
                       <button
@@ -1266,8 +1858,17 @@ export default function MobileApp() {
                           )}
                         </span>
                         <span className="min-w-0 flex-1">
-                          <span className="block text-[15px] font-semibold text-white truncate">{title}</span>
-                          {sub && <span className="block text-xs text-white/60 truncate mt-0.5">{sub}</span>}
+                          <span className="flex items-center gap-1.5">
+                            <span className="text-[15px] font-semibold text-white truncate">{title}</span>
+                            {c.badge && c.badge !== 'SD' && (
+                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-white/12 text-white/80 shrink-0">
+                                {c.badge}
+                              </span>
+                            )}
+                          </span>
+                          {currentLine && (
+                            <span className="block text-xs text-white/70 truncate mt-0.5">{currentLine}</span>
+                          )}
                           {liveViewMode === 'guide' && c.progress != null && (
                             <span className="block h-[3px] mt-1.5 rounded-full bg-white/15 overflow-hidden">
                               <span
@@ -1276,8 +1877,23 @@ export default function MobileApp() {
                               />
                             </span>
                           )}
+                          {liveViewMode === 'guide' && c.nextShow && (
+                            <span className="block text-[11px] text-white/45 truncate mt-1">
+                              Danach: {c.nextShow}
+                              {c.nextTime ? ` (${c.nextTime.split(' – ')[0]})` : ''}
+                            </span>
+                          )}
                         </span>
                       </button>
+                      {c.tvArchive && cfg.type === 'xtream' && (
+                        <button
+                          aria-label="Catch-Up / Replay"
+                          onClick={() => setCatchupChannel(c)}
+                          className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 text-sky-300 active:scale-90 transition-transform"
+                        >
+                          <RotateCcw size={16} />
+                        </button>
+                      )}
                       <button
                         aria-label="Favorit"
                         onClick={() => toggleFav(c.id)}
@@ -1312,6 +1928,7 @@ export default function MobileApp() {
             genre={genre}
             watchlist={watchlist}
             progressMap={watchHistory.itemProgress}
+            continueItems={continueMovies}
             onGenre={setGenre}
             onOpen={openDetail}
             onToggleWatchlist={toggleWatchlist}
@@ -1324,6 +1941,7 @@ export default function MobileApp() {
             genre={genre}
             watchlist={watchlist}
             progressMap={watchHistory.itemProgress}
+            continueItems={continueSeries}
             onGenre={setGenre}
             onOpen={openDetail}
             onToggleWatchlist={toggleWatchlist}
@@ -1600,11 +2218,18 @@ export default function MobileApp() {
                 <button
                   onClick={() => {
                     const json = buildBackupPayload();
+                    const filename = `tivi-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                    const nativeShare = (window as any).webkit?.messageHandlers?.nativeShare;
+                    if (nativeShare) {
+                      nativeShare.postMessage({ filename, content: json });
+                      setBackupStatus('Share-Sheet für Backup geöffnet.');
+                      return;
+                    }
                     const blob = new Blob([json], { type: 'application/json' });
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement('a');
                     a.href = url;
-                    a.download = `tivi-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                    a.download = filename;
                     a.click();
                     URL.revokeObjectURL(url);
                     setBackupStatus('Backup als JSON exportiert.');
@@ -1665,11 +2290,12 @@ export default function MobileApp() {
             <section className="glass rounded-3xl p-4">
               <h2 className="font-semibold text-lg mb-2">4. Gesten &amp; Bedienung</h2>
               <ul className="text-sm text-white/70 space-y-2">
-                <li>👆 Tippen im Player: Steuerung ein/aus</li>
-                <li>↕️ Im Live-Player nach oben/unten wischen: Sender wechseln</li>
-                <li>📋 Listen-Symbol: Senderliste &amp; Gruppen-Dropdown</li>
-                <li>⭐ Stern: Favorit (Gruppe „Favoriten“)</li>
-                <li>🎬 Filme &amp; Serien: Nativer VLCKit-Vollbildplayer (MKV, AVI, MP4, H.265, AC3, DTS, Tonspur &amp; Untertitel)</li>
+                <li>👆 Tippen im Player: Steuerung ein/aus (oder Entsperren bei aktivem Lock)</li>
+                <li>↔️ Links/Rechts wischen: Sender bzw. Episode wechseln</li>
+                <li>↕️ Links/Rechts vertikal wischen: Helligkeit (links) &amp; Lautstärke (rechts)</li>
+                <li>📋 Hochwischen oder Listen-Symbol: Glas-Senderliste &amp; Gruppen-Dropdown</li>
+                <li>🔒 Schloss, 🌙 Sleep-Timer, 1× Tempo &amp; ⭐ Favoriten direkt im Player</li>
+                <li>🎬 MPVKit-Vollbildplayer: Live-TV (.ts/.m3u8), MKV, AVI, MP4, HDR, AC3/DTS, AirPlay &amp; Chromecast</li>
               </ul>
             </section>
 
@@ -1707,6 +2333,83 @@ export default function MobileApp() {
           );
         })}
       </nav>
+
+      {catchupChannel && (() => {
+        const now = Date.now();
+        const maxDays = catchupChannel.tvArchiveDuration || 7;
+        const minMs = now - maxDays * 86_400_000;
+        const rawList =
+          epgMapRef.current[(catchupChannel.tvgId || '').toLowerCase()] ||
+          epgMapRef.current[catchupChannel.name.toLowerCase()] ||
+          [];
+        const pastPrograms = rawList
+          .filter((p) => p.endMs < now && p.startMs >= minMs)
+          .sort((a, b) => b.startMs - a.startMs)
+          .slice(0, 80);
+        const fmtTime = (ms: number) => new Date(ms).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+        const fmtDate = (ms: number) => new Date(ms).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit' });
+        return (
+          <div
+            className="fixed inset-0 z-30 flex flex-col justify-end bg-black/60"
+            onClick={() => setCatchupChannel(null)}
+          >
+            <div
+              className="glass-strong rounded-t-[28px] flex flex-col max-h-[78dvh] overflow-hidden"
+              style={{ paddingBottom: 'max(14px, env(safe-area-inset-bottom))' }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="pt-2.5 pb-1 flex justify-center shrink-0">
+                <div className="w-10 h-1 rounded-full bg-white/30" />
+              </div>
+              <div className="flex items-center justify-between gap-3 px-5 py-3 border-b border-white/10 shrink-0">
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold truncate">Catch-Up · {cleanChannelTitle(catchupChannel.name)}</h3>
+                  <p className="text-xs text-white/55">Archiv der letzten {maxDays} Tage</p>
+                </div>
+                <button
+                  onClick={() => setCatchupChannel(null)}
+                  aria-label="Schließen"
+                  className="btn-round !w-9 !h-9 shrink-0"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="overflow-y-auto overscroll-contain p-4 space-y-2">
+                {pastPrograms.length === 0 ? (
+                  <p className="text-center text-sm text-white/55 py-8">
+                    Keine vergangenen EPG-Sendungen für diesen Sender im Cache gefunden.
+                  </p>
+                ) : (
+                  pastPrograms.map((prog) => (
+                    <button
+                      key={prog.id}
+                      onClick={() => {
+                        const url = buildXtreamCatchupUrl(activePlaylist || cfg, catchupChannel.id, prog.startMs, prog.endMs);
+                        setCatchupChannel(null);
+                        playVod(
+                          prog.title,
+                          `${cleanChannelTitle(catchupChannel.name)} · ${fmtDate(prog.startMs)} ${fmtTime(prog.startMs)}`,
+                          url
+                        );
+                      }}
+                      className="glass rounded-2xl w-full px-4 py-3 text-left flex items-center gap-3 active:bg-white/10"
+                    >
+                      <RotateCcw size={16} className="text-sky-300 shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-semibold text-white truncate">{prog.title}</div>
+                        <div className="text-xs text-white/55 mt-0.5">
+                          {fmtDate(prog.startMs)} · {fmtTime(prog.startMs)} – {fmtTime(prog.endMs)}
+                        </div>
+                      </div>
+                      <Play size={15} className="text-white/70 shrink-0" />
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {detail && (() => {
         const savedProg = watchHistory.itemProgress?.[detail.id] ?? 0;
@@ -1940,10 +2643,14 @@ export default function MobileApp() {
             onProgress={(pct) => {
               if (!play.itemId) return;
               const id = play.itemId;
+              const epId = play.episodeId;
               setWatchHistory((prev) => {
                 const itemProgress = { ...(prev.itemProgress || {}), [id]: pct };
+                const episodeProgress = epId
+                  ? { ...(prev.episodeProgress || {}), [epId]: pct }
+                  : prev.episodeProgress;
                 const recent = prev.recent.map((r) => (r.id === id ? { ...r, progress: pct } : r));
-                const next = { ...prev, itemProgress, recent };
+                const next = { ...prev, itemProgress, episodeProgress, recent };
                 try {
                   localStorage.setItem('tivi_history_v1', JSON.stringify(next));
                 } catch {}

@@ -8,6 +8,7 @@ export interface WatchHistoryState {
   genreCounts: Record<string, number>;
   watchedEpisodes?: Record<string, boolean>;
   itemProgress?: Record<string, number>;
+  episodeProgress?: Record<string, number>;
 }
 
 const EMPTY_HISTORY: WatchHistoryState = {
@@ -15,7 +16,8 @@ const EMPTY_HISTORY: WatchHistoryState = {
   playCounts: {},
   genreCounts: {},
   watchedEpisodes: {},
-  itemProgress: {}
+  itemProgress: {},
+  episodeProgress: {}
 };
 
 export function loadWatchHistory(): WatchHistoryState {
@@ -29,7 +31,8 @@ export function loadWatchHistory(): WatchHistoryState {
       playCounts: parsed.playCounts && typeof parsed.playCounts === 'object' ? parsed.playCounts : {},
       genreCounts: parsed.genreCounts && typeof parsed.genreCounts === 'object' ? parsed.genreCounts : {},
       watchedEpisodes: parsed.watchedEpisodes && typeof parsed.watchedEpisodes === 'object' ? parsed.watchedEpisodes : {},
-      itemProgress: parsed.itemProgress && typeof parsed.itemProgress === 'object' ? parsed.itemProgress : {}
+      itemProgress: parsed.itemProgress && typeof parsed.itemProgress === 'object' ? parsed.itemProgress : {},
+      episodeProgress: parsed.episodeProgress && typeof parsed.episodeProgress === 'object' ? parsed.episodeProgress : {}
     };
   } catch {
     return EMPTY_HISTORY;
@@ -66,6 +69,11 @@ export function clearWatchHistory(): WatchHistoryState {
 
 const BACKUP_KEYS = [
   'tivi_playlist',
+  'tivi_playlists_v1',
+  'tivi_active_playlist_id',
+  'tivi_ios_player',
+  'tivi_pinned_groups_v1',
+  'tivi_hidden_groups_v1',
   'tivi_favs',
   'tivi_watchlist',
   'tivi_design',

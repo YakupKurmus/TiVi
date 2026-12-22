@@ -7,7 +7,7 @@ Eine saubere **IPTV-App** im **Apple TV (tvOS) Milchglas-Design** (Obsidian-Hint
 |---|---|---|---|
 | **Android TV & Fire TV** | `android-tv/` (Kotlin, Jetpack Compose, Media3 ExoPlayer) | [`.github/workflows/android-tv.yml`](.github/workflows/android-tv.yml) (`android-v*`) | `cd android-tv && gradle :app:assembleDebug` |
 | **Desktop (Windows & macOS)** | `desktop/` (Electron + React + TypeScript + `hls.js`) | [`.github/workflows/desktop.yml`](.github/workflows/desktop.yml) (`desktop-v*`) | `cd desktop && npm install && npm run build:win` / `build:mac` |
-| **iOS (native `.ipa`)** | `ios/` (Swift + `KSPlayer` Metal + eigene Web-UI in `ios/web-src/`) | [`.github/workflows/ios.yml`](.github/workflows/ios.yml) (`ios-v*`) | `cd ios && ./open-in-xcode.sh` oder GitHub Actions `.ipa` |
+| **iOS (native `.ipa`)** | `ios/` (Swift + `MPVKit` + eigene Web-UI in `ios/web-src/`) | [`.github/workflows/ios.yml`](.github/workflows/ios.yml) (`ios-v*`) | `cd ios && ./open-in-xcode.sh` oder GitHub Actions `.ipa` |
 | **Web-App / iOS PWA** | `pwa/` (Installierbare PWA + Safari HLS) | [`.github/workflows/pwa.yml`](.github/workflows/pwa.yml) (`pwa-v*`) | Live unter https://yakupkurmus.github.io/TiVi/ |
 
 ## Getrennte CI/CD-Workflows (GitHub Actions)
@@ -21,7 +21,7 @@ Jede Plattform hat ihren eigenen Ordner und einen eigenen Workflow mit Pfad-Filt
   - *EPG, Gruppen & Einstellungen* (Volles Seitenmenü, Gruppen + EPG)
   - *Apple TV Milchglas (Klassisch)*
 - **5 Farbschemata**: TiviMate Midnight Blue, Apple TV Obsidian Glass, OLED Tiefschwarz, Nordic Slate & Cinema Gold
-- **Live-Player** (Media3 auf Android TV & Fire TV, `hls.js` / Safari HLS auf Windows, macOS & iOS) inkl. **Bild-in-Bild (PiP)** & Erinnerungs-Popup
+- **Live-Player** (Media3 auf Android TV & Fire TV, `hls.js` / Safari HLS auf Windows, macOS, `MPVKit` / Apple Player auf iOS) inkl. **Bild-in-Bild (PiP)** & Erinnerungs-Popup
 - **TiviMate-Overlay im Player**: `1× ◀` zeigt Senderliste + EPG-Plan & Detail-Karte über Live-TV, `2× ◀` öffnet Gruppen + Senderliste
 - **VOD / Filme & Serien** (Genre-Filter, Poster-Raster, Detailansicht mit Staffeln/Folgen)
 - **Einheitliche Suche** über Sender, Filme & Serien
@@ -33,4 +33,4 @@ Jede Plattform hat ihren eigenen Ordner und einen eigenen Workflow mit Pfad-Filt
 - `FLAG_KEEP_SCREEN_ON` verhindert Standby während der Wiedergabe
 
 ## iPhone-Optimierung
-Auf dem iPhone (Breite ≤ 820 px) startet automatisch eine eigene Touch-Oberfläche: untere Tab-Leiste, Safe-Areas, große Touch-Ziele, Vollbild-Player mit Wischgesten (hoch/runter = Sender wechseln), Senderliste als Bottom-Sheet, Bild-im-Bild, Favoriten per Stern.
+Auf dem iPhone startet automatisch eine eigene Touch-Oberfläche: untere Tab-Leiste, Safe-Areas, große Touch-Ziele, Vollbild-Player (MPVKit + Apple System-Player) mit Wischgesten (links/rechts = Sender wechseln, hoch = Senderliste, vertikal links/rechts = Helligkeit/Lautstärke), Bildschirmsperre, Sleep-Timer, Catch-Up & Favoriten direkt im Player.
