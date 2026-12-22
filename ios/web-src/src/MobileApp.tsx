@@ -2348,7 +2348,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.12.3 (Build 230) · Multi-Plattform &amp; MPVKit
+              <Tv size={14} /> TiVi v1.12.4 (Build 231) · Multi-Plattform &amp; MPVKit
             </p>
           </div>
         )}
@@ -2571,14 +2571,18 @@ export default function MobileApp() {
                     )}
                   </>
                 )}
-                {detail.trailerUrl && (
-                  <button
-                    onClick={() => openTrailer(detail.trailerUrl!)}
-                    className="btn-pill px-4 font-semibold text-sm"
-                  >
-                    <Film size={16} /> Trailer
-                  </button>
-                )}
+                <button
+                  onClick={() => {
+                    const fallbackQuery = `${detail.title}${detail.year && detail.year !== '—' ? ` ${detail.year}` : ''} Trailer`;
+                    const targetUrl =
+                      detail.trailerUrl ||
+                      `https://www.youtube.com/results?search_query=${encodeURIComponent(fallbackQuery)}`;
+                    openTrailer(targetUrl);
+                  }}
+                  className="btn-pill px-4 font-semibold text-sm"
+                >
+                  <Film size={16} /> {detail.trailerUrl ? 'Trailer' : 'Trailer suchen'}
+                </button>
                 <button
                   onClick={() => toggleWatchlist(detail.id)}
                   className={`btn-pill px-4 font-semibold ${watchlist.has(detail.id) ? 'pill-active' : ''}`}
