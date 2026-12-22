@@ -360,9 +360,16 @@ private fun TiviMateGuideScreen(
     // Optional real live preview ExoPlayer inside the top-left preview box
     val context = LocalContext.current
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
-    val previewPlayer = remember(livePreviewEnabled) {
-        if (livePreviewEnabled) {
-            runCatching {
+    var previewPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
+    LaunchedEffect(livePreviewEnabled) {
+        if (!livePreviewEnabled) {
+            previewPlayer?.release()
+            previewPlayer = null
+            return@LaunchedEffect
+        }
+        delay(250L)
+        if (previewPlayer == null) {
+            previewPlayer = runCatching {
                 val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
                     .setAllowCrossProtocolRedirects(true)
                     .setConnectTimeoutMs(12_000)
@@ -374,18 +381,22 @@ private fun TiviMateGuideScreen(
                     .build()
                     .apply { playWhenReady = true }
             }.getOrNull()
-        } else null
+        }
     }
-    DisposableEffect(previewPlayer) {
-        onDispose { previewPlayer?.release() }
+    DisposableEffect(Unit) {
+        onDispose {
+            previewPlayer?.release()
+            previewPlayer = null
+        }
     }
     // Pause preview stream when app goes to background
     DisposableEffect(lifecycleOwner, previewPlayer) {
+        val player = previewPlayer
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (previewPlayer == null) return@LifecycleEventObserver
+            if (player == null) return@LifecycleEventObserver
             when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> previewPlayer.pause()
-                androidx.lifecycle.Lifecycle.Event.ON_START -> previewPlayer.play()
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> player.pause()
+                androidx.lifecycle.Lifecycle.Event.ON_START -> player.play()
                 else -> Unit
             }
         }
@@ -394,12 +405,13 @@ private fun TiviMateGuideScreen(
     }
     // Debounce 450ms while scrolling rapidly with TV remote to avoid spamming IPTV connections
     LaunchedEffect(previewPlayer, activeChannel?.streamUrl) {
+        val player = previewPlayer
         val url = activeChannel?.streamUrl
-        if (previewPlayer != null && !url.isNullOrBlank()) {
+        if (player != null && !url.isNullOrBlank()) {
             delay(450L)
-            previewPlayer.setMediaItem(MediaItem.fromUri(url))
-            previewPlayer.prepare()
-            previewPlayer.play()
+            player.setMediaItem(MediaItem.fromUri(url))
+            player.prepare()
+            player.play()
         }
     }
 
