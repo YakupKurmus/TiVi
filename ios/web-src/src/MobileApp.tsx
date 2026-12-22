@@ -38,6 +38,11 @@ import {
   restoreBackupPayload,
   toggleWatchedEpisode
 } from './history';
+import {
+  applyOriginalLogos,
+  getOriginalLogoIndex,
+  restoreProviderLogos
+} from './logoResolver';
 
 function cleanChannelTitle(raw: string): string {
   let s = raw.trim();
@@ -620,6 +625,16 @@ export default function MobileApp() {
       return true;
     }
   });
+  const [useOriginalLogos, setUseOriginalLogos] = useState<boolean>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('tivi_settings') || '{}');
+      return parsed.useOriginalLogos !== false;
+    } catch {
+      return true;
+    }
+  });
+  const [logoUpdating, setLogoUpdating] = useState(false);
+  const [logoStatus, setLogoStatus] = useState('');
   const [defaultPlayer, setDefaultPlayer] = useState<'ksplayer' | 'apple'>(() => {
     try {
       return localStorage.getItem('tivi_ios_player') === 'apple' ? 'apple' : 'ksplayer';
@@ -659,11 +674,22 @@ export default function MobileApp() {
         JSON.stringify({
           ...(prev && typeof prev === 'object' ? prev : {}),
           autoStartLastChannel: autoStart,
-          autoPlayNextEpisode: autoNext
+          autoPlayNextEpisode: autoNext,
+          useOriginalLogos
         })
       );
     } catch {}
-  }, [autoStart, autoNext]);
+  }, [autoStart, autoNext, useOriginalLogos]);
+
+  const maybeApplyOriginalLogos = async (list: Channel[], enabled = useOriginalLogos): Promise<Channel[]> => {
+    if (!enabled || !list.length) return list;
+    try {
+      const index = await getOriginalLogoIndex(false);
+      return applyOriginalLogos(list, index).channels;
+    } catch {
+      return list;
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -681,6 +707,11 @@ export default function MobileApp() {
         if (cached.vod.length) setVod(cached.vod);
         initial = refreshed;
         setStatus(`Aus IndexedDB geladen: ${cached.meta.channelCount} Sender`);
+        if (useOriginalLogos) {
+          maybeApplyOriginalLogos(refreshed, true).then((withLogos) => {
+            if (!cancelled) setChannels(withLogos);
+          });
+        }
       }
       if (!cancelled && autoStart) {
         const lastId = localStorage.getItem('tivi_last_channel');
@@ -1224,6 +1255,7 @@ export default function MobileApp() {
           } catch {}
         }
         epgMapRef.current = epgMap;
+        loaded = await maybeApplyOriginalLogos(loaded);
         setChannels(loaded);
         upsertPlaylist({ ...withId, epgUrl, lastSyncedAt: syncedAt });
         const cacheData = {
@@ -1257,6 +1289,7 @@ export default function MobileApp() {
           } catch {}
         }
         epgMapRef.current = epgMap;
+        loaded = await maybeApplyOriginalLogos(loaded);
         const nextVod = r.vod.length ? r.vod : DEMO_VOD;
         setChannels(loaded);
         setVod(nextVod);
@@ -1304,9 +1337,12 @@ export default function MobileApp() {
     const cached = await loadPlaylistCacheFor(id);
     if (cached && cached.channels.length > 0) {
       epgMapRef.current = cached.epgByChannel || {};
-      const refreshed = Object.keys(epgMapRef.current).length > 0
+      let refreshed = Object.keys(epgMapRef.current).length > 0
         ? attachEpgToChannels(cached.channels, epgMapRef.current)
         : cached.channels;
+      if (useOriginalLogos) {
+        refreshed = await maybeApplyOriginalLogos(refreshed, true);
+      }
       setChannels(refreshed);
       setVod(cached.vod.length ? cached.vod : DEMO_VOD);
       await savePlaylistCache({
@@ -1318,6 +1354,53 @@ export default function MobileApp() {
       setStatus(`Gewechselt zu „${pl.name || 'Playlist'}“ (${refreshed.length} Sender)`);
     } else {
       await loadPlaylist(pl);
+    }
+  };
+
+  const persistUpdatedChannels = async (nextChannels: Channel[]) => {
+    const pl = activePlaylist || cfg;
+    if (!pl || pl.type === 'demo') return;
+    const plId = pl.id || 'pl_default';
+    const playlistKey =
+      pl.type === 'm3u' ? pl.m3uUrl.trim() : `${pl.xtreamHost.trim()}:${pl.xtreamUser.trim()}`;
+    const cacheData = {
+      playlistKey,
+      channels: nextChannels,
+      vod,
+      epgByChannel: epgMapRef.current
+    };
+    await Promise.all([savePlaylistCache(cacheData), savePlaylistCacheFor(plId, cacheData)]);
+  };
+
+  const refreshOriginalLogosNow = async (forceRefresh = true) => {
+    if (logoUpdating) return;
+    setLogoUpdating(true);
+    setLogoStatus('Lade offizielle Sender-Logo-Datenbank (iptv-org) …');
+    try {
+      const index = await getOriginalLogoIndex(forceRefresh);
+      const { channels: updated, matchedCount, updatedCount } = applyOriginalLogos(channels, index);
+      setChannels(updated);
+      await persistUpdatedChannels(updated);
+      setLogoStatus(
+        `${matchedCount} von ${channels.length} Sendern zugeordnet (${updatedCount} Logos aktualisiert).`
+      );
+    } catch (e) {
+      setLogoStatus(`Fehler beim Laden der Logos: ${(e as Error)?.message || 'Unbekannt'}`);
+    } finally {
+      setLogoUpdating(false);
+    }
+  };
+
+  const toggleOriginalLogos = async () => {
+    const next = !useOriginalLogos;
+    setUseOriginalLogos(next);
+    if (next) {
+      await refreshOriginalLogosNow(false);
+    } else {
+      const restored = restoreProviderLogos(channels);
+      setChannels(restored);
+      await persistUpdatedChannels(restored);
+      setLogoStatus('Anbieter-Logos wiederhergestellt.');
     }
   };
 
@@ -2288,6 +2371,27 @@ export default function MobileApp() {
                   <span className={`block w-5 h-5 rounded-full transition ${autoNext ? 'translate-x-5 bg-black' : 'bg-white'}`} />
                 </span>
               </button>
+              <button
+                onClick={toggleOriginalLogos}
+                disabled={logoUpdating}
+                className="w-full flex items-center justify-between gap-3 py-1.5 text-left"
+              >
+                <span className="text-sm text-white/85">Original-Senderlogos verwenden (iptv-org)</span>
+                <span className={`w-11 h-6 rounded-full p-0.5 transition shrink-0 ${useOriginalLogos ? 'bg-white' : 'bg-white/20'}`}>
+                  <span className={`block w-5 h-5 rounded-full transition ${useOriginalLogos ? 'translate-x-5 bg-black' : 'bg-white'}`} />
+                </span>
+              </button>
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <button
+                  onClick={() => refreshOriginalLogosNow(true)}
+                  disabled={logoUpdating}
+                  className="chip text-xs flex items-center gap-1.5 py-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${logoUpdating ? 'animate-spin' : ''}`} />
+                  {logoUpdating ? 'Aktualisiere Sender-Logos …' : 'Sender-Logos jetzt aktualisieren'}
+                </button>
+              </div>
+              {logoStatus && <p className="text-xs text-white/70">{logoStatus}</p>}
               <div className="pt-1 space-y-2">
                 <div className="text-sm text-white/85 font-medium">Standard-Player (iOS)</div>
                 <div className="grid grid-cols-2 gap-2">
@@ -2461,7 +2565,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.13.0 (Build 232) · Multi-Plattform &amp; MPVKit
+              <Tv size={14} /> TiVi v1.13.1 (Build 233) · Multi-Plattform &amp; MPVKit
             </p>
           </div>
         )}

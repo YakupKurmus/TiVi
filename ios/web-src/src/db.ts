@@ -221,3 +221,36 @@ export async function getStorageEstimate(): Promise<{ usedMB: number; quotaMB: n
   }
   return null;
 }
+
+export interface LogoIndexCache {
+  savedAt: number;
+  byId: Record<string, string>;
+  byName: Record<string, string>;
+}
+
+const LOGO_INDEX_KEY = 'iptv_org_logo_index_v1';
+
+export async function saveLogoIndexCache(index: LogoIndexCache): Promise<void> {
+  const db = await openDb();
+  if (!db) return;
+  try {
+    await idbPut(db, LOGO_INDEX_KEY, index);
+  } catch {
+    // Ignore cache write errors
+  }
+}
+
+export async function loadLogoIndexCache(): Promise<LogoIndexCache | null> {
+  const db = await openDb();
+  if (!db) return null;
+  try {
+    const cached = await idbGet<LogoIndexCache>(db, LOGO_INDEX_KEY);
+    if (!cached || typeof cached.savedAt !== 'number' || !cached.byId || !cached.byName) {
+      return null;
+    }
+    return cached;
+  } catch {
+    return null;
+  }
+}
+

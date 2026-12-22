@@ -46,6 +46,7 @@ export interface Channel {
   group: string;
   streamUrl: string;
   logoUrl?: string;
+  providerLogoUrl?: string;
   tvgId?: string;
   badge: string;
   show?: string;
