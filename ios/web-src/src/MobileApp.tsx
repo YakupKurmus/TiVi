@@ -5,15 +5,19 @@ import {
   attachEpgToChannels,
   buildXtreamCatchupUrl,
   fetchTextMaybeGzip,
+  findSameMovieSources,
+  getRecommendedItems,
+  getTrailerThumbnail,
   loadXtream,
   loadXtreamSeriesDetails,
   loadXtreamVodInfo,
+  parseCastList,
   parseM3uWithMeta,
   parseXmltv,
   xtreamXmltvUrl
 } from './parsers';
 import { DEMO_CHANNELS, DEMO_VOD } from './sampleData';
-import { AppTab, Channel, ColorThemeId, EpgProgram, PlaylistConfig, PlaylistType, VodItem } from './types';
+import { AppTab, Channel, ColorThemeId, EpgProgram, OfflineDownloadItem, PlaylistConfig, PlaylistType, VodItem } from './types';
 import { useClock } from './hooks';
 import {
   clearPlaylistCache,
@@ -534,6 +538,28 @@ export default function MobileApp() {
   const [detail, setDetail] = useState<VodItem | null>(null);
   const [detailSeason, setDetailSeason] = useState<number>(1);
   const [loadingEps, setLoadingEps] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [detailScrolled, setDetailScrolled] = useState(false);
+  const [downloads, setDownloads] = useState<Record<string, OfflineDownloadItem>>({});
+
+  useEffect(() => {
+    const w = window as any;
+    w.__tiviOnDownloadsUpdate = (list: OfflineDownloadItem[]) => {
+      if (!Array.isArray(list)) return;
+      const map: Record<string, OfflineDownloadItem> = {};
+      for (const item of list) {
+        if (item?.id) map[item.id] = item;
+      }
+      setDownloads(map);
+    };
+    const nativeDownload = w.webkit?.messageHandlers?.nativeDownload;
+    if (nativeDownload) {
+      nativeDownload.postMessage({ action: 'list' });
+    }
+    return () => {
+      delete w.__tiviOnDownloadsUpdate;
+    };
+  }, []);
   const defaultPlaylist = (id = 'pl_default'): PlaylistConfig => ({
     id,
     type: 'demo',
@@ -941,7 +967,10 @@ export default function MobileApp() {
     episodeId?: string,
     episodeLabel?: string
   ) => {
-    if (!url) return;
+    const offlineKey = episodeId || item?.id || '';
+    const offlineRec = offlineKey ? downloads[offlineKey] : undefined;
+    const effectiveUrl = offlineRec?.status === 'completed' && offlineRec.localUrl ? offlineRec.localUrl : url;
+    if (!effectiveUrl) return;
     const savedProgress = episodeId
       ? watchHistory.episodeProgress?.[episodeId] ?? 0
       : item
@@ -979,11 +1008,15 @@ export default function MobileApp() {
 
       if (item && item.type === 'series' && item.episodes && item.episodes.length > 0) {
         queue = item.episodes
-          .filter((ep) => Boolean(ep.streamUrl || item.streamUrl))
+          .filter((ep) => Boolean(ep.streamUrl || item.streamUrl || downloads[ep.id]?.localUrl))
           .map((ep) => {
             const epProg = ep.id === episodeId ? resumePos : (watchHistory.episodeProgress?.[ep.id] ?? 0);
+            const epOffline = downloads[ep.id];
+            const epUrl = epOffline?.status === 'completed' && epOffline.localUrl
+              ? epOffline.localUrl
+              : ep.streamUrl || item.streamUrl || effectiveUrl;
             return {
-              url: ep.streamUrl || item.streamUrl || url,
+              url: epUrl,
               title: `${item.title} · S${ep.season}E${ep.number}`,
               subtitle: ep.title,
               live: false,
@@ -992,17 +1025,18 @@ export default function MobileApp() {
               startPosition: epProg > 0.02 && epProg < 0.94 ? epProg : 0
             };
           });
-        const foundIdx = queue.findIndex((q) => q.episodeId === episodeId || q.url === url);
+        const foundIdx = queue.findIndex((q) => q.episodeId === episodeId || q.url === effectiveUrl);
         currentIndex = foundIdx >= 0 ? foundIdx : 0;
       } else if (item && item.type === 'movie') {
-        const movies = vod.filter((v) => v.type === 'movie' && Boolean(v.streamUrl));
+        const movies = vod.filter((v) => v.type === 'movie' && Boolean(v.streamUrl || downloads[v.id]?.localUrl));
         const mIdx = Math.max(0, movies.findIndex((m) => m.id === item.id));
         const start = Math.max(0, mIdx - 50);
         const slice = movies.slice(start, start + 100);
         queue = slice.map((m) => {
           const mp = watchHistory.itemProgress?.[m.id] ?? 0;
+          const mOffline = downloads[m.id];
           return {
-            url: m.streamUrl || url,
+            url: (mOffline?.status === 'completed' && mOffline.localUrl ? mOffline.localUrl : m.streamUrl) || effectiveUrl,
             title: m.title,
             subtitle: `${m.year} · ${m.genre}`,
             live: false,
@@ -1016,7 +1050,7 @@ export default function MobileApp() {
       }
 
       nativePlay.postMessage({
-        url,
+        url: effectiveUrl,
         title,
         subtitle,
         live: false,
@@ -1032,7 +1066,7 @@ export default function MobileApp() {
     }
     setActiveCh(null);
     setPlay({
-      url,
+      url: effectiveUrl,
       title,
       subtitle,
       live: false,
@@ -1042,18 +1076,49 @@ export default function MobileApp() {
     });
   };
 
-  const openTrailer = (url: string) => {
+  const openTrailer = (url: string, title = 'Trailer') => {
     if (!url) return;
     const nativeTrailer = (window as any).webkit?.messageHandlers?.nativeTrailer;
     if (nativeTrailer) {
-      nativeTrailer.postMessage({ url });
+      nativeTrailer.postMessage({ url, title, playerEngine: defaultPlayer });
       return;
     }
     window.open(url, '_blank', 'noopener');
   };
 
+  const toggleOfflineDownload = (item: VodItem, targetUrl?: string, customId?: string, customTitle?: string) => {
+    const dlId = customId || item.id;
+    const dlUrl = targetUrl || item.streamUrl || '';
+    const nativeDownload = (window as any).webkit?.messageHandlers?.nativeDownload;
+    if (!nativeDownload) return;
+    const existing = downloads[dlId];
+    if (existing?.status === 'downloading') {
+      nativeDownload.postMessage({ action: 'cancel', id: dlId });
+      return;
+    }
+    if (existing?.status === 'completed') {
+      nativeDownload.postMessage({ action: 'delete', id: dlId });
+      return;
+    }
+    if (!dlUrl) return;
+    const extMatch = dlUrl.split('?')[0].match(/\.([a-z0-9]{2,5})$/i);
+    nativeDownload.postMessage({
+      action: 'start',
+      id: dlId,
+      url: dlUrl,
+      title: customTitle || item.title,
+      posterUrl: item.posterUrl || item.backdropUrl || '',
+      type: item.type,
+      genre: item.genre || '',
+      subtitle: `${item.year || ''} · ${item.genre || ''}`,
+      ext: extMatch ? extMatch[1].toLowerCase() : 'mp4'
+    });
+  };
+
   const openDetail = async (item: VodItem) => {
     setDetail(item);
+    setSourcesOpen(false);
+    setDetailScrolled(false);
     const firstSeason = item.episodes?.[0]?.season ?? 1;
     setDetailSeason(firstSeason);
     const pl = activePlaylist || cfg;
@@ -2336,6 +2401,54 @@ export default function MobileApp() {
               </div>
             </section>
 
+            {Object.keys(downloads).length > 0 && (
+              <section className="glass rounded-3xl p-4 space-y-3">
+                <h2 className="font-semibold text-lg flex items-center gap-2">
+                  <Download size={18} /> Offline-Downloads ({Object.keys(downloads).length})
+                </h2>
+                <ul className="space-y-2">
+                  {Object.values(downloads).map((dl) => (
+                    <li key={dl.id} className="rounded-2xl bg-white/6 border border-white/10 px-3 py-2.5 flex items-center gap-3">
+                      <button
+                        onClick={() => {
+                          if (dl.status === 'completed' && dl.localUrl) {
+                            playVod(dl.title, dl.subtitle || dl.genre, dl.localUrl);
+                          }
+                        }}
+                        disabled={dl.status !== 'completed'}
+                        className="flex-1 min-w-0 text-left flex items-center gap-2.5 disabled:opacity-60"
+                      >
+                        <Play size={16} className="shrink-0 text-emerald-400" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-sm font-semibold text-white truncate">{dl.title}</span>
+                          <span className="block text-xs text-white/55 truncate">
+                            {dl.status === 'completed'
+                              ? `Offline bereit · ${(dl.totalBytes / (1024 * 1024)).toFixed(1)} MB`
+                              : dl.status === 'downloading'
+                              ? `Lädt … ${Math.round((dl.progress || 0) * 100)} %`
+                              : `Fehler: ${dl.error || 'Abgebrochen'}`}
+                          </span>
+                        </span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          const nativeDownload = (window as any).webkit?.messageHandlers?.nativeDownload;
+                          nativeDownload?.postMessage({
+                            action: dl.status === 'downloading' ? 'cancel' : 'delete',
+                            id: dl.id
+                          });
+                        }}
+                        aria-label="Download entfernen"
+                        className="p-2 text-rose-400 active:scale-95"
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
             <section className="glass rounded-3xl p-4">
               <h2 className="font-semibold text-lg mb-2">4. Gesten &amp; Bedienung</h2>
               <ul className="text-sm text-white/70 space-y-2">
@@ -2348,7 +2461,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.12.4 (Build 231) · Multi-Plattform &amp; MPVKit
+              <Tv size={14} /> TiVi v1.13.0 (Build 232) · Multi-Plattform &amp; MPVKit
             </p>
           </div>
         )}
@@ -2466,205 +2579,445 @@ export default function MobileApp() {
           detail.type === 'series'
             ? allEps.find((e) => !watchHistory.watchedEpisodes?.[e.id]) || allEps[0]
             : undefined;
+        const activeTargetEp = nextEp || detailEpisodes[0] || allEps[0];
+        const dlKey = detail.type === 'series' && activeTargetEp ? activeTargetEp.id : detail.id;
+        const dlUrl = detail.type === 'series' && activeTargetEp
+          ? activeTargetEp.streamUrl || detail.streamUrl || ''
+          : detail.streamUrl || '';
+        const dlTitle = detail.type === 'series' && activeTargetEp
+          ? `${detail.title} S${activeTargetEp.season}E${activeTargetEp.number}`
+          : detail.title;
+        const dlState = downloads[dlKey];
+        const sameSources = findSameMovieSources(detail, vod);
+        const castList = parseCastList(detail.cast, detail.director);
+        const recommendations = getRecommendedItems(detail, vod, 16);
+        const playlistBadge = (activePlaylist?.name || cfg.name || 'TiVi').slice(0, 12);
+        const trailerCards: Array<{ title: string; kind: string; url: string; thumb?: string }> = [];
+        if (detail.trailerUrl) {
+          trailerCards.push({
+            title: 'Official Trailer',
+            kind: 'Trailer',
+            url: detail.trailerUrl,
+            thumb: getTrailerThumbnail(detail.trailerUrl, detail.backdropUrl || detail.posterUrl)
+          });
+        } else {
+          const fallbackQuery = `${detail.title}${detail.year && detail.year !== '—' ? ` ${detail.year}` : ''} Trailer`;
+          trailerCards.push({
+            title: `${detail.title} Trailer`,
+            kind: 'YouTube Suche',
+            url: `https://www.youtube.com/results?search_query=${encodeURIComponent(fallbackQuery)}`,
+            thumb: detail.backdropUrl || detail.posterUrl
+          });
+        }
+
         return (
-          <div className="fixed inset-0 z-30 bg-[#0a0a0d] overflow-y-auto overscroll-contain" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
-            <div
-              className={`h-60 relative overflow-hidden bg-gradient-to-br ${detail.gradient || 'from-slate-700/60 to-zinc-950'}`}
-            >
+          <div className="fixed inset-0 z-30 bg-[#0a0a0d] overflow-hidden">
+            {/* Large fixed banner behind scrollable content */}
+            <div className={`fixed inset-x-0 top-0 h-[56vh] pointer-events-none bg-gradient-to-br ${detail.gradient || 'from-slate-800/70 to-[#0a0a0d]'}`}>
               {(detail.backdropUrl || detail.posterUrl) && (
-                <img src={detail.backdropUrl || detail.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover opacity-55" />
+                <img
+                  src={detail.backdropUrl || detail.posterUrl}
+                  alt=""
+                  className="w-full h-full object-cover object-top"
+                />
               )}
-              <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/40 to-[#0a0a0d]" />
-              <button
-                aria-label="Zurück"
-                onClick={() => setDetail(null)}
-                className="btn-round glass absolute left-4 z-10"
-                style={{ top: 'max(14px, env(safe-area-inset-top))' }}
-              >
-                <ChevronLeft size={24} />
-              </button>
+              <div className="absolute inset-0 bg-gradient-to-b from-black/20 via-black/35 to-[#0a0a0d]" />
             </div>
-            <div className="px-5 -mt-8 relative pb-10">
-              <h2 className="text-3xl font-bold">{detail.title}</h2>
-              <p className="text-white/60 text-sm mt-1">
-                ★ {detail.rating} · {detail.year} · {detail.genre} · {detail.quality} · {detail.durationOrSeasons}
-              </p>
-              {savedProg > 0 && savedProg < 0.95 && (
-                <div className="mt-2.5 flex items-center gap-2.5">
-                  <div className="flex-1 h-1.5 rounded-full bg-white/15 overflow-hidden">
-                    <div className="h-full bg-white" style={{ width: `${Math.round(savedProg * 100)}%` }} />
+
+            {/* Scrollable content layer sliding transparently over fixed banner */}
+            <div
+              onScroll={(e) => {
+                const scrolled = e.currentTarget.scrollTop > 180;
+                if (scrolled !== detailScrolled) setDetailScrolled(scrolled);
+              }}
+              className="relative z-10 h-full overflow-y-auto overscroll-contain"
+              style={{ paddingBottom: 'max(32px, env(safe-area-inset-bottom))' }}
+            >
+              {/* Sticky header bar with title on scroll + floating X button on top right */}
+              <div
+                className={`sticky top-0 z-30 flex items-center justify-between px-4 pb-2.5 transition-colors duration-200 ${
+                  detailScrolled ? 'bg-[#0a0a0d]/75 backdrop-blur-2xl border-b border-white/10' : 'bg-transparent'
+                }`}
+                style={{ paddingTop: 'max(12px, env(safe-area-inset-top))' }}
+              >
+                <div className="w-10" />
+                <div className={`text-sm font-semibold text-white truncate px-3 transition-opacity duration-200 ${detailScrolled ? 'opacity-100' : 'opacity-0'}`}>
+                  {detail.title}
+                </div>
+                <button
+                  aria-label="Schließen"
+                  onClick={() => {
+                    setSourcesOpen(false);
+                    setDetail(null);
+                  }}
+                  className="w-10 h-10 rounded-full bg-black/45 backdrop-blur-xl border border-white/20 flex items-center justify-center text-white active:scale-95 transition-transform"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              {/* Hero overlay spacing + centered title, rating pill, genre */}
+              <div className="px-5 pt-[29vh]">
+                <div className="text-center space-y-2">
+                  <h2 className="text-3xl font-bold tracking-tight text-white drop-shadow-[0_2px_12px_rgba(0,0,0,0.8)]">
+                    {detail.title}
+                  </h2>
+                  {detail.rating && detail.rating !== '—' && (
+                    <div className="flex justify-center">
+                      <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/15 backdrop-blur-xl border border-white/15 text-xs font-semibold text-white">
+                        ★ {detail.rating}
+                      </span>
+                    </div>
+                  )}
+                  <p className="text-sm text-white/80 font-medium">
+                    {[detail.genre, detail.year !== '—' ? detail.year : '', detail.durationOrSeasons !== '—' ? detail.durationOrSeasons : '']
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                </div>
+
+                {savedProg > 0 && savedProg < 0.95 && (
+                  <div className="mt-3 flex items-center gap-2.5">
+                    <div className="flex-1 h-1.5 rounded-full bg-white/15 overflow-hidden">
+                      <div className="h-full bg-white" style={{ width: `${Math.round(savedProg * 100)}%` }} />
+                    </div>
+                    <span className="text-xs text-white/70 tabular-nums">{Math.round(savedProg * 100)} %</span>
                   </div>
-                  <span className="text-xs text-white/65 tabular-nums">{Math.round(savedProg * 100)} %</span>
-                </div>
-              )}
-              {detail.synopsis && <p className="text-white/80 mt-3 leading-relaxed">{detail.synopsis}</p>}
-              {(detail.director || detail.cast) && (
-                <div className="glass rounded-2xl p-3.5 mt-3.5 space-y-1.5 text-xs">
-                  {detail.director && (
-                    <div className="text-white/80">
-                      <span className="text-white/50 font-medium">Regie: </span>
-                      <span>{detail.director}</span>
-                    </div>
-                  )}
-                  {detail.cast && (
-                    <div className="text-white/80 leading-relaxed">
-                      <span className="text-white/50 font-medium">Besetzung: </span>
-                      <span>{detail.cast}</span>
-                    </div>
-                  )}
-                </div>
-              )}
-              <div className="flex flex-wrap gap-2.5 mt-5">
-                {detail.type === 'movie' ? (
-                  <button
-                    onClick={() => playVod(detail.title, detail.genre, detail.streamUrl ?? '', detail)}
-                    className="btn-pill pill-active flex-1 font-semibold"
-                  >
-                    <Play size={18} fill="currentColor" />{' '}
-                    {savedProg > 0.02 && savedProg < 0.94
-                      ? `Fortsetzen (${Math.round(savedProg * 100)} %)`
-                      : 'Film abspielen'}
-                  </button>
-                ) : (
-                  <>
+                )}
+
+                {/* Primary Play Button */}
+                <div className="mt-4">
+                  {detail.type === 'movie' ? (
+                    <button
+                      onClick={() => playVod(detail.title, detail.genre, detail.streamUrl ?? '', detail)}
+                      className="w-full h-12 rounded-full bg-white/16 hover:bg-white/22 backdrop-blur-xl border border-white/15 flex items-center justify-center gap-2 font-semibold text-white active:scale-[0.98] transition-transform"
+                    >
+                      <Play size={17} fill="currentColor" />
+                      <span>
+                        {savedProg > 0.02 && savedProg < 0.94
+                          ? `Fortsetzen (${Math.round(savedProg * 100)} %)`
+                          : dlState?.status === 'completed'
+                          ? 'Offline abspielen'
+                          : 'Film abspielen'}
+                      </span>
+                    </button>
+                  ) : (
                     <button
                       onClick={() => {
-                        const target = nextEp || detailEpisodes[0] || detail.episodes?.[0];
-                        if (target) {
+                        if (activeTargetEp) {
                           playVod(
-                            `${detail.title} S${target.season}E${target.number}`,
-                            target.title,
-                            target.streamUrl || detail.streamUrl || '',
+                            `${detail.title} S${activeTargetEp.season}E${activeTargetEp.number}`,
+                            activeTargetEp.title,
+                            activeTargetEp.streamUrl || detail.streamUrl || '',
                             detail,
-                            target.id,
-                            `S${target.season} E${target.number} · ${target.title}`
+                            activeTargetEp.id,
+                            `S${activeTargetEp.season} E${activeTargetEp.number} · ${activeTargetEp.title}`
                           );
                         }
                       }}
                       disabled={!detail.episodes?.length}
-                      className="btn-pill pill-active flex-1 font-semibold disabled:opacity-50"
+                      className="w-full h-12 rounded-full bg-white/16 hover:bg-white/22 backdrop-blur-xl border border-white/15 flex items-center justify-center gap-2 font-semibold text-white active:scale-[0.98] transition-transform disabled:opacity-50"
                     >
-                      <Play size={18} fill="currentColor" />{' '}
-                      {nextEp ? `S${nextEp.season}E${nextEp.number} abspielen` : 'Abspielen'}
+                      <Play size={17} fill="currentColor" />
+                      <span>
+                        {nextEp ? `S${nextEp.season}E${nextEp.number} abspielen` : 'Serie abspielen'}
+                      </span>
                     </button>
-                    {allEps.length > 1 && nextEp && (
-                      <button
-                        onClick={() => {
-                          const idx = allEps.findIndex((e) => e.id === nextEp.id);
-                          const following = allEps[(idx + 1) % allEps.length];
-                          if (following) {
-                            playVod(
-                              `${detail.title} S${following.season}E${following.number}`,
-                              following.title,
-                              following.streamUrl || detail.streamUrl || '',
-                              detail,
-                              following.id,
-                              `S${following.season} E${following.number} · ${following.title}`
-                            );
-                          }
-                        }}
-                        className="btn-pill px-4 font-semibold"
-                        title="Nächste Folge"
-                      >
-                        <SkipForward size={18} />
-                      </button>
-                    )}
-                  </>
-                )}
-                <button
-                  onClick={() => {
-                    const fallbackQuery = `${detail.title}${detail.year && detail.year !== '—' ? ` ${detail.year}` : ''} Trailer`;
-                    const targetUrl =
-                      detail.trailerUrl ||
-                      `https://www.youtube.com/results?search_query=${encodeURIComponent(fallbackQuery)}`;
-                    openTrailer(targetUrl);
-                  }}
-                  className="btn-pill px-4 font-semibold text-sm"
-                >
-                  <Film size={16} /> {detail.trailerUrl ? 'Trailer' : 'Trailer suchen'}
-                </button>
-                <button
-                  onClick={() => toggleWatchlist(detail.id)}
-                  className={`btn-pill px-4 font-semibold ${watchlist.has(detail.id) ? 'pill-active' : ''}`}
-                >
-                  {watchlist.has(detail.id) ? <Check size={18} /> : <Plus size={18} />}
-                </button>
-              </div>
+                  )}
+                </div>
 
-              {detail.type === 'series' && (
-                <div className="mt-5 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold">Episoden ({detailEpisodes.length})</span>
+                {/* Secondary Action Row: Favorisieren, Download, Andere Quellen */}
+                <div className="relative flex items-center gap-2.5 mt-3">
+                  <button
+                    aria-label="Favorisieren"
+                    onClick={() => toggleWatchlist(detail.id)}
+                    className={`w-12 h-12 rounded-full backdrop-blur-xl border flex items-center justify-center shrink-0 active:scale-95 transition-transform ${
+                      watchlist.has(detail.id)
+                        ? 'bg-rose-500/25 border-rose-400/50 text-rose-400'
+                        : 'bg-white/12 border-white/15 text-white'
+                    }`}
+                  >
+                    <Heart size={19} fill={watchlist.has(detail.id) ? 'currentColor' : 'none'} />
+                  </button>
+
+                  <button
+                    aria-label="Offline Download"
+                    onClick={() => toggleOfflineDownload(detail, dlUrl, dlKey, dlTitle)}
+                    disabled={!dlUrl && dlState?.status !== 'completed' && dlState?.status !== 'downloading'}
+                    className={`w-12 h-12 rounded-full backdrop-blur-xl border flex items-center justify-center shrink-0 active:scale-95 transition-transform disabled:opacity-40 ${
+                      dlState?.status === 'completed'
+                        ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-300'
+                        : dlState?.status === 'downloading'
+                        ? 'bg-sky-500/25 border-sky-400/50 text-sky-300'
+                        : 'bg-white/12 border-white/15 text-white'
+                    }`}
+                    title={
+                      dlState?.status === 'completed'
+                        ? 'Offline gespeichert (Tippen zum Löschen)'
+                        : dlState?.status === 'downloading'
+                        ? `Lädt ${Math.round((dlState.progress || 0) * 100)} % (Tippen zum Abbrechen)`
+                        : 'Für Offline-Nutzung herunterladen'
+                    }
+                  >
+                    {dlState?.status === 'downloading' ? (
+                      <span className="text-[11px] font-bold tabular-nums">{Math.round((dlState.progress || 0) * 100)}%</span>
+                    ) : dlState?.status === 'completed' ? (
+                      <Check size={19} />
+                    ) : (
+                      <Download size={19} />
+                    )}
+                  </button>
+
+                  <button
+                    onClick={() => setSourcesOpen((v) => !v)}
+                    className="flex-1 h-12 rounded-full bg-white/12 backdrop-blur-xl border border-white/15 flex items-center justify-center gap-2 font-semibold text-sm text-white active:scale-[0.98] transition-transform"
+                  >
+                    <span>Andere Quellen{sameSources.length > 1 ? ` (${sameSources.length})` : ''}</span>
+                  </button>
+
+                  {sourcesOpen && (
+                    <>
+                      <div className="fixed inset-0 z-30" onClick={() => setSourcesOpen(false)} />
+                      <div className="absolute left-0 right-12 top-[calc(100%+8px)] z-40 rounded-3xl bg-[#1a1a1f]/92 backdrop-blur-2xl border border-white/15 shadow-2xl max-h-80 overflow-y-auto overscroll-contain divide-y divide-white/10">
+                        {sameSources.length > 0 ? (
+                          sameSources.map(({ item: src, flag }) => {
+                            const isCurrent = src.id === detail.id;
+                            return (
+                              <button
+                                key={src.id}
+                                onClick={() => {
+                                  setSourcesOpen(false);
+                                  openDetail(src);
+                                }}
+                                className={`w-full px-4 py-3 text-left flex flex-col gap-1 active:bg-white/15 ${
+                                  isCurrent ? 'bg-white/10' : ''
+                                }`}
+                              >
+                                <span className="text-sm font-semibold text-white truncate">{src.title}</span>
+                                <span className="text-xs text-white/55 truncate">{src.genre}</span>
+                                <span className="flex items-center gap-2 mt-0.5">
+                                  <span className="px-2 py-0.5 rounded-md bg-white/15 text-[10px] font-bold uppercase tracking-wide text-white/90">
+                                    {src.quality && src.quality !== '—' ? src.quality : playlistBadge}
+                                  </span>
+                                  <span className="text-base leading-none">{flag}</span>
+                                  {isCurrent && <span className="text-[11px] text-amber-400 font-medium ml-auto">Aktiv</span>}
+                                </span>
+                              </button>
+                            );
+                          })
+                        ) : (
+                          <div className="px-4 py-4 text-xs text-white/60">
+                            Keine weiteren Sprach- oder Qualitätsquellen in der Wiedergabeliste gefunden.
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Synopsis */}
+                {detail.synopsis && (
+                  <p className="text-white/90 text-[15px] mt-5 leading-relaxed">{detail.synopsis}</p>
+                )}
+
+                {/* Offline status indicator */}
+                {dlState && (
+                  <div className="mt-4 rounded-2xl bg-white/8 backdrop-blur-md border border-white/10 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
+                    <span className="text-white/85 truncate">
+                      {dlState.status === 'completed'
+                        ? `Offline verfügbar (${(dlState.totalBytes / (1024 * 1024)).toFixed(1)} MB)`
+                        : dlState.status === 'downloading'
+                        ? `Wird heruntergeladen … ${Math.round((dlState.progress || 0) * 100)} %`
+                        : `Download fehlgeschlagen${dlState.error ? `: ${dlState.error}` : ''}`}
+                    </span>
                     <button
-                      onClick={() => setAutoNext((v) => !v)}
-                      className={`chip text-xs ${autoNext ? 'pill-active font-semibold' : ''}`}
+                      onClick={() => toggleOfflineDownload(detail, dlUrl, dlKey, dlTitle)}
+                      className="text-rose-400 font-semibold shrink-0"
                     >
-                      Auto-Next: {autoNext ? 'An' : 'Aus'}
+                      {dlState.status === 'downloading' ? 'Abbrechen' : 'Entfernen'}
                     </button>
                   </div>
-                  {detailSeasons.length > 1 && (
-                    <div className="flex gap-2 overflow-x-auto no-scrollbar">
-                      {detailSeasons.map((s) => (
+                )}
+
+                {/* BESETZUNG */}
+                {castList.length > 0 && (
+                  <section className="mt-6">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-white/55 mb-3">Besetzung</h3>
+                    <div className="flex gap-4 overflow-x-auto no-scrollbar pb-1">
+                      {castList.map((person) => (
+                        <div key={`${person.name}-${person.role}`} className="flex items-center gap-3 shrink-0 w-52">
+                          <div className="w-14 h-14 rounded-full bg-white/12 border border-white/15 flex items-center justify-center text-sm font-bold text-white/85 shrink-0">
+                            {person.initials}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-white truncate">{person.name}</div>
+                            <div className="text-xs text-white/55 truncate">{person.role}</div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {/* VIDEOS / TRAILER */}
+                <section className="mt-6">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-white/55 mb-3">Videos</h3>
+                  <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+                    {trailerCards.map((vid) => (
+                      <button
+                        key={vid.url}
+                        onClick={() => openTrailer(vid.url, `${detail.title} · ${vid.title}`)}
+                        className="w-64 shrink-0 text-left active:scale-[0.98] transition-transform"
+                      >
+                        <div className="relative aspect-video rounded-2xl overflow-hidden bg-white/10 border border-white/10">
+                          {vid.thumb && (
+                            <img src={vid.thumb} alt={vid.title} className="w-full h-full object-cover" />
+                          )}
+                          <div className="absolute inset-0 bg-black/25 flex items-center justify-center">
+                            <div className="w-11 h-11 rounded-full bg-white/25 backdrop-blur-md border border-white/30 flex items-center justify-center text-white">
+                              <Play size={18} fill="currentColor" className="ml-0.5" />
+                            </div>
+                          </div>
+                        </div>
+                        <div className="mt-2 text-sm font-semibold text-white truncate">{vid.title}</div>
+                        <div className="text-xs text-white/55">{vid.kind}</div>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+
+                {/* EMPFEHLUNGEN */}
+                {recommendations.length > 0 && (
+                  <section className="mt-6">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-white/55 mb-3">Empfehlungen</h3>
+                    <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+                      {recommendations.map((rec) => (
                         <button
-                          key={s}
-                          onClick={() => setDetailSeason(s)}
-                          className={`chip text-xs ${detailSeason === s ? 'pill-active font-semibold' : ''}`}
+                          key={rec.id}
+                          onClick={() => openDetail(rec)}
+                          className="w-32 shrink-0 text-left active:scale-95 transition-transform"
                         >
-                          Staffel {s}
+                          <div className={`aspect-[2/3] rounded-2xl overflow-hidden bg-gradient-to-br ${rec.gradient} border border-white/10`}>
+                            {rec.posterUrl && (
+                              <img src={rec.posterUrl} alt={rec.title} className="w-full h-full object-cover" loading="lazy" />
+                            )}
+                          </div>
+                          <div className="mt-1.5 text-sm font-medium text-white line-clamp-2 leading-snug">{rec.title}</div>
+                          {rec.year && rec.year !== '—' && (
+                            <div className="text-xs text-white/50">{rec.year}</div>
+                          )}
                         </button>
                       ))}
                     </div>
-                  )}
-                  {loadingEps ? (
-                    <p className="text-sm text-white/60 py-4">Lade Episoden …</p>
-                  ) : detailEpisodes.length > 0 ? (
-                    <ul className="space-y-2">
-                      {detailEpisodes.map((e) => {
-                        const watched = Boolean(watchHistory.watchedEpisodes?.[e.id]);
-                        return (
-                          <li key={e.id} className="glass rounded-2xl flex items-stretch overflow-hidden">
-                            <button
-                              onClick={() =>
-                                playVod(
-                                  `${detail.title} S${e.season}E${e.number}`,
-                                  e.title,
-                                  e.streamUrl || detail.streamUrl || '',
-                                  detail,
-                                  e.id,
-                                  `S${e.season} E${e.number} · ${e.title}`
-                                )
-                              }
-                              className="flex-1 min-h-[60px] px-4 py-2.5 flex items-center gap-3 text-left active:bg-white/10 min-w-0"
-                            >
-                              <Play size={18} className="shrink-0" />
-                              <span className="flex-1 min-w-0">
-                                <span className="block font-semibold truncate">
-                                  S{e.season}E{e.number} · {e.title}
+                  </section>
+                )}
+
+                {/* EPISODEN (für Serien) */}
+                {detail.type === 'series' && (
+                  <div className="mt-6 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-white/55">
+                        Episoden ({detailEpisodes.length})
+                      </span>
+                      <button
+                        onClick={() => setAutoNext((v) => !v)}
+                        className={`chip text-xs ${autoNext ? 'pill-active font-semibold' : ''}`}
+                      >
+                        Auto-Next: {autoNext ? 'An' : 'Aus'}
+                      </button>
+                    </div>
+                    {detailSeasons.length > 1 && (
+                      <div className="flex gap-2 overflow-x-auto no-scrollbar">
+                        {detailSeasons.map((s) => (
+                          <button
+                            key={s}
+                            onClick={() => setDetailSeason(s)}
+                            className={`chip text-xs ${detailSeason === s ? 'pill-active font-semibold' : ''}`}
+                          >
+                            Staffel {s}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {loadingEps ? (
+                      <p className="text-sm text-white/60 py-4">Lade Episoden …</p>
+                    ) : detailEpisodes.length > 0 ? (
+                      <ul className="space-y-2">
+                        {detailEpisodes.map((e) => {
+                          const watched = Boolean(watchHistory.watchedEpisodes?.[e.id]);
+                          const epDl = downloads[e.id];
+                          return (
+                            <li key={e.id} className="glass rounded-2xl flex items-stretch overflow-hidden">
+                              <button
+                                onClick={() =>
+                                  playVod(
+                                    `${detail.title} S${e.season}E${e.number}`,
+                                    e.title,
+                                    e.streamUrl || detail.streamUrl || '',
+                                    detail,
+                                    e.id,
+                                    `S${e.season} E${e.number} · ${e.title}`
+                                  )
+                                }
+                                className="flex-1 min-h-[60px] px-4 py-2.5 flex items-center gap-3 text-left active:bg-white/10 min-w-0"
+                              >
+                                <Play size={18} className="shrink-0" />
+                                <span className="flex-1 min-w-0">
+                                  <span className="block font-semibold truncate">
+                                    S{e.season}E{e.number} · {e.title}
+                                  </span>
+                                  <span className="text-xs text-white/60">
+                                    {e.duration}
+                                    {watched ? ' · Gesehen' : ''}
+                                    {epDl?.status === 'completed' ? ' · Offline' : ''}
+                                  </span>
                                 </span>
-                                <span className="text-xs text-white/60">
-                                  {e.duration}
-                                  {watched ? ' · Gesehen' : ''}
-                                </span>
-                              </span>
-                            </button>
-                            <button
-                              onClick={() => setWatchHistory((prev) => toggleWatchedEpisode(prev, e.id))}
-                              aria-label="Gesehen umschalten"
-                              className={`w-12 flex items-center justify-center active:bg-white/10 ${
-                                watched ? 'text-emerald-400' : 'text-white/35'
-                              }`}
-                            >
-                              <CheckCircle2 size={20} />
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  ) : (
-                    <p className="text-sm text-white/50 py-4">Keine Episoden gefunden.</p>
-                  )}
-                </div>
-              )}
+                              </button>
+                              <button
+                                onClick={() =>
+                                  toggleOfflineDownload(
+                                    detail,
+                                    e.streamUrl || detail.streamUrl || '',
+                                    e.id,
+                                    `${detail.title} S${e.season}E${e.number}`
+                                  )
+                                }
+                                aria-label="Folge herunterladen"
+                                className={`w-11 flex items-center justify-center active:bg-white/10 ${
+                                  epDl?.status === 'completed'
+                                    ? 'text-emerald-400'
+                                    : epDl?.status === 'downloading'
+                                    ? 'text-sky-400'
+                                    : 'text-white/45'
+                                }`}
+                              >
+                                {epDl?.status === 'downloading' ? (
+                                  <span className="text-[10px] font-bold">{Math.round((epDl.progress || 0) * 100)}%</span>
+                                ) : epDl?.status === 'completed' ? (
+                                  <Check size={17} />
+                                ) : (
+                                  <Download size={17} />
+                                )}
+                              </button>
+                              <button
+                                onClick={() => setWatchHistory((prev) => toggleWatchedEpisode(prev, e.id))}
+                                aria-label="Gesehen umschalten"
+                                className={`w-11 flex items-center justify-center active:bg-white/10 ${
+                                  watched ? 'text-emerald-400' : 'text-white/35'
+                                }`}
+                              >
+                                <CheckCircle2 size={20} />
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : (
+                      <p className="text-sm text-white/50 py-4">Keine Episoden gefunden.</p>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         );

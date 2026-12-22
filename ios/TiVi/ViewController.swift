@@ -10,6 +10,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
     private var webView: WKWebView!
     private let schemeHandler = BundleSchemeHandler()
     private let fetchHandler = NativeFetchHandler()
+    private let downloadManager = OfflineDownloadManager()
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
         .lightContent
@@ -32,6 +33,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
         ucc.add(self, name: "nativePlay")
         ucc.add(self, name: "nativeShare")
         ucc.add(self, name: "nativeTrailer")
+        ucc.add(self, name: "nativeDownload")
         ucc.addUserScript(WKUserScript(
             source: Self.nativeFetchShim,
             injectionTime: .atDocumentStart,
@@ -57,27 +59,56 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
 
+        downloadManager.onUpdate = { [weak self] json in
+            DispatchQueue.main.async {
+                self?.webView?.evaluateJavaScript(
+                    "window.__tiviOnDownloadsUpdate && window.__tiviOnDownloadsUpdate(\(json));",
+                    completionHandler: nil
+                )
+            }
+        }
+
         if let url = URL(string: "tivi://app/index.html") {
             webView.load(URLRequest(url: url))
         }
     }
 
-    /// Opens native full-screen MPVKit/Apple player, SFSafariViewController for trailers, or Share Sheet for backups.
+    /// Opens native full-screen MPVKit/Apple player, resolves direct trailer video playback, handles offline downloads, or Share Sheet for backups.
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "nativeDownload",
+           let body = message.body as? [String: Any],
+           let action = body["action"] as? String {
+            downloadManager.handle(action: action, body: body)
+            return
+        }
+
         if message.name == "nativeTrailer",
            let body = message.body as? [String: Any],
            let urlStr = body["url"] as? String,
            let trailerUrl = URL(string: urlStr),
            let scheme = trailerUrl.scheme?.lowercased(),
            scheme == "https" || scheme == "http" {
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                let safari = SFSafariViewController(url: trailerUrl)
-                safari.preferredBarTintColor = UIColor(red: 10.0 / 255.0, green: 10.0 / 255.0, blue: 13.0 / 255.0, alpha: 1.0)
-                safari.preferredControlTintColor = .white
-                safari.dismissButtonStyle = .close
-                safari.modalPresentationStyle = .pageSheet
-                self.present(safari, animated: true)
+            let trailerTitle = (body["title"] as? String) ?? "Trailer"
+            let playerEngine = (body["playerEngine"] as? String) ?? "ksplayer"
+            let ext = trailerUrl.pathExtension.lowercased()
+            if ["mp4", "m3u8", "mov", "mkv", "webm", "ts"].contains(ext) {
+                presentSinglePlayer(url: trailerUrl, title: trailerTitle, subtitle: "Trailer", playerEngine: playerEngine)
+                return
+            }
+            YouTubeTrailerResolver.resolveDirectStream(from: trailerUrl) { [weak self] resolvedUrl in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    if let streamUrl = resolvedUrl {
+                        self.presentSinglePlayer(url: streamUrl, title: trailerTitle, subtitle: "Trailer", playerEngine: playerEngine)
+                    } else {
+                        let safari = SFSafariViewController(url: trailerUrl)
+                        safari.preferredBarTintColor = UIColor(red: 10.0 / 255.0, green: 10.0 / 255.0, blue: 13.0 / 255.0, alpha: 1.0)
+                        safari.preferredControlTintColor = .white
+                        safari.dismissButtonStyle = .close
+                        safari.modalPresentationStyle = .pageSheet
+                        self.present(safari, animated: true)
+                    }
+                }
             }
             return
         }
@@ -197,6 +228,40 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
             } else {
                 self.present(targetVC, animated: true)
             }
+        }
+    }
+
+    private func presentSinglePlayer(url: URL, title: String, subtitle: String, playerEngine: String) {
+        let item = NativeQueueItem(
+            url: url,
+            title: title,
+            subtitle: subtitle,
+            group: "Trailer",
+            logo: "",
+            isFavorite: false,
+            isLive: false,
+            itemId: "",
+            episodeId: "",
+            startPosition: 0.0
+        )
+        let targetVC: UIViewController
+        if playerEngine == "apple" {
+            targetVC = AppleSystemPlayerViewController(queue: [item], initialIndex: 0, onProgressUpdate: nil)
+        } else {
+            targetVC = NativePlayerViewController(
+                queue: [item],
+                initialIndex: 0,
+                autoPlayNext: false,
+                onProgressUpdate: nil,
+                onToggleFavorite: nil
+            )
+        }
+        if let presented = self.presentedViewController {
+            presented.dismiss(animated: false) {
+                self.present(targetVC, animated: true)
+            }
+        } else {
+            self.present(targetVC, animated: true)
         }
     }
 
@@ -771,5 +836,381 @@ private final class AppleSystemPlayerViewController: AVPlayerViewController, UIG
         MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
     }
 }
+
+// MARK: - YouTube Direct Trailer Video Resolver
+
+private enum YouTubeTrailerResolver {
+    static func extractVideoId(from url: URL) -> String? {
+        let host = url.host?.lowercased() ?? ""
+        if host.contains("youtu.be") {
+            let candidate = url.pathComponents.dropFirst().first ?? ""
+            return candidate.count == 11 ? candidate : nil
+        }
+        if host.contains("youtube.com") || host.contains("youtube-nocookie.com") {
+            if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let v = comps.queryItems?.first(where: { $0.name == "v" })?.value,
+               v.count == 11 {
+                return v
+            }
+            let parts = url.pathComponents
+            if let idx = parts.firstIndex(where: { $0 == "embed" || $0 == "shorts" || $0 == "v" }),
+               parts.count > idx + 1 {
+                let candidate = parts[idx + 1]
+                return candidate.count == 11 ? candidate : nil
+            }
+        }
+        return nil
+    }
+
+    static func resolveDirectStream(from url: URL, completion: @escaping (URL?) -> Void) {
+        guard let videoId = extractVideoId(from: url),
+              let apiUrl = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
+            completion(nil)
+            return
+        }
+        var req = URLRequest(url: apiUrl)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 8
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        let payload: [String: Any] = [
+            "videoId": videoId,
+            "context": [
+                "client": [
+                    "clientName": "IOS",
+                    "clientVersion": "19.29.1",
+                    "deviceMake": "Apple",
+                    "deviceModel": "iPhone16,2",
+                    "hl": "de",
+                    "gl": "DE"
+                ]
+            ]
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            guard let data = data,
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let streaming = root["streamingData"] as? [String: Any] else {
+                completion(nil)
+                return
+            }
+            if let hlsStr = streaming["hlsManifestUrl"] as? String,
+               let hlsUrl = URL(string: hlsStr) {
+                completion(hlsUrl)
+                return
+            }
+            if let formats = streaming["formats"] as? [[String: Any]] {
+                let sorted = formats.sorted {
+                    (($0["height"] as? Int) ?? 0) > (($1["height"] as? Int) ?? 0)
+                }
+                for fmt in sorted {
+                    if let urlStr = fmt["url"] as? String, let mp4Url = URL(string: urlStr) {
+                        completion(mp4Url)
+                        return
+                    }
+                }
+            }
+            completion(nil)
+        }.resume()
+    }
+}
+
+// MARK: - Offline Download Manager
+
+private struct OfflineDownloadRecord: Codable {
+    let id: String
+    let title: String
+    let posterUrl: String
+    let type: String
+    let genre: String
+    let subtitle: String
+    let fileName: String
+    let status: String // "downloading" | "completed" | "failed"
+    var progress: Double
+    var bytesWritten: Int64
+    var totalBytes: Int64
+    var error: String?
+
+    var localUrl: String {
+        let dir = OfflineDownloadManager.downloadsDirectory
+        return dir.appendingPathComponent(fileName).absoluteString
+    }
+
+    func toDict() -> [String: Any] {
+        var d: [String: Any] = [
+            "id": id,
+            "title": title,
+            "posterUrl": posterUrl,
+            "type": type,
+            "genre": genre,
+            "subtitle": subtitle,
+            "fileName": fileName,
+            "localUrl": localUrl,
+            "status": status,
+            "progress": progress,
+            "bytesWritten": bytesWritten,
+            "totalBytes": totalBytes
+        ]
+        if let error = error { d["error"] = error }
+        return d
+    }
+}
+
+private final class OfflineDownloadManager: NSObject, URLSessionDownloadDelegate {
+    static var downloadsDirectory: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = docs.appendingPathComponent("TiViDownloads", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private var indexUrl: URL {
+        Self.downloadsDirectory.appendingPathComponent("index.json")
+    }
+
+    private let lock = NSLock()
+    private var records: [String: OfflineDownloadRecord] = [:]
+    private var activeTasks: [Int: String] = [:] // taskIdentifier -> record.id
+    private var tasksById: [String: URLSessionDownloadTask] = [:]
+    private var lastNotifyTime: Date = .distantPast
+
+    private lazy var session: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.waitsForConnectivity = true
+        return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+    }()
+
+    var onUpdate: ((String) -> Void)?
+
+    override init() {
+        super.init()
+        loadIndex()
+    }
+
+    func handle(action: String, body: [String: Any]) {
+        switch action {
+        case "list":
+            notify(force: true)
+        case "start":
+            guard let id = body["id"] as? String, !id.isEmpty,
+                  let urlStr = body["url"] as? String, let url = URL(string: urlStr) else { return }
+            let title = (body["title"] as? String) ?? "Download"
+            let posterUrl = (body["posterUrl"] as? String) ?? ""
+            let type = (body["type"] as? String) ?? "movie"
+            let genre = (body["genre"] as? String) ?? ""
+            let subtitle = (body["subtitle"] as? String) ?? ""
+            let rawExt = ((body["ext"] as? String) ?? url.pathExtension).lowercased()
+            let ext = ["mp4", "mkv", "mov", "m4v", "ts", "avi"].contains(rawExt) ? rawExt : "mp4"
+            startDownload(id: id, url: url, title: title, posterUrl: posterUrl, type: type, genre: genre, subtitle: subtitle, ext: ext)
+        case "cancel":
+            guard let id = body["id"] as? String else { return }
+            cancelDownload(id: id)
+        case "delete":
+            guard let id = body["id"] as? String else { return }
+            deleteDownload(id: id)
+        default:
+            break
+        }
+    }
+
+    private func safeFileName(id: String, ext: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
+        let cleaned = id.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
+        return String(cleaned) + "." + ext
+    }
+
+    private func startDownload(
+        id: String,
+        url: URL,
+        title: String,
+        posterUrl: String,
+        type: String,
+        genre: String,
+        subtitle: String,
+        ext: String
+    ) {
+        lock.lock()
+        if let existing = records[id], existing.status == "completed" {
+            let fileUrl = Self.downloadsDirectory.appendingPathComponent(existing.fileName)
+            if FileManager.default.fileExists(atPath: fileUrl.path) {
+                lock.unlock()
+                notify(force: true)
+                return
+            }
+        }
+        if let oldTask = tasksById[id] {
+            oldTask.cancel()
+        }
+        let fileName = safeFileName(id: id, ext: ext)
+        let record = OfflineDownloadRecord(
+            id: id,
+            title: title,
+            posterUrl: posterUrl,
+            type: type,
+            genre: genre,
+            subtitle: subtitle,
+            fileName: fileName,
+            status: "downloading",
+            progress: 0,
+            bytesWritten: 0,
+            totalBytes: 0,
+            error: nil
+        )
+        records[id] = record
+        let task = session.downloadTask(with: url)
+        activeTasks[task.taskIdentifier] = id
+        tasksById[id] = task
+        saveIndexLocked()
+        lock.unlock()
+
+        task.resume()
+        notify(force: true)
+    }
+
+    private func cancelDownload(id: String) {
+        lock.lock()
+        if let task = tasksById[id] {
+            activeTasks.removeValue(forKey: task.taskIdentifier)
+            tasksById.removeValue(forKey: id)
+            task.cancel()
+        }
+        records.removeValue(forKey: id)
+        saveIndexLocked()
+        lock.unlock()
+        notify(force: true)
+    }
+
+    private func deleteDownload(id: String) {
+        lock.lock()
+        if let task = tasksById[id] {
+            activeTasks.removeValue(forKey: task.taskIdentifier)
+            tasksById.removeValue(forKey: id)
+            task.cancel()
+        }
+        if let rec = records.removeValue(forKey: id) {
+            let fileUrl = Self.downloadsDirectory.appendingPathComponent(rec.fileName)
+            try? FileManager.default.removeItem(at: fileUrl)
+        }
+        saveIndexLocked()
+        lock.unlock()
+        notify(force: true)
+    }
+
+    private func loadIndex() {
+        guard let data = try? Data(contentsOf: indexUrl),
+              let list = try? JSONDecoder().decode([OfflineDownloadRecord].self, from: data) else { return }
+        lock.lock()
+        for var rec in list {
+            let fileUrl = Self.downloadsDirectory.appendingPathComponent(rec.fileName)
+            if rec.status == "completed" && FileManager.default.fileExists(atPath: fileUrl.path) {
+                records[rec.id] = rec
+            } else if rec.status == "downloading" {
+                rec = OfflineDownloadRecord(
+                    id: rec.id, title: rec.title, posterUrl: rec.posterUrl,
+                    type: rec.type, genre: rec.genre, subtitle: rec.subtitle,
+                    fileName: rec.fileName, status: "failed", progress: rec.progress,
+                    bytesWritten: rec.bytesWritten, totalBytes: rec.totalBytes, error: "Unterbrochen"
+                )
+                records[rec.id] = rec
+            }
+        }
+        lock.unlock()
+    }
+
+    private func saveIndexLocked() {
+        let list = Array(records.values)
+        if let data = try? JSONEncoder().encode(list) {
+            try? data.write(to: indexUrl, options: .atomic)
+        }
+    }
+
+    private func notify(force: Bool) {
+        lock.lock()
+        let now = Date()
+        if !force && now.timeIntervalSince(lastNotifyTime) < 0.25 {
+            lock.unlock()
+            return
+        }
+        lastNotifyTime = now
+        let list = Array(records.values).map { $0.toDict() }
+        lock.unlock()
+
+        guard let data = try? JSONSerialization.data(withJSONObject: list),
+              let json = String(data: data, encoding: .utf8) else { return }
+        onUpdate?(json)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        lock.lock()
+        guard let id = activeTasks[downloadTask.taskIdentifier], var rec = records[id] else {
+            lock.unlock()
+            return
+        }
+        rec.bytesWritten = totalBytesWritten
+        rec.totalBytes = totalBytesExpectedToWrite
+        if totalBytesExpectedToWrite > 0 {
+            rec.progress = min(1.0, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
+        }
+        records[id] = rec
+        lock.unlock()
+        notify(force: false)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        lock.lock()
+        guard let id = activeTasks[downloadTask.taskIdentifier], let rec = records[id] else {
+            lock.unlock()
+            return
+        }
+        let dest = Self.downloadsDirectory.appendingPathComponent(rec.fileName)
+        try? FileManager.default.removeItem(at: dest)
+        do {
+            try FileManager.default.moveItem(at: location, to: dest)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: dest.path)
+            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? rec.bytesWritten
+            records[id] = OfflineDownloadRecord(
+                id: rec.id, title: rec.title, posterUrl: rec.posterUrl,
+                type: rec.type, genre: rec.genre, subtitle: rec.subtitle,
+                fileName: rec.fileName, status: "completed", progress: 1.0,
+                bytesWritten: size, totalBytes: size, error: nil
+            )
+        } catch {
+            records[id] = OfflineDownloadRecord(
+                id: rec.id, title: rec.title, posterUrl: rec.posterUrl,
+                type: rec.type, genre: rec.genre, subtitle: rec.subtitle,
+                fileName: rec.fileName, status: "failed", progress: 0,
+                bytesWritten: 0, totalBytes: 0, error: error.localizedDescription
+            )
+        }
+        activeTasks.removeValue(forKey: downloadTask.taskIdentifier)
+        tasksById.removeValue(forKey: id)
+        saveIndexLocked()
+        lock.unlock()
+        notify(force: true)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let error = error else { return }
+        if (error as NSError).code == NSURLErrorCancelled { return }
+        lock.lock()
+        guard let id = activeTasks[task.taskIdentifier], let rec = records[id] else {
+            lock.unlock()
+            return
+        }
+        records[id] = OfflineDownloadRecord(
+            id: rec.id, title: rec.title, posterUrl: rec.posterUrl,
+            type: rec.type, genre: rec.genre, subtitle: rec.subtitle,
+            fileName: rec.fileName, status: "failed", progress: rec.progress,
+            bytesWritten: rec.bytesWritten, totalBytes: rec.totalBytes, error: error.localizedDescription
+        )
+        activeTasks.removeValue(forKey: task.taskIdentifier)
+        tasksById.removeValue(forKey: id)
+        saveIndexLocked()
+        lock.unlock()
+        notify(force: true)
+    }
+}
+
 
 

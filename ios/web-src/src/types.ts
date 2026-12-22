@@ -87,6 +87,22 @@ export interface VodItem {
   episodes?: Episode[];
 }
 
+export interface OfflineDownloadItem {
+  id: string;
+  title: string;
+  posterUrl: string;
+  type: 'movie' | 'series';
+  genre: string;
+  subtitle: string;
+  fileName: string;
+  localUrl: string;
+  status: 'downloading' | 'completed' | 'failed';
+  progress: number;
+  bytesWritten: number;
+  totalBytes: number;
+  error?: string;
+}
+
 export interface PlaylistConfig {
   id?: string;
   type: PlaylistType;

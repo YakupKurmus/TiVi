@@ -450,3 +450,146 @@ export async function loadXtreamSeriesEpisodes(config: PlaylistConfig, seriesId:
   return details.episodes;
 }
 
+export function normalizeTitleForMatch(raw: string): string {
+  return String(raw || '')
+    .replace(/^[^|/:]{1,14}[|/:]\s*/u, '')
+    .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+    .replace(/\b(4k|uhd|fhd|hd|sd|1080p|720p|2160p|hevc|h265|x265|multi|dual|sub|dub|extended|uncut|imax)\b/gi, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export function detectSourceLanguageFlag(text: string): { code: string; flag: string } {
+  const s = ` ${String(text || '').toUpperCase()} `;
+  const rules: Array<[RegExp, string, string]> = [
+    [/\b(DE|GER|DEUTSCH|GERMAN)\b/, 'DE', '🇩🇪'],
+    [/\b(TR|TUR|TÜRK|TURK|TURKISH)\b/, 'TR', '🇹🇷'],
+    [/\b(EN|ENG|ENGLISH|UK|US|USA)\b/, 'EN', '🇺🇸'],
+    [/\b(SV|SE|SVENSKA|SWEDISH)\b/, 'SV', '🇸🇪'],
+    [/\b(IT|ITA|ITALIAN|ITALIANO)\b/, 'IT', '🇮🇹'],
+    [/\b(GR|GRE|GREEK|HELLAS)\b/, 'GR', '🇬🇷'],
+    [/\b(FR|FRE|FRENCH|FRANCAIS|FRANÇAIS)\b/, 'FR', '🇫🇷'],
+    [/\b(ES|ESP|SPANISH|ESPAÑOL|LATINO)\b/, 'ES', '🇪🇸'],
+    [/\b(PT|POR|PORTUGUESE|BR)\b/, 'PT', '🇵🇹'],
+    [/\b(PL|POL|POLISH|POLSKI)\b/, 'PL', '🇵🇱'],
+    [/\b(NL|DUT|DUTCH|NEDERLANDS)\b/, 'NL', '🇳🇱'],
+    [/\b(RU|RUS|RUSSIAN)\b/, 'RU', '🇷🇺'],
+    [/\b(AR|ARA|ARABIC)\b/, 'AR', '🇸🇦'],
+    [/\b(AL|ALB|ALBANIAN|SHQIP)\b/, 'AL', '🇦🇱'],
+    [/\b(EXYU|YU|HR|SR|BS|CRO|SERB)\b/, 'YU', '🇭🇷'],
+    [/\b(RO|RUM|ROMANIAN)\b/, 'RO', '🇷🇴'],
+    [/\b(NO|NOR|NORSK)\b/, 'NO', '🇳🇴'],
+    [/\b(DK|DAN|DANSK)\b/, 'DK', '🇩🇰'],
+    [/\b(FI|FIN|SUOMI)\b/, 'FI', '🇫🇮']
+  ];
+  for (const [re, code, flag] of rules) {
+    if (re.test(s)) return { code, flag };
+  }
+  return { code: 'INT', flag: '🌐' };
+}
+
+export function extractYouTubeId(url: string): string | undefined {
+  const m = String(url || '').match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+  return m?.[1];
+}
+
+export function getTrailerThumbnail(url: string, fallback?: string): string | undefined {
+  const ytId = extractYouTubeId(url);
+  if (ytId) return `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
+  return fallback;
+}
+
+export function parseCastList(cast?: string, director?: string): Array<{ name: string; role: string; initials: string }> {
+  const out: Array<{ name: string; role: string; initials: string }> = [];
+  const seen = new Set<string>();
+  const toInitials = (name: string) =>
+    name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((p) => p[0]?.toUpperCase() ?? '')
+      .join('') || '?';
+
+  if (cast) {
+    for (const part of cast.split(/[,;/]+/)) {
+      const name = part.trim();
+      if (!name || seen.has(name.toLowerCase())) continue;
+      seen.add(name.toLowerCase());
+      out.push({ name, role: 'Besetzung', initials: toInitials(name) });
+    }
+  }
+  if (director) {
+    for (const part of director.split(/[,;/]+/)) {
+      const name = part.trim();
+      if (!name || seen.has(name.toLowerCase())) continue;
+      seen.add(name.toLowerCase());
+      out.push({ name, role: 'Regie', initials: toInitials(name) });
+    }
+  }
+  return out;
+}
+
+export function findSameMovieSources(
+  item: VodItem,
+  catalog: VodItem[]
+): Array<{ item: VodItem; flag: string; langCode: string }> {
+  const targetNorm = normalizeTitleForMatch(item.title);
+  if (!targetNorm) return [];
+  const matches: Array<{ item: VodItem; flag: string; langCode: string }> = [];
+  const seenIds = new Set<string>();
+  for (const cand of catalog) {
+    if (cand.type !== item.type) continue;
+    if (seenIds.has(cand.id)) continue;
+    if (normalizeTitleForMatch(cand.title) !== targetNorm) continue;
+    seenIds.add(cand.id);
+    const { code, flag } = detectSourceLanguageFlag(`${cand.genre} ${cand.title}`);
+    matches.push({ item: cand, flag, langCode: code });
+  }
+  return matches.sort((a, b) => {
+    if (a.item.id === item.id) return -1;
+    if (b.item.id === item.id) return 1;
+    return a.item.genre.localeCompare(b.item.genre);
+  });
+}
+
+export function getRecommendedItems(item: VodItem, catalog: VodItem[], limit = 15): VodItem[] {
+  const targetNorm = normalizeTitleForMatch(item.title);
+  const targetTokens = new Set(
+    String(item.genre || '')
+      .toLowerCase()
+      .split(/[,/|&-]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length > 2)
+  );
+  const seenNorms = new Set<string>([targetNorm]);
+  const scored: Array<{ cand: VodItem; score: number }> = [];
+
+  for (const cand of catalog) {
+    if (cand.type !== item.type || cand.id === item.id) continue;
+    const norm = normalizeTitleForMatch(cand.title);
+    if (!norm || seenNorms.has(norm)) continue;
+    seenNorms.add(norm);
+
+    let score = 0;
+    const candGenre = String(cand.genre || '').toLowerCase();
+    if (candGenre === String(item.genre || '').toLowerCase()) score += 4;
+    for (const tok of targetTokens) {
+      if (candGenre.includes(tok)) score += 2;
+    }
+    const ratingNum = parseFloat(cand.rating);
+    if (Number.isFinite(ratingNum)) score += ratingNum * 0.15;
+    if (cand.posterUrl) score += 0.5;
+    if (score > 0 || scored.length < limit) {
+      scored.push({ cand, score });
+    }
+  }
+
+  return scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((x) => x.cand);
+}
+
+
