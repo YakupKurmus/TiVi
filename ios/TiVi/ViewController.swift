@@ -2,6 +2,7 @@ import AVFoundation
 import AVKit
 import Compression
 import MediaPlayer
+import SafariServices
 import UIKit
 import WebKit
 
@@ -30,6 +31,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
         ucc.addScriptMessageHandler(fetchHandler, contentWorld: .page, name: "nativeFetch")
         ucc.add(self, name: "nativePlay")
         ucc.add(self, name: "nativeShare")
+        ucc.add(self, name: "nativeTrailer")
         ucc.addUserScript(WKUserScript(
             source: Self.nativeFetchShim,
             injectionTime: .atDocumentStart,
@@ -60,8 +62,26 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
         }
     }
 
-    /// Opens native full-screen MPVKit/Apple player or presents native iOS Share Sheet for backups.
+    /// Opens native full-screen MPVKit/Apple player, SFSafariViewController for trailers, or Share Sheet for backups.
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "nativeTrailer",
+           let body = message.body as? [String: Any],
+           let urlStr = body["url"] as? String,
+           let trailerUrl = URL(string: urlStr),
+           let scheme = trailerUrl.scheme?.lowercased(),
+           scheme == "https" || scheme == "http" {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                let safari = SFSafariViewController(url: trailerUrl)
+                safari.preferredBarTintColor = UIColor(red: 10.0 / 255.0, green: 10.0 / 255.0, blue: 13.0 / 255.0, alpha: 1.0)
+                safari.preferredControlTintColor = .white
+                safari.dismissButtonStyle = .close
+                safari.modalPresentationStyle = .pageSheet
+                self.present(safari, animated: true)
+            }
+            return
+        }
+
         if message.name == "nativeShare",
            let body = message.body as? [String: Any],
            let content = body["content"] as? String {

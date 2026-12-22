@@ -6,7 +6,8 @@ import {
   buildXtreamCatchupUrl,
   fetchTextMaybeGzip,
   loadXtream,
-  loadXtreamSeriesEpisodes,
+  loadXtreamSeriesDetails,
+  loadXtreamVodInfo,
   parseM3uWithMeta,
   parseXmltv,
   xtreamXmltvUrl
@@ -1041,20 +1042,66 @@ export default function MobileApp() {
     });
   };
 
+  const openTrailer = (url: string) => {
+    if (!url) return;
+    const nativeTrailer = (window as any).webkit?.messageHandlers?.nativeTrailer;
+    if (nativeTrailer) {
+      nativeTrailer.postMessage({ url });
+      return;
+    }
+    window.open(url, '_blank', 'noopener');
+  };
+
   const openDetail = async (item: VodItem) => {
     setDetail(item);
     const firstSeason = item.episodes?.[0]?.season ?? 1;
     setDetailSeason(firstSeason);
-    if (item.type === 'series' && (!item.episodes || !item.episodes.length) && cfg.type === 'xtream' && item.id.startsWith('ser_')) {
+    const pl = activePlaylist || cfg;
+    if (pl.type !== 'xtream') return;
+
+    if (item.type === 'series' && item.id.startsWith('ser_') && (!item.episodes?.length || !item.trailerUrl)) {
       setLoadingEps(true);
       try {
-        const eps = await loadXtreamSeriesEpisodes(activePlaylist || cfg, item.id.slice(4));
-        if (eps.length) setDetailSeason(eps[0].season);
-        setDetail((cur) => (cur?.id === item.id ? { ...cur, episodes: eps } : cur));
+        const info = await loadXtreamSeriesDetails(pl, item.id.slice(4));
+        if (info.episodes.length) setDetailSeason(info.episodes[0].season);
+        setDetail((cur) =>
+          cur?.id === item.id
+            ? {
+                ...cur,
+                episodes: info.episodes.length ? info.episodes : cur.episodes,
+                trailerUrl: info.trailerUrl ?? cur.trailerUrl,
+                backdropUrl: info.backdropUrl ?? cur.backdropUrl,
+                synopsis: cur.synopsis || info.synopsis || '',
+                cast: info.cast ?? cur.cast,
+                director: info.director ?? cur.director
+              }
+            : cur
+        );
       } catch {
-        // Ignore episode fetch failure
+        // Ignore episode/detail fetch failure
       } finally {
         setLoadingEps(false);
+      }
+    } else if (item.type === 'movie' && item.id.startsWith('vod_') && !item.trailerUrl) {
+      const m = item.id.match(/^vod_([^_]+)_/);
+      if (!m) return;
+      try {
+        const info = await loadXtreamVodInfo(pl, m[1]);
+        setDetail((cur) =>
+          cur?.id === item.id
+            ? {
+                ...cur,
+                trailerUrl: info.trailerUrl ?? cur.trailerUrl,
+                backdropUrl: info.backdropUrl ?? cur.backdropUrl,
+                synopsis: cur.synopsis || info.synopsis || '',
+                durationOrSeasons: info.duration || cur.durationOrSeasons,
+                cast: info.cast ?? cur.cast,
+                director: info.director ?? cur.director
+              }
+            : cur
+        );
+      } catch {
+        // Ignore VOD info fetch failure
       }
     }
   };
@@ -2301,7 +2348,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.12.2 (Build 229) · Multi-Plattform &amp; MPVKit
+              <Tv size={14} /> TiVi v1.12.3 (Build 230) · Multi-Plattform &amp; MPVKit
             </p>
           </div>
         )}
@@ -2424,8 +2471,8 @@ export default function MobileApp() {
             <div
               className={`h-60 relative overflow-hidden bg-gradient-to-br ${detail.gradient || 'from-slate-700/60 to-zinc-950'}`}
             >
-              {detail.posterUrl && (
-                <img src={detail.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover opacity-55" />
+              {(detail.backdropUrl || detail.posterUrl) && (
+                <img src={detail.backdropUrl || detail.posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover opacity-55" />
               )}
               <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/40 to-[#0a0a0d]" />
               <button
@@ -2451,6 +2498,22 @@ export default function MobileApp() {
                 </div>
               )}
               {detail.synopsis && <p className="text-white/80 mt-3 leading-relaxed">{detail.synopsis}</p>}
+              {(detail.director || detail.cast) && (
+                <div className="glass rounded-2xl p-3.5 mt-3.5 space-y-1.5 text-xs">
+                  {detail.director && (
+                    <div className="text-white/80">
+                      <span className="text-white/50 font-medium">Regie: </span>
+                      <span>{detail.director}</span>
+                    </div>
+                  )}
+                  {detail.cast && (
+                    <div className="text-white/80 leading-relaxed">
+                      <span className="text-white/50 font-medium">Besetzung: </span>
+                      <span>{detail.cast}</span>
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="flex flex-wrap gap-2.5 mt-5">
                 {detail.type === 'movie' ? (
                   <button
@@ -2507,6 +2570,14 @@ export default function MobileApp() {
                       </button>
                     )}
                   </>
+                )}
+                {detail.trailerUrl && (
+                  <button
+                    onClick={() => openTrailer(detail.trailerUrl!)}
+                    className="btn-pill px-4 font-semibold text-sm"
+                  >
+                    <Film size={16} /> Trailer
+                  </button>
                 )}
                 <button
                   onClick={() => toggleWatchlist(detail.id)}

@@ -356,7 +356,55 @@ export async function loadXtream(
   };
 }
 
-export async function loadXtreamSeriesEpisodes(config: PlaylistConfig, seriesId: string): Promise<Episode[]> {
+function normalizeTrailerUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const s = raw.trim();
+  if (!s || s === '0' || /^null|none|undefined$/i.test(s)) return undefined;
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^[A-Za-z0-9_-]{6,20}$/.test(s)) {
+    return `https://www.youtube.com/watch?v=${encodeURIComponent(s)}`;
+  }
+  return undefined;
+}
+
+function firstBackdrop(raw: unknown): string | undefined {
+  if (Array.isArray(raw)) {
+    const first = raw.find((x) => typeof x === 'string' && /^https?:\/\//i.test(x.trim()));
+    return typeof first === 'string' ? first.trim() : undefined;
+  }
+  if (typeof raw === 'string' && /^https?:\/\//i.test(raw.trim())) {
+    return raw.trim();
+  }
+  return undefined;
+}
+
+export async function loadXtreamVodInfo(
+  config: PlaylistConfig,
+  vodId: string
+): Promise<{ trailerUrl?: string; backdropUrl?: string; synopsis?: string; duration?: string; cast?: string; director?: string }> {
+  const host = normalizeHost(config.xtreamHost);
+  const encUser = encodeURIComponent(config.xtreamUser.trim());
+  const encPass = encodeURIComponent(config.xtreamPass.trim());
+  const q = `username=${encUser}&password=${encPass}`;
+  const res = await fetch(`${host}/player_api.php?${q}&action=get_vod_info&vod_id=${encodeURIComponent(vodId)}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const root = await res.json();
+  const info = root?.info || {};
+  const rawCast = info.cast || info.actors;
+  return {
+    trailerUrl: normalizeTrailerUrl(info.youtube_trailer || info.trailer),
+    backdropUrl: firstBackdrop(info.backdrop_path),
+    synopsis: typeof info.plot === 'string' && info.plot.trim() ? decodeHtmlEntities(info.plot.trim()) : undefined,
+    duration: typeof info.duration === 'string' && info.duration.trim() ? info.duration.trim() : undefined,
+    cast: typeof rawCast === 'string' && rawCast.trim() ? decodeHtmlEntities(rawCast.trim()) : undefined,
+    director: typeof info.director === 'string' && info.director.trim() ? decodeHtmlEntities(info.director.trim()) : undefined
+  };
+}
+
+export async function loadXtreamSeriesDetails(
+  config: PlaylistConfig,
+  seriesId: string
+): Promise<{ episodes: Episode[]; trailerUrl?: string; backdropUrl?: string; synopsis?: string; cast?: string; director?: string }> {
   const host = normalizeHost(config.xtreamHost);
   const user = config.xtreamUser.trim();
   const pass = config.xtreamPass.trim();
@@ -366,6 +414,7 @@ export async function loadXtreamSeriesEpisodes(config: PlaylistConfig, seriesId:
   const res = await fetch(`${host}/player_api.php?${q}&action=get_series_info&series_id=${encodeURIComponent(seriesId)}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const root = await res.json();
+  const info = root?.info || {};
   const epsObj = root?.episodes || {};
   const list: Episode[] = [];
   for (const [seasonKey, arr] of Object.entries(epsObj)) {
@@ -385,6 +434,19 @@ export async function loadXtreamSeriesEpisodes(config: PlaylistConfig, seriesId:
       });
     });
   }
-  return list.sort((a, b) => a.season - b.season || a.number - b.number);
+  const rawCast = info.cast || info.actors;
+  return {
+    episodes: list.sort((a, b) => a.season - b.season || a.number - b.number),
+    trailerUrl: normalizeTrailerUrl(info.youtube_trailer || info.trailer),
+    backdropUrl: firstBackdrop(info.backdrop_path),
+    synopsis: typeof info.plot === 'string' && info.plot.trim() ? decodeHtmlEntities(info.plot.trim()) : undefined,
+    cast: typeof rawCast === 'string' && rawCast.trim() ? decodeHtmlEntities(rawCast.trim()) : undefined,
+    director: typeof info.director === 'string' && info.director.trim() ? decodeHtmlEntities(info.director.trim()) : undefined
+  };
+}
+
+export async function loadXtreamSeriesEpisodes(config: PlaylistConfig, seriesId: string): Promise<Episode[]> {
+  const details = await loadXtreamSeriesDetails(config, seriesId);
+  return details.episodes;
 }
 

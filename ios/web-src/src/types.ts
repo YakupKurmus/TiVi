@@ -78,6 +78,10 @@ export interface VodItem {
   durationOrSeasons: string;
   synopsis: string;
   posterUrl?: string;
+  backdropUrl?: string;
+  trailerUrl?: string;
+  cast?: string;
+  director?: string;
   streamUrl?: string;
   gradient: string;
   episodes?: Episode[];
