@@ -42,10 +42,12 @@ function cleanChannelTitle(raw: string): string {
       s = s.slice(idx + 1).trim();
     }
   }
-  const colon = s.indexOf(':');
-  if (colon >= 0) {
-    const after = s.slice(colon + 1).trim();
-    if (after) s = after;
+  for (const sep of ['|', ':']) {
+    const pos = s.indexOf(sep);
+    if (pos >= 0) {
+      const after = s.slice(pos + 1).trim();
+      if (after) s = after;
+    }
   }
   return s || raw;
 }
@@ -2299,7 +2301,7 @@ export default function MobileApp() {
             </section>
 
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.12.1 (Build 228) · Multi-Plattform &amp; MPVKit
+              <Tv size={14} /> TiVi v1.12.2 (Build 229) · Multi-Plattform &amp; MPVKit
             </p>
           </div>
         )}

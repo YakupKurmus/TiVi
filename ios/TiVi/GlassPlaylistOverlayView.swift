@@ -40,7 +40,7 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
     private let searchField = UITextField()
     private let tableView = UITableView(frame: .zero, style: .plain)
 
-    /// Strips leading channel numbers (e.g. "#12 ") and everything before and including ":".
+    /// Strips leading channel numbers (e.g. "#12 ") and everything before and including "|" or ":".
     static func cleanTitle(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.hasPrefix("#") {
@@ -51,10 +51,12 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
                 }
             }
         }
-        if let colonIdx = s.firstIndex(of: ":") {
-            let after = String(s[s.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
-            if !after.isEmpty {
-                s = after
+        for sep: Character in ["|", ":"] {
+            if let sepIdx = s.firstIndex(of: sep) {
+                let after = String(s[s.index(after: sepIdx)...]).trimmingCharacters(in: .whitespaces)
+                if !after.isEmpty {
+                    s = after
+                }
             }
         }
         return s.isEmpty ? raw : s

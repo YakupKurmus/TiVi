@@ -105,7 +105,7 @@ final class NativePlayerViewController: UIViewController {
         return queue[safeIdx]
     }
 
-    /// Strips leading channel numbers (e.g. "#12 ") and everything before and including ":" (e.g. "DE: Das Erste" -> "Das Erste").
+    /// Strips leading channel numbers (e.g. "#12 ") and everything before and including "|" or ":" (e.g. "DE | Das Erste" -> "Das Erste").
     private static func cleanChannelName(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.hasPrefix("#") {
@@ -116,10 +116,12 @@ final class NativePlayerViewController: UIViewController {
                 }
             }
         }
-        if let colonIdx = s.firstIndex(of: ":") {
-            let after = String(s[s.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
-            if !after.isEmpty {
-                s = after
+        for sep: Character in ["|", ":"] {
+            if let sepIdx = s.firstIndex(of: sep) {
+                let after = String(s[s.index(after: sepIdx)...]).trimmingCharacters(in: .whitespaces)
+                if !after.isEmpty {
+                    s = after
+                }
             }
         }
         return s.isEmpty ? raw : s
