@@ -50,11 +50,50 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val crashFile = java.io.File(filesDir, "last_crash.txt")
+        val previousCrash = runCatching {
+            if (crashFile.exists()) crashFile.readText().take(4000) else null
+        }.getOrNull()
+
         setContent {
             val state by viewModel.uiState.collectAsState()
             var lastBackPressMs by remember { mutableLongStateOf(0L) }
+            var crashText by remember { androidx.compose.runtime.mutableStateOf(previousCrash) }
 
             TiViTheme(colorTheme = state.designConfig.colorTheme) {
+                val activeCrash = crashText
+                if (!activeCrash.isNullOrBlank()) {
+                    com.tivi.app.ui.components.GlassAmbientBackground {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(32.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            androidx.compose.material3.Text(
+                                text = "TiVi Fehlerbericht (letzter Absturz)",
+                                color = com.tivi.app.ui.theme.TiViColors.Accent,
+                                fontSize = androidx.compose.ui.unit.TextUnit(22f, androidx.compose.ui.unit.TextUnitType.Sp),
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                            )
+                            androidx.compose.material3.Text(
+                                text = activeCrash,
+                                color = com.tivi.app.ui.theme.TiViColors.TextPrimary,
+                                fontSize = androidx.compose.ui.unit.TextUnit(13f, androidx.compose.ui.unit.TextUnitType.Sp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            com.tivi.app.ui.components.TvActionButton(
+                                text = "Schließen & App starten",
+                                onClick = {
+                                    runCatching { crashFile.delete() }
+                                    crashText = null
+                                },
+                                primary = true
+                            )
+                        }
+                    }
+                    return@TiViTheme
+                }
                 val activeStreamUrl = state.playerStreamUrl
                 if (state.isPlayerFullscreen && !activeStreamUrl.isNullOrBlank()) {
                     LivePlayerScreen(
