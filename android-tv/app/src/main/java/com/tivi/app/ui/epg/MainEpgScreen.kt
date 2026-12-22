@@ -161,40 +161,73 @@ fun MainEpgScreen(
         )
     } else {
         TiviMateGuideScreen(
-            initialDesign = designMode,
-            livePreviewEnabled = livePreviewEnabled,
+            params = TiviMateGuideParams(
+                initialDesign = designMode,
+                livePreviewEnabled = livePreviewEnabled,
+                selectedGroup = selectedGroup,
+                selectedChannel = selectedChannel,
+                programsForChannel = programsForChannel,
+                currentProgramFor = currentProgramFor,
+                onSelectGroup = onSelectGroup,
+                onFocusChannel = onFocusChannel,
+                onPlayChannel = onPlayChannel,
+                onToggleFavorite = onToggleFavorite,
+                onSelectTab = onSelectTab,
+                allAvailableGroups = allAvailableGroups,
+                hiddenGroups = hiddenGroups,
+                customGroupNames = customGroupNames,
+                lockedGroups = lockedGroups,
+                isGroupLocked = isGroupLocked,
+                cleanChannelName = cleanChannelName,
+                onUnlockGroupWithPin = onUnlockGroupWithPin,
+                onCreateCustomGroup = onCreateCustomGroup,
+                onDeleteCustomGroup = onDeleteCustomGroup,
+                onCopyChannelsToGroup = onCopyChannelsToGroup,
+                onMoveChannelsToGroup = onMoveChannelsToGroup,
+                onToggleGroupVisibility = onToggleGroupVisibility,
+                onReorderGroups = onReorderGroups,
+                onReorderChannels = onReorderChannels,
+                onToggleGroupLock = onToggleGroupLock,
+                onBackToFullscreen = onBackToFullscreen,
+                onShowToast = onShowToast
+            ),
             groups = groups,
-            selectedGroup = selectedGroup,
             channels = channels,
-            selectedChannel = selectedChannel,
-            programsForChannel = programsForChannel,
-            currentProgramFor = currentProgramFor,
-            onSelectGroup = onSelectGroup,
-            onFocusChannel = onFocusChannel,
-            onPlayChannel = onPlayChannel,
-            onToggleFavorite = onToggleFavorite,
-            onSelectTab = onSelectTab,
-            allAvailableGroups = allAvailableGroups,
-            hiddenGroups = hiddenGroups,
-            customGroupNames = customGroupNames,
-            lockedGroups = lockedGroups,
-            isGroupLocked = isGroupLocked,
-            cleanChannelName = cleanChannelName,
-            onUnlockGroupWithPin = onUnlockGroupWithPin,
-            onCreateCustomGroup = onCreateCustomGroup,
-            onDeleteCustomGroup = onDeleteCustomGroup,
-            onCopyChannelsToGroup = onCopyChannelsToGroup,
-            onMoveChannelsToGroup = onMoveChannelsToGroup,
-            onToggleGroupVisibility = onToggleGroupVisibility,
-            onReorderGroups = onReorderGroups,
-            onReorderChannels = onReorderChannels,
-            onToggleGroupLock = onToggleGroupLock,
-            onBackToFullscreen = onBackToFullscreen,
-            onShowToast = onShowToast,
             modifier = modifier
         )
     }
 }
+
+private data class TiviMateGuideParams(
+    val initialDesign: EpgDesignMode,
+    val livePreviewEnabled: Boolean,
+    val selectedGroup: String,
+    val selectedChannel: Channel?,
+    val programsForChannel: (Channel) -> List<EpgProgram>,
+    val currentProgramFor: (Channel?) -> EpgProgram?,
+    val onSelectGroup: (String) -> Unit,
+    val onFocusChannel: (Channel) -> Unit,
+    val onPlayChannel: (Channel) -> Unit,
+    val onToggleFavorite: (Channel) -> Unit,
+    val onSelectTab: (AppTab) -> Unit,
+    val allAvailableGroups: List<String>,
+    val hiddenGroups: Set<String>,
+    val customGroupNames: Set<String>,
+    val lockedGroups: Set<String>,
+    val isGroupLocked: (String) -> Boolean,
+    val cleanChannelName: (Channel) -> String,
+    val onUnlockGroupWithPin: (String, String) -> Boolean,
+    val onCreateCustomGroup: (String, String) -> Unit,
+    val onDeleteCustomGroup: (String) -> Unit,
+    val onCopyChannelsToGroup: (Set<String>, String) -> Unit,
+    val onMoveChannelsToGroup: (Set<String>, String, String) -> Unit,
+    val onToggleGroupVisibility: (String) -> Unit,
+    val onReorderGroups: (List<String>) -> Unit,
+    val onReorderChannels: (List<String>) -> Unit,
+    val onToggleGroupLock: (String) -> Unit,
+    val onBackToFullscreen: () -> Unit,
+    val onShowToast: (String) -> Unit
+)
 
 /**
  * StreamQuart-gestalteter EPG- & Live-TV-Guide mit vollständiger TiviMate-6-Tasten-Steuerung:
@@ -206,38 +239,40 @@ fun MainEpgScreen(
 @OptIn(UnstableApi::class)
 @Composable
 private fun TiviMateGuideScreen(
-    initialDesign: EpgDesignMode,
-    livePreviewEnabled: Boolean,
+    params: TiviMateGuideParams,
     groups: List<String>,
-    selectedGroup: String,
     channels: List<Channel>,
-    selectedChannel: Channel?,
-    programsForChannel: (Channel) -> List<EpgProgram>,
-    currentProgramFor: (Channel?) -> EpgProgram?,
-    onSelectGroup: (String) -> Unit,
-    onFocusChannel: (Channel) -> Unit,
-    onPlayChannel: (Channel) -> Unit,
-    onToggleFavorite: (Channel) -> Unit,
-    onSelectTab: (AppTab) -> Unit,
-    allAvailableGroups: List<String>,
-    hiddenGroups: Set<String>,
-    customGroupNames: Set<String>,
-    lockedGroups: Set<String>,
-    isGroupLocked: (String) -> Boolean,
-    cleanChannelName: (Channel) -> String,
-    onUnlockGroupWithPin: (String, String) -> Boolean,
-    onCreateCustomGroup: (String, String) -> Unit,
-    onDeleteCustomGroup: (String) -> Unit,
-    onCopyChannelsToGroup: (Set<String>, String) -> Unit,
-    onMoveChannelsToGroup: (Set<String>, String, String) -> Unit,
-    onToggleGroupVisibility: (String) -> Unit,
-    onReorderGroups: (List<String>) -> Unit,
-    onReorderChannels: (List<String>) -> Unit,
-    onToggleGroupLock: (String) -> Unit,
-    onBackToFullscreen: () -> Unit,
-    onShowToast: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val initialDesign = params.initialDesign
+    val livePreviewEnabled = params.livePreviewEnabled
+    val selectedGroup = params.selectedGroup
+    val selectedChannel = params.selectedChannel
+    val programsForChannel = params.programsForChannel
+    val currentProgramFor = params.currentProgramFor
+    val onSelectGroup = params.onSelectGroup
+    val onFocusChannel = params.onFocusChannel
+    val onPlayChannel = params.onPlayChannel
+    val onToggleFavorite = params.onToggleFavorite
+    val onSelectTab = params.onSelectTab
+    val allAvailableGroups = params.allAvailableGroups
+    val hiddenGroups = params.hiddenGroups
+    val customGroupNames = params.customGroupNames
+    val lockedGroups = params.lockedGroups
+    val isGroupLocked = params.isGroupLocked
+    val cleanChannelName = params.cleanChannelName
+    val onUnlockGroupWithPin = params.onUnlockGroupWithPin
+    val onCreateCustomGroup = params.onCreateCustomGroup
+    val onDeleteCustomGroup = params.onDeleteCustomGroup
+    val onCopyChannelsToGroup = params.onCopyChannelsToGroup
+    val onMoveChannelsToGroup = params.onMoveChannelsToGroup
+    val onToggleGroupVisibility = params.onToggleGroupVisibility
+    val onReorderGroups = params.onReorderGroups
+    val onReorderChannels = params.onReorderChannels
+    val onToggleGroupLock = params.onToggleGroupLock
+    val onBackToFullscreen = params.onBackToFullscreen
+    val onShowToast = params.onShowToast
+
     var activeMode by remember(initialDesign) { mutableStateOf(initialDesign) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var focusedProgram by remember { mutableStateOf<EpgProgram?>(null) }
@@ -432,103 +467,6 @@ private fun TiviMateGuideScreen(
     Row(
         modifier = Modifier.fillMaxSize()
     ) {
-        // === IMG_5040 (Icon Rail) OR IMG_5041 (Expanded Sidebar with Labels & Settings) ===
-        if (showIconRail || showExpandedMenu) {
-            val navItems = remember {
-                listOf(
-                    Triple(AppTab.SEARCH, "Suchen", Icons.Rounded.Search),
-                    Triple(AppTab.LIVE_TV, "TV", Icons.Rounded.Tv),
-                    Triple(AppTab.MOVIES, "Filme", Icons.Rounded.Movie),
-                    Triple(AppTab.SERIES, "Serien", Icons.Rounded.LiveTv)
-                )
-            }
-            Column(
-                modifier = Modifier
-                    .width(if (showExpandedMenu) 195.dp else 60.dp)
-                    .fillMaxHeight()
-                    .background(TiViColors.CharcoalBg)
-                    .padding(horizontal = if (showExpandedMenu) 14.dp else 8.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
-                horizontalAlignment = if (showExpandedMenu) Alignment.Start else Alignment.CenterHorizontally
-            ) {
-                // Top Brand Logo ("tv" in rail, "TiVi" in expanded sidebar)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = if (showExpandedMenu) 8.dp else 0.dp)
-                ) {
-                    Text(
-                        text = if (showExpandedMenu) "Ti" else "tv",
-                        color = TiViColors.Accent,
-                        fontSize = if (showExpandedMenu) 26.sp else 20.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    if (showExpandedMenu) {
-                        Text(
-                            text = "Vi",
-                            color = TiViColors.TextPrimary,
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.Light
-                        )
-                    }
-                }
-
-                // Middle navigation entries
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    horizontalAlignment = if (showExpandedMenu) Alignment.Start else Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    navItems.forEach { (tab, label, icon) ->
-                        SidebarNavItem(
-                            icon = icon,
-                            label = label,
-                            expanded = showExpandedMenu,
-                            selected = tab == AppTab.LIVE_TV,
-                            focusRequester = if (tab == AppTab.LIVE_TV) menuTvFocus else null,
-                            onMoveRight = {
-                                activeMode = EpgDesignMode.EPG_GROUPS
-                                runCatching { groupFocus.requestFocus() }
-                            },
-                            onClick = {
-                                if (tab == AppTab.LIVE_TV) {
-                                    activeMode = EpgDesignMode.EPG_GROUPS
-                                } else {
-                                    onSelectTab(tab)
-                                }
-                            }
-                        )
-                    }
-                    SidebarNavItem(
-                        icon = Icons.Rounded.Bookmark,
-                        label = "Meine Liste",
-                        expanded = showExpandedMenu,
-                        selected = selectedGroup == "Favoriten",
-                        onMoveRight = {
-                            activeMode = EpgDesignMode.EPG_GROUPS
-                            runCatching { groupFocus.requestFocus() }
-                        },
-                        onClick = {
-                            onSelectGroup("Favoriten")
-                            activeMode = EpgDesignMode.EPG_GROUPS
-                        }
-                    )
-                }
-
-                // Bottom Settings entry
-                SidebarNavItem(
-                    icon = Icons.Rounded.Settings,
-                    label = "Einstellungen",
-                    expanded = showExpandedMenu,
-                    selected = false,
-                    onMoveRight = {
-                        activeMode = EpgDesignMode.EPG_GROUPS
-                        runCatching { groupFocus.requestFocus() }
-                    },
-                    onClick = { onSelectTab(AppTab.SETTINGS) }
-                )
-            }
-        }
-
         // === IMG_5040 & IMG_5041: Groups Column ===
         if (showGroups) {
             Column(
