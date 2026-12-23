@@ -61,9 +61,7 @@ final class MPVEngine: NSObject, GLKViewDelegate {
 
     private var mpv: OpaquePointer?
     private var mpvGL: OpaquePointer?
-    private let stateLock = NSLock()
-    private var renderPending = false
-    private var drainPending = false
+    private nonisolated let pendingFlags = MPVPendingFlags()
     private(set) var currentTime: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
     private(set) var isPlaying: Bool = false
@@ -244,19 +242,11 @@ final class MPVEngine: NSObject, GLKViewDelegate {
     }
 
     private nonisolated func scheduleRender() {
-        stateLock.lock()
-        if renderPending {
-            stateLock.unlock()
-            return
-        }
-        renderPending = true
-        stateLock.unlock()
+        guard pendingFlags.tryBeginRender() else { return }
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.stateLock.lock()
-            self.renderPending = false
-            self.stateLock.unlock()
+            self.pendingFlags.endRender()
             self.forceRedraw()
         }
     }
@@ -429,19 +419,11 @@ final class MPVEngine: NSObject, GLKViewDelegate {
     // MARK: - Event Loop & Helpers
 
     private nonisolated func scheduleEventDrain() {
-        stateLock.lock()
-        if drainPending {
-            stateLock.unlock()
-            return
-        }
-        drainPending = true
-        stateLock.unlock()
+        guard pendingFlags.tryBeginDrain() else { return }
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.stateLock.lock()
-            self.drainPending = false
-            self.stateLock.unlock()
+            self.pendingFlags.endDrain()
             self.drainEvents()
         }
     }
@@ -543,5 +525,39 @@ final class MPVEngine: NSObject, GLKViewDelegate {
         let s = String(cString: cstr)
         mpv_free(cstr)
         return s
+    }
+}
+
+private final class MPVPendingFlags: @unchecked Sendable {
+    private let lock = NSLock()
+    private var renderPending = false
+    private var drainPending = false
+
+    func tryBeginRender() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if renderPending { return false }
+        renderPending = true
+        return true
+    }
+
+    func endRender() {
+        lock.lock()
+        renderPending = false
+        lock.unlock()
+    }
+
+    func tryBeginDrain() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if drainPending { return false }
+        drainPending = true
+        return true
+    }
+
+    func endDrain() {
+        lock.lock()
+        drainPending = false
+        lock.unlock()
     }
 }
