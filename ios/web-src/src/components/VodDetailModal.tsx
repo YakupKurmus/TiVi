@@ -53,12 +53,39 @@ export const VodDetailModal: React.FC<Props> = ({
   const [detailScrolled, setDetailScrolled] = useState(false);
 
   const savedProg = watchHistory.itemProgress?.[detail.id] ?? 0;
+  const recentEntry = watchHistory.recent?.find((r) => r.id === detail.id);
   const allEps = detail.episodes || [];
+  const inProgressEp =
+    detail.type === 'series'
+      ? (recentEntry?.episodeId
+          ? allEps.find(
+              (e) =>
+                e.id === recentEntry.episodeId &&
+                !watchHistory.watchedEpisodes?.[e.id] &&
+                (watchHistory.episodeProgress?.[e.id] ?? 0) < 0.95
+            )
+          : undefined) ||
+        allEps.find((e) => {
+          const ep = watchHistory.episodeProgress?.[e.id] ?? 0;
+          return ep > 0.02 && ep < 0.95 && !watchHistory.watchedEpisodes?.[e.id];
+        })
+      : undefined;
   const nextEp =
     detail.type === 'series'
-      ? allEps.find((e) => !watchHistory.watchedEpisodes?.[e.id]) || allEps[0]
+      ? inProgressEp ||
+        allEps.find(
+          (e) => !watchHistory.watchedEpisodes?.[e.id] && (watchHistory.episodeProgress?.[e.id] ?? 0) < 0.95
+        ) ||
+        allEps[0]
       : undefined;
   const activeTargetEp = nextEp || detailEpisodes[0] || allEps[0];
+  const activeEpProg =
+    detail.type === 'series'
+      ? activeTargetEp
+        ? watchHistory.episodeProgress?.[activeTargetEp.id] ??
+          (recentEntry?.episodeId === activeTargetEp.id ? savedProg : 0)
+        : savedProg
+      : savedProg;
   const dlKey = detail.type === 'series' && activeTargetEp ? activeTargetEp.id : detail.id;
   const dlUrl =
     detail.type === 'series' && activeTargetEp
@@ -193,12 +220,12 @@ export const VodDetailModal: React.FC<Props> = ({
             </p>
           </div>
 
-          {savedProg > 0 && savedProg < 0.95 && (
+          {activeEpProg > 0 && activeEpProg < 0.95 && (
             <div className="mt-3 flex items-center gap-2.5">
               <div className="flex-1 h-1.5 rounded-full bg-white/15 overflow-hidden">
-                <div className="h-full bg-white" style={{ width: `${Math.round(savedProg * 100)}%` }} />
+                <div className="h-full bg-white" style={{ width: `${Math.round(activeEpProg * 100)}%` }} />
               </div>
-              <span className="text-xs text-white/70 tabular-nums">{Math.round(savedProg * 100)} %</span>
+              <span className="text-xs text-white/70 tabular-nums">{Math.round(activeEpProg * 100)} %</span>
             </div>
           )}
 
@@ -236,7 +263,13 @@ export const VodDetailModal: React.FC<Props> = ({
                 className="w-full h-12 rounded-full bg-white/16 hover:bg-white/22 backdrop-blur-xl border border-white/15 flex items-center justify-center gap-2 font-semibold text-white active:scale-[0.98] transition-transform disabled:opacity-50"
               >
                 <Play size={17} fill="currentColor" />
-                <span>{nextEp ? `S${nextEp.season}E${nextEp.number} abspielen` : 'Serie abspielen'}</span>
+                <span>
+                  {nextEp
+                    ? activeEpProg > 0.02 && activeEpProg < 0.94
+                      ? `S${nextEp.season}E${nextEp.number} fortsetzen (${Math.round(activeEpProg * 100)} %)`
+                      : `S${nextEp.season}E${nextEp.number} abspielen`
+                    : 'Serie abspielen'}
+                </span>
               </button>
             )}
           </div>
@@ -453,9 +486,10 @@ export const VodDetailModal: React.FC<Props> = ({
                 <ul className="space-y-2">
                   {detailEpisodes.map((e) => {
                     const watched = Boolean(watchHistory.watchedEpisodes?.[e.id]);
+                    const epProg = watchHistory.episodeProgress?.[e.id] ?? 0;
                     const epDl = downloads[e.id];
                     return (
-                      <li key={e.id} className="glass rounded-2xl flex items-stretch overflow-hidden">
+                      <li key={e.id} className="glass rounded-2xl relative flex items-stretch overflow-hidden">
                         <button
                           onClick={() =>
                             onPlayVod(
@@ -476,11 +510,16 @@ export const VodDetailModal: React.FC<Props> = ({
                             </span>
                             <span className="text-xs text-white/60">
                               {e.duration}
-                              {watched ? ' · Gesehen' : ''}
+                              {watched ? ' · Gesehen' : epProg > 0.02 && epProg < 0.95 ? ` · ${Math.round(epProg * 100)} %` : ''}
                               {epDl?.status === 'completed' ? ' · Offline' : ''}
                             </span>
                           </span>
                         </button>
+                        {!watched && epProg > 0.02 && epProg < 0.95 && (
+                          <div className="absolute bottom-0 left-0 right-0 h-[2.5px] bg-white/15 pointer-events-none">
+                            <div className="h-full bg-white/85" style={{ width: `${Math.round(epProg * 100)}%` }} />
+                          </div>
+                        )}
                         <button
                           onClick={() =>
                             onToggleDownload(

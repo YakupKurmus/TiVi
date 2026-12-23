@@ -1028,11 +1028,13 @@ export default function MobileApp() {
 
   const getNativePlay = () => (window as any).webkit?.messageHandlers?.nativePlay;
   const lastNativeEpisodeRef = useRef<string | undefined>(undefined);
+  const vodRef = useRef(vod);
+  vodRef.current = vod;
 
   useEffect(() => {
     (window as any).__tiviOnNativeProgress = (itemId: string, progress: number, reportedEpId?: string) => {
       if (!Number.isFinite(progress) || progress <= 0) return;
-      const epId = reportedEpId || lastNativeEpisodeRef.current;
+      const epId = reportedEpId !== undefined ? (reportedEpId || undefined) : lastNativeEpisodeRef.current;
       setWatchHistory((prev) => {
         const clamped = Math.max(0, Math.min(1, progress));
         const itemProgress = { ...(prev.itemProgress || {}) };
@@ -1043,7 +1045,18 @@ export default function MobileApp() {
         if (epId && clamped >= 0.95) {
           watchedEpisodes[epId] = true;
         }
-        const recent = itemId ? prev.recent.map((r) => (r.id === itemId ? { ...r, progress: clamped } : r)) : prev.recent;
+        const recent = itemId
+          ? prev.recent.map((r) => {
+              if (r.id !== itemId) return r;
+              if (epId && epId !== r.episodeId) {
+                const vodItem = vodRef.current.find((v) => v.id === itemId);
+                const epObj = vodItem?.episodes?.find((e) => e.id === epId);
+                const newLabel = epObj ? `S${epObj.season} E${epObj.number} · ${epObj.title}` : r.episodeLabel;
+                return { ...r, progress: clamped, episodeId: epId, episodeLabel: newLabel };
+              }
+              return { ...r, progress: clamped };
+            })
+          : prev.recent;
         const next = { ...prev, itemProgress, episodeProgress, watchedEpisodes, recent };
         try {
           localStorage.setItem('tivi_history_v1', JSON.stringify(next));
@@ -1147,7 +1160,9 @@ export default function MobileApp() {
     const effectiveUrl = offlineRec?.status === 'completed' && offlineRec.localUrl ? offlineRec.localUrl : url;
     if (!effectiveUrl) return;
     const savedProgress = episodeId
-      ? watchHistory.episodeProgress?.[episodeId] ?? 0
+      ? (watchHistory.episodeProgress?.[episodeId] ??
+         (item ? watchHistory.recent.find((r) => r.id === item.id && r.episodeId === episodeId)?.progress : undefined) ??
+         0)
       : item
       ? watchHistory.itemProgress?.[item.id] ?? 0
       : 0;

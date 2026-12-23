@@ -602,6 +602,19 @@ private final class AppleSystemPlayerViewController: AVPlayerViewController, UIG
         UIApplication.shared.isIdleTimerDisabled = false
         toastTimer?.invalidate()
         toastTimer = nil
+        if !currentItem.isLive,
+           (didSeekInitial || currentItem.startPosition <= 0.02 || currentItem.startPosition >= 0.94),
+           let durTime = activePlayer?.currentItem?.duration,
+           let cur = activePlayer?.currentTime() {
+            let dur = CMTimeGetSeconds(durTime)
+            let curSec = CMTimeGetSeconds(cur)
+            if dur.isFinite, dur > 0, curSec.isFinite, curSec > 0 {
+                let progress = Float(min(max(curSec / dur, 0), 1))
+                if progress > 0.005 {
+                    onProgressUpdate?(currentItem.itemId, currentItem.episodeId, progress)
+                }
+            }
+        }
     }
 
     deinit {
@@ -734,7 +747,9 @@ private final class AppleSystemPlayerViewController: AVPlayerViewController, UIG
             timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] cur in
                 guard let self = self else { return }
                 self.refreshNowPlaying()
-                guard !self.currentItem.isLive, let durTime = self.activePlayer?.currentItem?.duration else { return }
+                guard !self.currentItem.isLive,
+                      (self.didSeekInitial || self.currentItem.startPosition <= 0.02 || self.currentItem.startPosition >= 0.94),
+                      let durTime = self.activePlayer?.currentItem?.duration else { return }
                 let dur = CMTimeGetSeconds(durTime)
                 let curSec = CMTimeGetSeconds(cur)
                 guard dur.isFinite, dur > 0, curSec.isFinite, curSec > 0 else { return }

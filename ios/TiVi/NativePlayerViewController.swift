@@ -31,6 +31,7 @@ final class NativePlayerViewController: UIViewController {
     private var videoContainerView = UIView()
     private var tapBackgroundView = UIView()
     private var didApplyInitialSeek = false
+    private var initialSeekAppliedAt: TimeInterval = 0
     private var isScrubbing = false
     private var controlsVisible = true
     private var isLocked = false
@@ -427,9 +428,11 @@ final class NativePlayerViewController: UIViewController {
         errorCard.isHidden = true
         spinner.startAnimating()
         didApplyInitialSeek = !useSavedStartPosition
-        lastKnownPosition = 0
-        lastReportedPosition = 0
-        slider.value = 0
+        initialSeekAppliedAt = 0
+        let hasResume = useSavedStartPosition && !item.isLive && item.startPosition > 0.02 && item.startPosition < 0.94
+        lastKnownPosition = hasResume ? item.startPosition : 0
+        lastReportedPosition = hasResume ? item.startPosition : 0
+        slider.value = hasResume ? item.startPosition : 0
         timeLabel.text = "0:00"
         remainingLabel.text = "-0:00"
 
@@ -1466,6 +1469,23 @@ final class NativePlayerViewController: UIViewController {
 
     // MARK: - MPVEngine Callbacks
 
+    private func applyInitialSeekIfNeeded() {
+        guard !didApplyInitialSeek,
+              let player = mediaPlayer,
+              !currentItem.isLive,
+              currentItem.startPosition > 0.02,
+              currentItem.startPosition < 0.94,
+              player.isSeekable,
+              player.lengthMs > 0 else { return }
+        didApplyInitialSeek = true
+        initialSeekAppliedAt = CACurrentMediaTime()
+        let targetPos = currentItem.startPosition
+        lastKnownPosition = targetPos
+        lastReportedPosition = targetPos
+        slider.value = targetPos
+        player.position = targetPos
+    }
+
     private func handleEngineState(_ state: EngineState) {
         guard let player = mediaPlayer else { return }
         switch state {
@@ -1478,11 +1498,7 @@ final class NativePlayerViewController: UIViewController {
             spinner.stopAnimating()
             errorCard.isHidden = true
             updatePlayPauseIcon(isPlaying: true)
-            let item = currentItem
-            if !didApplyInitialSeek && !item.isLive && item.startPosition > 0.02 && item.startPosition < 0.94 && player.isSeekable && player.lengthMs > 0 {
-                didApplyInitialSeek = true
-                player.position = item.startPosition
-            }
+            applyInitialSeekIfNeeded()
             scheduleHideControls()
         case .paused:
             spinner.stopAnimating()
@@ -1536,9 +1552,15 @@ final class NativePlayerViewController: UIViewController {
     private func handleEngineTick() {
         guard let player = mediaPlayer else { return }
         spinner.stopAnimating()
+        applyInitialSeekIfNeeded()
         if !currentItem.isLive && !isScrubbing {
+            let pendingInitialSeek = !didApplyInitialSeek && currentItem.startPosition > 0.02 && currentItem.startPosition < 0.94
             let pos = player.position
-            if pos.isFinite && pos >= 0 && pos <= 1 && player.lengthMs > 0 {
+            let settlingSeek = initialSeekAppliedAt > 0
+                && (CACurrentMediaTime() - initialSeekAppliedAt) < 2.5
+                && abs(pos - currentItem.startPosition) > 0.02
+            if !pendingInitialSeek && !settlingSeek && pos.isFinite && pos >= 0 && pos <= 1 && player.lengthMs > 0 {
+                if settlingSeek == false { initialSeekAppliedAt = 0 }
                 slider.value = pos
                 lastKnownPosition = pos
                 if abs(pos - lastReportedPosition) >= 0.03 {
@@ -1562,7 +1584,7 @@ final class NativePlayerViewController: UIViewController {
             guard let self = self, qIdx != self.currentIndex else { return }
             self.reportCurrentProgressIfNeeded()
             self.currentIndex = qIdx
-            self.loadCurrentItem(useSavedStartPosition: false)
+            self.loadCurrentItem(useSavedStartPosition: true)
             self.showToast(Self.cleanChannelName(self.currentItem.title))
         }
         playlistOverlay.onToggleFavorite = { [weak self] qIdx in
