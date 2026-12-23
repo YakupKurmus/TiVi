@@ -26,7 +26,8 @@ final class NativePlayerViewController: UIViewController {
     private let onProgressUpdate: ((String, String, Float) -> Void)?
     private let onToggleFavorite: ((String, Bool) -> Void)?
 
-    private var mediaPlayer: MPVEngine?
+    private var mediaPlayer: PlayerEngine?
+    private var forceMPV = false
     private var videoContainerView = UIView()
     private var tapBackgroundView = UIView()
     private var didApplyInitialSeek = false
@@ -56,6 +57,7 @@ final class NativePlayerViewController: UIViewController {
     private let closeGlassButton = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
     private let topRightPill = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
     private let listButton = UIButton(type: .system)
+    private let pipButton = UIButton(type: .system)
     private let muteButton = UIButton(type: .system)
     private let moreButton = UIButton(type: .system)
     private let unlockGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
@@ -362,12 +364,33 @@ final class NativePlayerViewController: UIViewController {
         mediaPlayer = nil
     }
 
-    private func rebuildPlayer() {
-        if mediaPlayer != nil {
-            view.layoutIfNeeded()
-            return
+    private static func shouldUseAVEngine(for url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        if ["m3u8", "mp4", "mov", "m4v", "movpkg"].contains(ext) { return true }
+        return url.absoluteString.lowercased().contains(".m3u8")
+    }
+
+    private func rebuildPlayer(for url: URL) {
+        let wantAV = !forceMPV && Self.shouldUseAVEngine(for: url)
+        if let existing = mediaPlayer {
+            let isAV = existing is AVEngine
+            if isAV == wantAV {
+                view.layoutIfNeeded()
+                return
+            }
+            teardownPlayer()
         }
-        let engine = MPVEngine()
+        let engine: PlayerEngine
+        if wantAV {
+            let av = AVEngine()
+            av.onRestoreFromPiP = { [weak self] completion in
+                self?.showControls(autoHide: true)
+                completion(true)
+            }
+            engine = av
+        } else {
+            engine = MPVEngine()
+        }
         engine.view.translatesAutoresizingMaskIntoConstraints = false
         videoContainerView.addSubview(engine.view)
         NSLayoutConstraint.activate([
@@ -386,6 +409,7 @@ final class NativePlayerViewController: UIViewController {
         reconnectWorkItem?.cancel()
         reconnectWorkItem = nil
         reconnectAttempts = 0
+        forceMPV = false
 
         let item = currentItem
         errorCard.isHidden = true
@@ -398,7 +422,7 @@ final class NativePlayerViewController: UIViewController {
         remainingLabel.text = "-0:00"
 
         updateModeUI()
-        rebuildPlayer()
+        rebuildPlayer(for: item.url)
 
         if CastManager.shared.isCasting {
             spinner.stopAnimating()
@@ -553,6 +577,8 @@ final class NativePlayerViewController: UIViewController {
             self.showToast("Wiedergabe wieder auf iPhone")
         }
 
+        configurePillIcon(pipButton, systemName: "pip.enter", action: #selector(pipTapped))
+        pipButton.isHidden = !AVPictureInPictureController.isPictureInPictureSupported()
         configurePillIcon(muteButton, systemName: "speaker.wave.2.fill", action: #selector(muteTapped))
 
         moreButton.setImage(UIImage(systemName: "ellipsis.circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
@@ -565,7 +591,7 @@ final class NativePlayerViewController: UIViewController {
         ])
         rebuildMoreMenu()
 
-        let pillStack = UIStackView(arrangedSubviews: [listButton, routePicker, castButton, muteButton, moreButton])
+        let pillStack = UIStackView(arrangedSubviews: [listButton, pipButton, routePicker, castButton, muteButton, moreButton])
         pillStack.axis = .horizontal
         pillStack.alignment = .center
         pillStack.spacing = 8
@@ -1144,8 +1170,8 @@ final class NativePlayerViewController: UIViewController {
             self?.zoomTapped()
         })
 
-        actions.append(UIAction(title: "Apple Player / PiP", image: UIImage(systemName: "pip.enter")) { [weak self] _ in
-            self?.openAVPlayerFallback()
+        actions.append(UIAction(title: "Bild-in-Bild (PiP)", image: UIImage(systemName: "pip.enter")) { [weak self] _ in
+            self?.pipTapped()
         })
 
         if currentItem.isLive && !currentItem.itemId.isEmpty {
@@ -1163,6 +1189,46 @@ final class NativePlayerViewController: UIViewController {
         })
 
         moreButton.menu = UIMenu(title: "", children: actions)
+    }
+
+    @objc private func pipTapped() {
+        if let player = mediaPlayer, player.supportsPiP {
+            player.startPiP()
+            return
+        }
+        // For Xtream .ts Live-TV streams, seamlessly switch to .m3u8 in AVEngine for native PiP
+        let raw = currentItem.url.absoluteString
+        if currentItem.isLive, raw.lowercased().hasSuffix(".ts"),
+           let hlsUrl = URL(string: String(raw.dropLast(3)) + ".m3u8") {
+            let item = currentItem
+            forceMPV = false
+            teardownPlayer()
+            let av = AVEngine()
+            av.onRestoreFromPiP = { [weak self] completion in
+                self?.showControls(autoHide: true)
+                completion(true)
+            }
+            av.view.translatesAutoresizingMaskIntoConstraints = false
+            videoContainerView.addSubview(av.view)
+            NSLayoutConstraint.activate([
+                av.view.topAnchor.constraint(equalTo: videoContainerView.topAnchor),
+                av.view.leadingAnchor.constraint(equalTo: videoContainerView.leadingAnchor),
+                av.view.trailingAnchor.constraint(equalTo: videoContainerView.trailingAnchor),
+                av.view.bottomAnchor.constraint(equalTo: videoContainerView.bottomAnchor)
+            ])
+            view.layoutIfNeeded()
+            av.onState = { [weak self] st in self?.handleEngineState(st) }
+            av.onTick = { [weak self] in self?.handleEngineTick() }
+            mediaPlayer = av
+            av.isMuted = isMuted
+            av.setFill(zoomFill)
+            av.open(url: hlsUrl, isLive: item.isLive)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                av.startPiP()
+            }
+            return
+        }
+        openAVPlayerFallback()
     }
 
     @objc private func zoomTapped() {
@@ -1412,6 +1478,16 @@ final class NativePlayerViewController: UIViewController {
                 }
             }
         case .error:
+            if player is AVEngine && !forceMPV {
+                forceMPV = true
+                let item = currentItem
+                rebuildPlayer(for: item.url)
+                mediaPlayer?.isMuted = isMuted
+                mediaPlayer?.setFill(zoomFill)
+                mediaPlayer?.rate = item.isLive ? 1.0 : currentSpeed
+                mediaPlayer?.open(url: item.url, isLive: item.isLive)
+                return
+            }
             if currentItem.isLive && reconnectAttempts < 3 {
                 reconnectAttempts += 1
                 spinner.startAnimating()

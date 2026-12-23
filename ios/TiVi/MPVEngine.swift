@@ -1,8 +1,43 @@
 import AVFoundation
+import AVKit
 import GLKit
 import Libmpv
 import OpenGLES
 import UIKit
+
+@MainActor
+protocol PlayerEngine: AnyObject {
+    var view: UIView { get }
+    var onState: ((EngineState) -> Void)? { get set }
+    var onTick: (() -> Void)? { get set }
+    var currentTime: TimeInterval { get }
+    var duration: TimeInterval { get }
+    var isPlaying: Bool { get }
+    var isSeekable: Bool { get }
+    var timeMs: Int32 { get }
+    var lengthMs: Int32 { get }
+    var position: Float { get set }
+    var rate: Float { get set }
+    var isMuted: Bool { get set }
+    var supportsPiP: Bool { get }
+
+    func open(url: URL, isLive: Bool)
+    func stop()
+    func play()
+    func pause()
+    func seek(toSeconds t: TimeInterval)
+    func jump(by delta: TimeInterval)
+    func setFill(_ fill: Bool)
+    func audioTracks() -> [EngineTrack]
+    func subtitleTracks() -> [EngineTrack]
+    func selectAudio(_ id: Int)
+    func selectSubtitle(_ id: Int)
+    func disableSubtitles()
+    func handleEnterBackground()
+    func handleEnterForeground()
+    func forceRedraw()
+    func startPiP()
+}
 
 enum EngineState {
     case opening
@@ -52,7 +87,9 @@ private final class MPVGLView: GLKView {
 /// Renders directly into `GLKView`'s current `drawableWidth × drawableHeight` so portrait, landscape,
 /// and fullscreen transitions always fill 100% of the viewport with accurate colors.
 @MainActor
-final class MPVEngine: NSObject, GLKViewDelegate {
+final class MPVEngine: NSObject, GLKViewDelegate, PlayerEngine {
+    var supportsPiP: Bool { false }
+    func startPiP() {}
     let view: UIView
     private let glContext: EAGLContext
     private let glView: MPVGLView
@@ -559,5 +596,331 @@ private final class MPVPendingFlags: @unchecked Sendable {
         lock.lock()
         drainPending = false
         lock.unlock()
+    }
+}
+
+// MARK: - AVEngine (Hardware AVPlayer + Seamless Automatic iOS Picture-in-Picture)
+
+private final class AVPlayerLayerView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        isUserInteractionEnabled = false
+        autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        playerLayer.videoGravity = .resizeAspect
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+@MainActor
+final class AVEngine: NSObject, PlayerEngine, AVPictureInPictureControllerDelegate {
+    let view: UIView
+    private let playerView = AVPlayerLayerView(frame: .zero)
+    private var player: AVPlayer?
+    private var pipController: AVPictureInPictureController?
+    private var timeObserver: Any?
+    private var statusObserver: NSKeyValueObservation?
+    private var rateObserver: NSKeyValueObservation?
+    private var endObserver: NSObjectProtocol?
+    private var stallObserver: NSObjectProtocol?
+
+    var onState: ((EngineState) -> Void)?
+    var onTick: (() -> Void)?
+    var onRestoreFromPiP: ((@escaping (Bool) -> Void) -> Void)?
+
+    private(set) var currentTime: TimeInterval = 0
+    private(set) var duration: TimeInterval = 0
+    private(set) var isPlaying: Bool = false
+    private(set) var isSeekable: Bool = false
+    private var rateValue: Float = 1.0
+    private var muted = false
+    private var fillMode = false
+    private var isLiveStream = false
+    private var isPiPActive = false
+
+    var supportsPiP: Bool {
+        AVPictureInPictureController.isPictureInPictureSupported()
+    }
+
+    override init() {
+        self.view = playerView
+        super.init()
+    }
+
+    deinit {
+        if let obs = timeObserver, let p = player {
+            p.removeTimeObserver(obs)
+        }
+        statusObserver?.invalidate()
+        rateObserver?.invalidate()
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        if let stallObserver { NotificationCenter.default.removeObserver(stallObserver) }
+    }
+
+    func open(url: URL, isLive: Bool) {
+        cleanupObservers()
+        isLiveStream = isLive
+        currentTime = 0
+        duration = 0
+        isPlaying = false
+        isSeekable = !isLive
+
+        let headers = ["User-Agent": "VLC/3.0.20 LibVLC/3.0.20"]
+        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let item = AVPlayerItem(asset: asset)
+
+        let avPlayer: AVPlayer
+        if let existing = player {
+            avPlayer = existing
+            existing.replaceCurrentItem(with: item)
+        } else {
+            avPlayer = AVPlayer(playerItem: item)
+            avPlayer.allowsExternalPlayback = true
+            avPlayer.usesExternalPlaybackWhileExternalScreenIsActive = true
+            player = avPlayer
+            playerView.playerLayer.player = avPlayer
+
+            if AVPictureInPictureController.isPictureInPictureSupported(),
+               let pip = AVPictureInPictureController(playerLayer: playerView.playerLayer) {
+                pip.delegate = self
+                if #available(iOS 14.2, *) {
+                    pip.canStartPictureInPictureAutomaticallyFromInline = true
+                }
+                pipController = pip
+            }
+
+            let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
+            timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] cur in
+                guard let self else { return }
+                let sec = CMTimeGetSeconds(cur)
+                if sec.isFinite && sec >= 0 { self.currentTime = sec }
+                if let durT = self.player?.currentItem?.duration {
+                    let dur = CMTimeGetSeconds(durT)
+                    if dur.isFinite && dur > 0 {
+                        self.duration = dur
+                        self.isSeekable = !self.isLiveStream
+                    }
+                }
+                self.onTick?()
+            }
+
+            rateObserver = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    switch p.timeControlStatus {
+                    case .playing:
+                        self.isPlaying = true
+                        self.onState?(.playing)
+                    case .paused:
+                        self.isPlaying = false
+                        self.onState?(.paused)
+                    case .waitingToPlayAtSpecifiedRate:
+                        self.onState?(.opening)
+                    @unknown default:
+                        break
+                    }
+                }
+            }
+        }
+
+        statusObserver = item.observe(\.status, options: [.new]) { [weak self] pi, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if pi.status == .failed {
+                    self.isPlaying = false
+                    self.onState?(.error)
+                } else if pi.status == .readyToPlay {
+                    let dur = CMTimeGetSeconds(pi.duration)
+                    if dur.isFinite && dur > 0 {
+                        self.duration = dur
+                        self.isSeekable = !self.isLiveStream
+                    }
+                    self.isPlaying = true
+                    self.onState?(.playing)
+                }
+            }
+        }
+
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isPlaying = false
+                self?.onState?(.ended)
+            }
+        }
+
+        avPlayer.isMuted = muted
+        playerView.playerLayer.videoGravity = fillMode ? .resizeAspectFill : .resizeAspect
+        onState?(.opening)
+        avPlayer.play()
+        if !isLive && abs(rateValue - 1.0) > 0.01 {
+            avPlayer.rate = rateValue
+        }
+    }
+
+    private func cleanupObservers() {
+        statusObserver?.invalidate()
+        statusObserver = nil
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        if let stallObserver {
+            NotificationCenter.default.removeObserver(stallObserver)
+            self.stallObserver = nil
+        }
+    }
+
+    func stop() {
+        cleanupObservers()
+        if let obs = timeObserver, let p = player {
+            p.removeTimeObserver(obs)
+            timeObserver = nil
+        }
+        rateObserver?.invalidate()
+        rateObserver = nil
+        if pipController?.isPictureInPictureActive == true {
+            pipController?.stopPictureInPicture()
+        }
+        pipController = nil
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+        isPlaying = false
+    }
+
+    func play() {
+        player?.play()
+        if !isLiveStream && abs(rateValue - 1.0) > 0.01 {
+            player?.rate = rateValue
+        }
+    }
+
+    func pause() {
+        player?.pause()
+    }
+
+    var timeMs: Int32 { Int32(max(0, min(currentTime * 1000.0, Double(Int32.max)))) }
+    var lengthMs: Int32 { Int32(max(0, min(duration * 1000.0, Double(Int32.max)))) }
+
+    var position: Float {
+        get { duration > 0 ? Float(min(max(currentTime / duration, 0), 1)) : 0 }
+        set { seek(toSeconds: Double(newValue) * duration) }
+    }
+
+    func seek(toSeconds t: TimeInterval) {
+        let target = max(0, duration > 0 ? min(t, duration) : t)
+        currentTime = target
+        player?.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func jump(by delta: TimeInterval) {
+        seek(toSeconds: currentTime + delta)
+    }
+
+    var rate: Float {
+        get { rateValue }
+        set {
+            rateValue = newValue
+            if isPlaying && !isLiveStream {
+                player?.rate = newValue
+            }
+        }
+    }
+
+    var isMuted: Bool {
+        get { muted }
+        set {
+            muted = newValue
+            player?.isMuted = newValue
+        }
+    }
+
+    func setFill(_ fill: Bool) {
+        fillMode = fill
+        playerView.playerLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
+    }
+
+    func audioTracks() -> [EngineTrack] {
+        guard let item = player?.currentItem,
+              let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .audible) else { return [] }
+        let selected = item.currentMediaSelection.selectedMediaOption(in: group)
+        return group.options.enumerated().map { idx, opt in
+            EngineTrack(id: idx, name: opt.displayName, selected: opt == selected)
+        }
+    }
+
+    func subtitleTracks() -> [EngineTrack] {
+        guard let item = player?.currentItem,
+              let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .legible) else { return [] }
+        let selected = item.currentMediaSelection.selectedMediaOption(in: group)
+        return group.options.enumerated().map { idx, opt in
+            EngineTrack(id: idx, name: opt.displayName, selected: opt == selected)
+        }
+    }
+
+    func selectAudio(_ id: Int) {
+        guard let item = player?.currentItem,
+              let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .audible),
+              id >= 0, id < group.options.count else { return }
+        item.select(group.options[id], in: group)
+    }
+
+    func selectSubtitle(_ id: Int) {
+        guard let item = player?.currentItem,
+              let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .legible),
+              id >= 0, id < group.options.count else { return }
+        item.select(group.options[id], in: group)
+    }
+
+    func disableSubtitles() {
+        guard let item = player?.currentItem,
+              let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .legible) else { return }
+        item.select(nil, in: group)
+    }
+
+    func handleEnterBackground() {
+        // When PiP is active or starting automatically, AVPlayer continues hardware decoding in background!
+    }
+
+    func handleEnterForeground() {
+        // Nothing needed; AVPlayerLayer resumes seamlessly
+    }
+
+    func forceRedraw() {}
+
+    func startPiP() {
+        guard let pip = pipController else { return }
+        if pip.isPictureInPictureActive {
+            pip.stopPictureInPicture()
+        } else {
+            pip.startPictureInPicture()
+        }
+    }
+
+    nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        Task { @MainActor in self.isPiPActive = true }
+    }
+
+    nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        Task { @MainActor in self.isPiPActive = false }
+    }
+
+    nonisolated func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+    ) {
+        Task { @MainActor in
+            if let handler = self.onRestoreFromPiP {
+                handler(completionHandler)
+            } else {
+                completionHandler(true)
+            }
+        }
     }
 }
