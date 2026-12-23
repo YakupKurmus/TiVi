@@ -197,24 +197,31 @@ export function parseXmltv(xml: string, allowedKeys?: Set<string>): Record<strin
   return byChannel;
 }
 
-export function attachEpgToChannels(channels: Channel[], epgMap: Record<string, EpgProgram[]>): Channel[] {
+export function attachEpgToChannels(
+  channels: Channel[],
+  epgMap: Record<string, EpgProgram[]>,
+  offsetMin = 0
+): Channel[] {
   const now = Date.now();
+  const offsetMs = offsetMin * 60_000;
   const fmt = (ms: number) => new Date(ms).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
   return channels.map((ch) => {
     const list = epgMap[(ch.tvgId || '').toLowerCase()] || epgMap[ch.name.toLowerCase()];
     if (!list || !list.length) return ch;
-    const liveIdx = list.findIndex((p) => now >= p.startMs && now <= p.endMs);
-    const cur = liveIdx >= 0 ? list[liveIdx] : list.find((p) => p.endMs >= now) || list[0];
+    const liveIdx = list.findIndex((p) => now >= p.startMs + offsetMs && now <= p.endMs + offsetMs);
+    const cur = liveIdx >= 0 ? list[liveIdx] : list.find((p) => p.endMs + offsetMs >= now) || list[0];
     const next = liveIdx >= 0 ? list[liveIdx + 1] : list[1];
-    const total = Math.max(1, cur.endMs - cur.startMs);
-    const progress = Math.max(0, Math.min(1, (now - cur.startMs) / total));
+    const curStart = cur.startMs + offsetMs;
+    const curEnd = cur.endMs + offsetMs;
+    const total = Math.max(1, curEnd - curStart);
+    const progress = Math.max(0, Math.min(1, (now - curStart) / total));
     return {
       ...ch,
       show: cur.title,
-      timeRange: `${fmt(cur.startMs)} – ${fmt(cur.endMs)}`,
+      timeRange: `${fmt(curStart)} – ${fmt(curEnd)}`,
       progress,
       nextShow: next?.title,
-      nextTime: next ? `${fmt(next.startMs)} – ${fmt(next.endMs)}` : undefined
+      nextTime: next ? `${fmt(next.startMs + offsetMs)} – ${fmt(next.endMs + offsetMs)}` : undefined
     };
   });
 }

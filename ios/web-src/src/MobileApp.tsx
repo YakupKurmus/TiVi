@@ -586,6 +586,16 @@ export default function MobileApp() {
   const [vod, setVod] = useState<VodItem[]>(DEMO_VOD);
   const [watchHistory, setWatchHistory] = useState<WatchHistoryState>(() => loadWatchHistory());
   const epgMapRef = useRef<Record<string, EpgProgram[]>>({});
+  const [epgOffsetMin, setEpgOffsetMin] = useState<number>(() => {
+    try {
+      const raw = Number(localStorage.getItem('tivi_epg_offset_min_v1') || 0);
+      return Number.isFinite(raw) ? raw : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const epgOffsetMinRef = useRef(epgOffsetMin);
+  epgOffsetMinRef.current = epgOffsetMin;
   const [catchupChannel, setCatchupChannel] = useState<Channel | null>(null);
   const continueItemsAll = useMemo(() => buildContinueWatching(vod, watchHistory), [vod, watchHistory]);
   const continueMovies = useMemo(() => continueItemsAll.filter((c) => c.item.type === 'movie'), [continueItemsAll]);
@@ -841,7 +851,7 @@ export default function MobileApp() {
       if (!cancelled && cached && cached.channels.length > 0 && targetPl.type !== 'demo') {
         epgMapRef.current = cached.epgByChannel || {};
         const refreshed = Object.keys(epgMapRef.current).length > 0
-          ? attachEpgToChannels(cached.channels, epgMapRef.current)
+          ? attachEpgToChannels(cached.channels, epgMapRef.current, epgOffsetMinRef.current)
           : cached.channels;
         setChannels(refreshed);
         if (cached.vod.length) setVod(cached.vod);
@@ -870,9 +880,18 @@ export default function MobileApp() {
   }, []);
 
   useEffect(() => {
+    try {
+      localStorage.setItem('tivi_epg_offset_min_v1', String(epgOffsetMin));
+    } catch {}
+    if (Object.keys(epgMapRef.current).length > 0) {
+      setChannels((prev) => attachEpgToChannels(prev, epgMapRef.current, epgOffsetMin));
+    }
+  }, [epgOffsetMin]);
+
+  useEffect(() => {
     const id = window.setInterval(() => {
       if (Object.keys(epgMapRef.current).length > 0) {
-        setChannels((prev) => attachEpgToChannels(prev, epgMapRef.current));
+        setChannels((prev) => attachEpgToChannels(prev, epgMapRef.current, epgOffsetMinRef.current));
       }
     }, 60_000);
     return () => window.clearInterval(id);
@@ -1448,7 +1467,7 @@ export default function MobileApp() {
               keys.add(c.name.toLowerCase());
             });
             epgMap = parseXmltv(xml, keys);
-            loaded = attachEpgToChannels(parsed, epgMap);
+            loaded = attachEpgToChannels(parsed, epgMap, epgOffsetMinRef.current);
           } catch {}
         }
         epgMapRef.current = epgMap;
@@ -1482,7 +1501,7 @@ export default function MobileApp() {
               keys.add(c.name.toLowerCase());
             });
             epgMap = parseXmltv(xml, keys);
-            loaded = attachEpgToChannels(r.channels, epgMap);
+            loaded = attachEpgToChannels(r.channels, epgMap, epgOffsetMinRef.current);
           } catch {}
         }
         epgMapRef.current = epgMap;
@@ -1535,7 +1554,7 @@ export default function MobileApp() {
     if (cached && cached.channels.length > 0) {
       epgMapRef.current = cached.epgByChannel || {};
       let refreshed = Object.keys(epgMapRef.current).length > 0
-        ? attachEpgToChannels(cached.channels, epgMapRef.current)
+        ? attachEpgToChannels(cached.channels, epgMapRef.current, epgOffsetMinRef.current)
         : cached.channels;
       if (useOriginalLogos) {
         refreshed = await maybeApplyOriginalLogos(refreshed, true);
@@ -2938,8 +2957,61 @@ export default function MobileApp() {
               )}
             </section>
 
+            <section className="glass rounded-3xl p-4 space-y-2.5">
+              <h2 className="font-semibold text-lg flex items-center gap-2">
+                <Clock size={18} /> 6. EPG-Zeitzone (Zeitversatz)
+              </h2>
+              <p className="text-xs text-white/60">
+                Falls Senderliste &amp; EPG aus einer anderen Zeitzone stammen, kannst du hier die EPG-Zeiten anpassen.
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setEpgOffsetMin((v) => Math.max(-720, v - 60))}
+                  className="chip text-xs font-semibold shrink-0"
+                >
+                  −1 Std.
+                </button>
+                <select
+                  value={epgOffsetMin}
+                  onChange={(e) => setEpgOffsetMin(Number(e.target.value) || 0)}
+                  className="flex-1 rounded-2xl bg-white/8 border border-white/15 px-3 py-2 text-sm text-white outline-none"
+                >
+                  {Array.from({ length: 49 }, (_, i) => (i - 24) * 30).map((min) => {
+                    const sign = min > 0 ? '+' : min < 0 ? '−' : '±';
+                    const abs = Math.abs(min);
+                    const hh = String(Math.floor(abs / 60)).padStart(2, '0');
+                    const mm = String(abs % 60).padStart(2, '0');
+                    return (
+                      <option key={min} value={min} className="text-black">
+                        {min === 0 ? '00:00 (Standard / Systemzeit)' : `${sign}${hh}:${mm} Std.`}
+                      </option>
+                    );
+                  })}
+                </select>
+                <button
+                  onClick={() => setEpgOffsetMin((v) => Math.min(720, v + 60))}
+                  className="chip text-xs font-semibold shrink-0"
+                >
+                  +1 Std.
+                </button>
+              </div>
+              <div className="flex items-center justify-between text-xs text-white/55 pt-0.5">
+                <span>
+                  Lokal: {clock} → EPG: {new Date(Date.now() + epgOffsetMin * 60_000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}
+                </span>
+                {epgOffsetMin !== 0 && (
+                  <button
+                    onClick={() => setEpgOffsetMin(0)}
+                    className="text-sky-300 font-semibold"
+                  >
+                    Zurücksetzen
+                  </button>
+                )}
+              </div>
+            </section>
+
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.15.1 (Build 238) · Multi-Plattform &amp; MPVKit
+              <Tv size={14} /> TiVi v1.15.2 (Build 239) · Multi-Plattform &amp; MPVKit
             </p>
           </div>
         )}
@@ -2975,6 +3047,7 @@ export default function MobileApp() {
 
       {catchupChannel && (() => {
         const now = Date.now();
+        const offsetMs = epgOffsetMin * 60_000;
         const maxDays = catchupChannel.tvArchiveDuration || 7;
         const minMs = now - maxDays * 86_400_000;
         const rawList =
@@ -2982,6 +3055,7 @@ export default function MobileApp() {
           epgMapRef.current[catchupChannel.name.toLowerCase()] ||
           [];
         const pastPrograms = rawList
+          .map((p) => ({ ...p, startMs: p.startMs + offsetMs, endMs: p.endMs + offsetMs }))
           .filter((p) => p.endMs < now && p.startMs >= minMs)
           .sort((a, b) => b.startMs - a.startMs)
           .slice(0, 80);
@@ -3079,6 +3153,7 @@ export default function MobileApp() {
         <TvGuideModal
           channels={channels}
           epgMap={epgMapRef.current}
+          epgOffsetMin={epgOffsetMin}
           nowMs={Date.now()}
           reminders={reminders}
           cleanTitle={cleanChannelTitle}

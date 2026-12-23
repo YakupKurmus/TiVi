@@ -5,6 +5,7 @@ import { Channel, EpgProgram } from '../types';
 interface Props {
   channels: Channel[];
   epgMap: Record<string, EpgProgram[]>;
+  epgOffsetMin?: number;
   nowMs: number;
   reminders: Set<string>;
   cleanTitle: (raw: string) => string;
@@ -20,6 +21,7 @@ const fmtTime = (ms: number) =>
 export const TvGuideModal: React.FC<Props> = ({
   channels,
   epgMap,
+  epgOffsetMin = 0,
   nowMs,
   reminders,
   cleanTitle,
@@ -37,13 +39,19 @@ export const TvGuideModal: React.FC<Props> = ({
 
   const programs = useMemo(() => {
     if (!activeChannel) return [];
-    const list = epgMap[activeChannel.id] || [];
+    const list =
+      epgMap[(activeChannel.tvgId || '').toLowerCase()] ||
+      epgMap[activeChannel.name.toLowerCase()] ||
+      epgMap[activeChannel.id] ||
+      [];
+    const offsetMs = epgOffsetMin * 60_000;
     const windowStart = nowMs - 2 * 3600_000;
     const windowEnd = nowMs + 12 * 3600_000;
     return list
+      .map((p) => ({ ...p, startMs: p.startMs + offsetMs, endMs: p.endMs + offsetMs }))
       .filter((p) => p.endMs > windowStart && p.startMs < windowEnd)
       .sort((a, b) => a.startMs - b.startMs);
-  }, [activeChannel, epgMap, nowMs]);
+  }, [activeChannel, epgMap, epgOffsetMin, nowMs]);
 
   return (
     <div
