@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clapperboard, Clock, Download, Eye, EyeOff, Film, Heart, LayoutGrid, List, MoreHorizontal, Pencil, Pin, Play, Plus, Radio, RefreshCw, RotateCcw, Search, Settings, SkipForward, Star, Trash2, Tv, Upload, X } from 'lucide-react';
+import { Calendar, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clapperboard, Clock, Download, Eye, EyeOff, Film, Heart, LayoutGrid, List, Lock, MoreHorizontal, Pencil, Pin, Play, Plus, Radio, RefreshCw, RotateCcw, Search, Settings, SkipForward, Star, Trash2, Tv, Upload, X } from 'lucide-react';
 import { MobilePlayer } from './components/MobilePlayer';
+import { PinModal } from './components/PinModal';
 import { TvGuideModal } from './components/TvGuideModal';
 import { VodDetailModal } from './components/VodDetailModal';
 import { fetchTmdbEnrichment, loadTmdbApiKey, saveTmdbApiKey } from './tmdb';
@@ -143,17 +144,43 @@ const MobileVodTab: React.FC<{
   genre: string;
   watchlist: Set<string>;
   offlineIds?: Set<string>;
+  pinnedGroups?: Set<string>;
+  hiddenGroups?: Set<string>;
+  lockedGroups?: Set<string>;
+  hasPin?: boolean;
   progressMap?: Record<string, number>;
   continueItems?: ContinueWatchingItem[];
   onGenre: (g: string) => void;
   onOpen: (v: VodItem) => void;
   onToggleWatchlist: (id: string) => void;
-}> = ({ t, vod, genre, watchlist, offlineIds = new Set(), progressMap = {}, continueItems = [], onGenre, onOpen, onToggleWatchlist }) => {
+  onTogglePinGroup?: (g: string) => void;
+  onToggleHideGroup?: (g: string) => void;
+  onToggleLockGroup?: (g: string) => void;
+}> = ({
+  t,
+  vod,
+  genre,
+  watchlist,
+  offlineIds = new Set(),
+  pinnedGroups = new Set(),
+  hiddenGroups = new Set(),
+  lockedGroups = new Set(),
+  hasPin = false,
+  progressMap = {},
+  continueItems = [],
+  onGenre,
+  onOpen,
+  onToggleWatchlist,
+  onTogglePinGroup,
+  onToggleHideGroup,
+  onToggleLockGroup
+}) => {
   const [heroIdx, setHeroIdx] = useState(0);
   const heroTouchX = useRef<number | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const [sortBy, setSortBy] = useState<'default' | 'title' | 'year' | 'recent' | 'rating'>('default');
   const [groupMenuOpen, setGroupMenuOpen] = useState(false);
+  const [editVodGroups, setEditVodGroups] = useState(false);
   const [vodQuery, setVodQuery] = useState('');
   const [vodVisibleCount, setVodVisibleCount] = useState(60);
   const items = useMemo(() => vod.filter((v) => v.type === t), [vod, t]);
@@ -172,8 +199,16 @@ const MobileVodTab: React.FC<{
       { name: 'Merkliste', count: wlCount }
     ];
     if (offCount > 0) base.push({ name: 'Offline', count: offCount });
-    return [...base, ...Array.from(counts.entries()).map(([name, count]) => ({ name, count }))];
-  }, [items, watchlist, offlineIds]);
+    const dynamic = Array.from(counts.entries())
+      .filter(([name]) => editVodGroups || !hiddenGroups.has(name))
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => {
+        const ap = pinnedGroups.has(a.name) ? 0 : 1;
+        const bp = pinnedGroups.has(b.name) ? 0 : 1;
+        return ap - bp;
+      });
+    return [...base, ...dynamic];
+  }, [items, watchlist, offlineIds, pinnedGroups, hiddenGroups, editVodGroups]);
   const heroList = useMemo(() => items.slice(0, 6), [items]);
   const top10 = useMemo(
     () => [...items].sort((a, b) => (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0)).slice(0, 10),
@@ -351,26 +386,75 @@ const MobileVodTab: React.FC<{
           {groupMenuOpen && (
             <>
               <div className="fixed inset-0 z-20" onClick={() => setGroupMenuOpen(false)} />
-              <div className="glass-strong absolute left-0 right-0 top-[calc(100%+6px)] z-30 rounded-2xl max-h-72 overflow-y-auto overscroll-contain divide-y divide-white/10 shadow-2xl">
+              <div className="glass-strong absolute left-0 right-0 top-[calc(100%+6px)] z-30 rounded-2xl max-h-80 overflow-y-auto overscroll-contain divide-y divide-white/10 shadow-2xl">
+                <div className="px-4 py-2 flex items-center justify-between bg-white/5">
+                  <span className="text-[11px] uppercase tracking-wider text-white/50 font-semibold">Kategorien</span>
+                  <button
+                    onClick={() => setEditVodGroups((v) => !v)}
+                    className="text-xs font-semibold text-amber-400"
+                  >
+                    {editVodGroups ? 'Fertig' : 'Bearbeiten'}
+                  </button>
+                </div>
                 {genreOptions.map((opt) => {
                   const selected = opt.name === genre;
+                  const isSpecial = opt.name === 'Alle' || opt.name === 'Merkliste' || opt.name === 'Offline';
+                  const isPinned = pinnedGroups.has(opt.name);
+                  const isHidden = hiddenGroups.has(opt.name);
+                  const isLocked = lockedGroups.has(opt.name);
                   return (
-                    <button
-                      key={opt.name}
-                      onClick={() => {
-                        onGenre(opt.name);
-                        setGroupMenuOpen(false);
-                      }}
-                      className={`w-full px-4 py-3 flex items-center justify-between gap-3 text-left text-sm active:bg-white/15 ${
-                        selected ? 'bg-white/12 text-amber-400 font-semibold' : 'text-white/90'
-                      }`}
-                    >
-                      <span className="truncate">{opt.name}</span>
-                      <span className="flex items-center gap-2 shrink-0 text-xs text-white/55">
-                        <span className="tabular-nums">{opt.count}</span>
-                        {selected && <Check size={14} className="text-amber-400" />}
-                      </span>
-                    </button>
+                    <div key={opt.name} className={`flex items-center ${selected ? 'bg-white/12' : ''}`}>
+                      <button
+                        onClick={() => {
+                          onGenre(opt.name);
+                          setGroupMenuOpen(false);
+                        }}
+                        className={`flex-1 min-w-0 px-4 py-3 flex items-center justify-between gap-2 text-left text-sm active:bg-white/15 ${
+                          selected ? 'text-amber-400 font-semibold' : isHidden ? 'text-white/40' : 'text-white/90'
+                        }`}
+                      >
+                        <span className="truncate flex items-center gap-1.5">
+                          {isPinned && <Pin size={12} className="text-amber-400 shrink-0" />}
+                          {isLocked && <Lock size={12} className="text-rose-400 shrink-0" />}
+                          <span className="truncate">{opt.name}</span>
+                        </span>
+                        <span className="flex items-center gap-2 shrink-0 text-xs text-white/55">
+                          <span className="tabular-nums">{opt.count}</span>
+                          {selected && <Check size={14} className="text-amber-400" />}
+                        </span>
+                      </button>
+                      {editVodGroups && !isSpecial && (
+                        <div className="flex items-center gap-1 pr-2.5 shrink-0">
+                          {onTogglePinGroup && (
+                            <button
+                              onClick={() => onTogglePinGroup(opt.name)}
+                              aria-label="Anpinnen"
+                              className={`p-1.5 rounded-lg ${isPinned ? 'text-amber-400' : 'text-white/40'}`}
+                            >
+                              <Pin size={14} />
+                            </button>
+                          )}
+                          {onToggleHideGroup && (
+                            <button
+                              onClick={() => onToggleHideGroup(opt.name)}
+                              aria-label="Ausblenden"
+                              className={`p-1.5 rounded-lg ${isHidden ? 'text-sky-400' : 'text-white/40'}`}
+                            >
+                              {isHidden ? <EyeOff size={14} /> : <Eye size={14} />}
+                            </button>
+                          )}
+                          {hasPin && onToggleLockGroup && (
+                            <button
+                              onClick={() => onToggleLockGroup(opt.name)}
+                              aria-label="PIN-Sperre"
+                              className={`p-1.5 rounded-lg ${isLocked ? 'text-rose-400' : 'text-white/40'}`}
+                            >
+                              <Lock size={14} />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -474,7 +558,7 @@ const MobileVodTab: React.FC<{
         </p>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-x-3 gap-y-4 px-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-x-3 gap-y-4 px-4">
             {filtered.slice(0, vodVisibleCount).map((v) => (
               <MobilePoster key={v.id} v={v} progress={progressMap[v.id] ?? 0} onOpen={onOpen} />
             ))}
@@ -568,6 +652,33 @@ export default function MobileApp() {
   const [tmdbKey, setTmdbKey] = useState<string>(() => loadTmdbApiKey());
   const [tvGuideOpen, setTvGuideOpen] = useState(false);
   const [reminders, setReminders] = useState<Set<string>>(() => new Set());
+  const [parentalPin, setParentalPin] = useState<string>(() => localStorage.getItem('tivi_parental_pin_v1') || '');
+  const [lockedGroups, setLockedGroups] = useState<Set<string>>(() => {
+    try {
+      const arr = JSON.parse(localStorage.getItem('tivi_locked_groups_v1') || '[]');
+      return new Set(Array.isArray(arr) ? arr : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const [unlockedGroups, setUnlockedGroups] = useState<Set<string>>(() => new Set());
+  const [pinPrompt, setPinPrompt] = useState<{ title: string; onUnlock: () => void } | null>(null);
+  const [pinnedVodGroups, setPinnedVodGroups] = useState<Set<string>>(() => {
+    try {
+      const arr = JSON.parse(localStorage.getItem('tivi_pinned_vod_groups_v1') || '[]');
+      return new Set(Array.isArray(arr) ? arr : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const [hiddenVodGroups, setHiddenVodGroups] = useState<Set<string>>(() => {
+    try {
+      const arr = JSON.parse(localStorage.getItem('tivi_hidden_vod_groups_v1') || '[]');
+      return new Set(Array.isArray(arr) ? arr : []);
+    } catch {
+      return new Set();
+    }
+  });
   const offlineIds = useMemo(() => {
     const s = new Set<string>();
     for (const d of Object.values(downloads)) {
@@ -983,10 +1094,14 @@ export default function MobileApp() {
       }
       const slice = pool.slice(start, start + maxQueue);
       const currentIndex = Math.max(0, fullIdx - start);
+      const fmtEpgSub = (ch: Channel) =>
+        ch.show
+          ? `${ch.show}${ch.timeRange && ch.timeRange !== 'Live' ? ` (${ch.timeRange})` : ''}`
+          : ch.group || 'Live TV';
       const queue = slice.map((ch) => ({
         url: ch.streamUrl,
         title: ch.name,
-        subtitle: ch.show ?? ch.group,
+        subtitle: fmtEpgSub(ch),
         group: ch.group || 'Allgemein',
         logo: ch.logoUrl || '',
         isFavorite: favs.has(ch.id),
@@ -998,7 +1113,7 @@ export default function MobileApp() {
       nativePlay.postMessage({
         url: c.streamUrl,
         title: `#${c.number} ${c.name}`,
-        subtitle: c.show ?? c.group,
+        subtitle: fmtEpgSub(c),
         live: true,
         itemId: c.id,
         startPosition: 0,
@@ -2202,11 +2317,54 @@ export default function MobileApp() {
             genre={genre}
             watchlist={watchlist}
             offlineIds={offlineIds}
+            pinnedGroups={pinnedVodGroups}
+            hiddenGroups={hiddenVodGroups}
+            lockedGroups={lockedGroups}
+            hasPin={parentalPin.length === 4}
             progressMap={watchHistory.itemProgress}
             continueItems={continueMovies}
-            onGenre={setGenre}
+            onGenre={(g) => {
+              if (parentalPin.length === 4 && lockedGroups.has(g) && !unlockedGroups.has(g)) {
+                setPinPrompt({
+                  title: g,
+                  onUnlock: () => {
+                    setUnlockedGroups((prev) => new Set([...prev, g]));
+                    setGenre(g);
+                  }
+                });
+              } else {
+                setGenre(g);
+              }
+            }}
             onOpen={openDetail}
             onToggleWatchlist={toggleWatchlist}
+            onTogglePinGroup={(g) => {
+              setPinnedVodGroups((prev) => {
+                const next = new Set(prev);
+                if (next.has(g)) next.delete(g);
+                else next.add(g);
+                localStorage.setItem('tivi_pinned_vod_groups_v1', JSON.stringify([...next]));
+                return next;
+              });
+            }}
+            onToggleHideGroup={(g) => {
+              setHiddenVodGroups((prev) => {
+                const next = new Set(prev);
+                if (next.has(g)) next.delete(g);
+                else next.add(g);
+                localStorage.setItem('tivi_hidden_vod_groups_v1', JSON.stringify([...next]));
+                return next;
+              });
+            }}
+            onToggleLockGroup={(g) => {
+              setLockedGroups((prev) => {
+                const next = new Set(prev);
+                if (next.has(g)) next.delete(g);
+                else next.add(g);
+                localStorage.setItem('tivi_locked_groups_v1', JSON.stringify([...next]));
+                return next;
+              });
+            }}
           />
         )}
         {tab === 'series' && (
@@ -2216,11 +2374,54 @@ export default function MobileApp() {
             genre={genre}
             watchlist={watchlist}
             offlineIds={offlineIds}
+            pinnedGroups={pinnedVodGroups}
+            hiddenGroups={hiddenVodGroups}
+            lockedGroups={lockedGroups}
+            hasPin={parentalPin.length === 4}
             progressMap={watchHistory.itemProgress}
             continueItems={continueSeries}
-            onGenre={setGenre}
+            onGenre={(g) => {
+              if (parentalPin.length === 4 && lockedGroups.has(g) && !unlockedGroups.has(g)) {
+                setPinPrompt({
+                  title: g,
+                  onUnlock: () => {
+                    setUnlockedGroups((prev) => new Set([...prev, g]));
+                    setGenre(g);
+                  }
+                });
+              } else {
+                setGenre(g);
+              }
+            }}
             onOpen={openDetail}
             onToggleWatchlist={toggleWatchlist}
+            onTogglePinGroup={(g) => {
+              setPinnedVodGroups((prev) => {
+                const next = new Set(prev);
+                if (next.has(g)) next.delete(g);
+                else next.add(g);
+                localStorage.setItem('tivi_pinned_vod_groups_v1', JSON.stringify([...next]));
+                return next;
+              });
+            }}
+            onToggleHideGroup={(g) => {
+              setHiddenVodGroups((prev) => {
+                const next = new Set(prev);
+                if (next.has(g)) next.delete(g);
+                else next.add(g);
+                localStorage.setItem('tivi_hidden_vod_groups_v1', JSON.stringify([...next]));
+                return next;
+              });
+            }}
+            onToggleLockGroup={(g) => {
+              setLockedGroups((prev) => {
+                const next = new Set(prev);
+                if (next.has(g)) next.delete(g);
+                else next.add(g);
+                localStorage.setItem('tivi_locked_groups_v1', JSON.stringify([...next]));
+                return next;
+              });
+            }}
           />
         )}
 
@@ -2663,8 +2864,67 @@ export default function MobileApp() {
               </ul>
             </section>
 
+            <section className="glass rounded-3xl p-4 space-y-2.5">
+              <h2 className="font-semibold text-lg flex items-center gap-2">
+                <Lock size={18} /> 5. Kindersicherung (PIN-Sperre)
+              </h2>
+              <p className="text-xs text-white/60">
+                4-stellige PIN festlegen, um gesperrte Kategorien (z. B. 18+ / Adult) zu schützen.
+              </p>
+              <div className="flex gap-2">
+                <input
+                  value={parentalPin}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
+                    setParentalPin(digits);
+                    if (digits.length === 4) {
+                      localStorage.setItem('tivi_parental_pin_v1', digits);
+                    } else if (!digits) {
+                      localStorage.removeItem('tivi_parental_pin_v1');
+                    }
+                  }}
+                  placeholder="4-stellige PIN…"
+                  inputMode="numeric"
+                  maxLength={4}
+                  type="password"
+                  className="flex-1 rounded-2xl bg-white/8 border border-white/15 px-3.5 py-2.5 text-sm text-white placeholder:text-white/40 outline-none"
+                />
+                {parentalPin && (
+                  <button
+                    onClick={() => {
+                      setParentalPin('');
+                      localStorage.removeItem('tivi_parental_pin_v1');
+                    }}
+                    className="chip text-xs font-semibold text-rose-400"
+                  >
+                    Löschen
+                  </button>
+                )}
+              </div>
+              {parentalPin.length === 4 && (
+                <button
+                  onClick={() => {
+                    const adultPattern = /(18\+|adult|xxx|erotik|porn)/i;
+                    const matched = new Set(lockedGroups);
+                    for (const ch of channels) {
+                      if (ch.group && adultPattern.test(ch.group)) matched.add(ch.group);
+                    }
+                    for (const v of vod) {
+                      if (v.genre && adultPattern.test(v.genre)) matched.add(v.genre);
+                    }
+                    setLockedGroups(matched);
+                    localStorage.setItem('tivi_locked_groups_v1', JSON.stringify([...matched]));
+                    setBackupStatus(`${matched.size} Kategorie(n) mit PIN gesperrt.`);
+                  }}
+                  className="chip text-xs font-semibold"
+                >
+                  18+ / Adult-Gruppen automatisch sperren ({lockedGroups.size} gesperrt)
+                </button>
+              )}
+            </section>
+
             <p className="text-center text-xs text-white/40 py-2 flex items-center justify-center gap-1">
-              <Tv size={14} /> TiVi v1.14.1 (Build 236) · Multi-Plattform &amp; MPVKit
+              <Tv size={14} /> TiVi v1.15.0 (Build 237) · Multi-Plattform &amp; MPVKit
             </p>
           </div>
         )}
@@ -2809,7 +3069,24 @@ export default function MobileApp() {
           cleanTitle={cleanChannelTitle}
           onClose={() => setTvGuideOpen(false)}
           onPlayChannel={playChannel}
+          onPlayCatchup={(ch, prog) => {
+            const url = buildXtreamCatchupUrl(activePlaylist || cfg, ch.id, prog.startMs, prog.endMs);
+            playVod(prog.title, `${cleanChannelTitle(ch.name)} · Catch-Up`, url);
+          }}
           onToggleReminder={toggleReminder}
+        />
+      )}
+
+      {pinPrompt && parentalPin.length === 4 && (
+        <PinModal
+          title={pinPrompt.title}
+          expectedPin={parentalPin}
+          onSuccess={() => {
+            const cb = pinPrompt.onUnlock;
+            setPinPrompt(null);
+            cb();
+          }}
+          onClose={() => setPinPrompt(null)}
         />
       )}
 

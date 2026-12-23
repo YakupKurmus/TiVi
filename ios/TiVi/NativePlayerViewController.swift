@@ -80,6 +80,7 @@ final class NativePlayerViewController: UIViewController {
     private let livePillRow = UIStackView()
     private let liveBadge = UILabel()
     private let liveTitleLabel = UILabel()
+    private let liveSubtitleLabel = UILabel()
     private let liveListHintLabel = UILabel()
 
     private let playlistOverlay = GlassPlaylistOverlayView()
@@ -141,6 +142,17 @@ final class NativePlayerViewController: UIViewController {
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .allButUpsideDown }
+
+    override var keyCommands: [UIKeyCommand]? {
+        [
+            UIKeyCommand(input: " ", modifierFlags: [], action: #selector(playPauseTapped)),
+            UIKeyCommand(input: UIKeyCommand.inputLeftArrow, modifierFlags: [], action: #selector(leftCenterTapped)),
+            UIKeyCommand(input: UIKeyCommand.inputRightArrow, modifierFlags: [], action: #selector(rightCenterTapped)),
+            UIKeyCommand(input: "m", modifierFlags: [], action: #selector(muteTapped)),
+            UIKeyCommand(input: "f", modifierFlags: [], action: #selector(zoomTapped)),
+            UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(closeTapped))
+        ]
+    }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -464,6 +476,8 @@ final class NativePlayerViewController: UIViewController {
         slider.isHidden = isLive
         livePillRow.isHidden = !isLive
         liveTitleLabel.text = displayTitle
+        liveSubtitleLabel.text = item.subtitle
+        liveSubtitleLabel.isHidden = item.subtitle.isEmpty
         liveListHintLabel.isHidden = !hasMultiple
 
         if isLive {
@@ -675,10 +689,20 @@ final class NativePlayerViewController: UIViewController {
         liveBadge.clipsToBounds = true
         liveBadge.setContentHuggingPriority(.required, for: .horizontal)
 
-        liveTitleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        liveTitleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
         liveTitleLabel.textColor = .white
         liveTitleLabel.lineBreakMode = .byTruncatingTail
         liveTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        liveSubtitleLabel.font = .systemFont(ofSize: 11, weight: .regular)
+        liveSubtitleLabel.textColor = UIColor.white.withAlphaComponent(0.72)
+        liveSubtitleLabel.lineBreakMode = .byTruncatingTail
+        liveSubtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let liveTextStack = UIStackView(arrangedSubviews: [liveTitleLabel, liveSubtitleLabel])
+        liveTextStack.axis = .vertical
+        liveTextStack.spacing = 1
+        liveTextStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         liveListHintLabel.text = "Senderliste ▲"
         liveListHintLabel.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -690,7 +714,7 @@ final class NativePlayerViewController: UIViewController {
         livePillRow.spacing = 10
         livePillRow.translatesAutoresizingMaskIntoConstraints = false
         livePillRow.addArrangedSubview(liveBadge)
-        livePillRow.addArrangedSubview(liveTitleLabel)
+        livePillRow.addArrangedSubview(liveTextStack)
         livePillRow.addArrangedSubview(liveListHintLabel)
         let liveBarTap = UITapGestureRecognizer(target: self, action: #selector(playlistButtonTapped))
         livePillRow.addGestureRecognizer(liveBarTap)

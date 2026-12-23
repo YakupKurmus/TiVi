@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Bell, BellRing, Calendar, Play, X } from 'lucide-react';
+import { Bell, BellRing, Calendar, Play, RotateCcw, X } from 'lucide-react';
 import { Channel, EpgProgram } from '../types';
 
 interface Props {
@@ -10,6 +10,7 @@ interface Props {
   cleanTitle: (raw: string) => string;
   onClose: () => void;
   onPlayChannel: (ch: Channel) => void;
+  onPlayCatchup?: (ch: Channel, prog: EpgProgram) => void;
   onToggleReminder: (ch: Channel, prog: EpgProgram) => void;
 }
 
@@ -24,6 +25,7 @@ export const TvGuideModal: React.FC<Props> = ({
   cleanTitle,
   onClose,
   onPlayChannel,
+  onPlayCatchup,
   onToggleReminder
 }) => {
   const [selectedChId, setSelectedChId] = useState<string>(channels[0]?.id || '');
@@ -142,6 +144,17 @@ export const TvGuideModal: React.FC<Props> = ({
                       title="5 Minuten vorher erinnern"
                     >
                       {hasReminder ? <BellRing size={16} /> : <Bell size={16} />}
+                    </button>
+                  )}
+                  {p.endMs <= nowMs && activeChannel?.tvArchive && onPlayCatchup && (
+                    <button
+                      onClick={() => {
+                        onClose();
+                        onPlayCatchup(activeChannel, p);
+                      }}
+                      className="px-3 py-1.5 rounded-full bg-sky-500/20 border border-sky-400/40 text-sky-300 text-xs font-semibold flex items-center gap-1.5 shrink-0 active:scale-95"
+                    >
+                      <RotateCcw size={13} /> Nachholen
                     </button>
                   )}
                 </div>

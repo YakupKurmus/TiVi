@@ -894,24 +894,53 @@ private enum YouTubeTrailerResolver {
     }
 
     static func resolveDirectStream(from url: URL, completion: @escaping (URL?) -> Void) {
-        guard let videoId = extractVideoId(from: url),
-              let apiUrl = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
+        guard let videoId = extractVideoId(from: url) else {
+            completion(nil)
+            return
+        }
+        resolveWithClient(
+            videoId: videoId,
+            clientName: "IOS",
+            clientVersion: "19.29.1",
+            userAgent: "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)"
+        ) { iosUrl in
+            if let iosUrl {
+                completion(iosUrl)
+                return
+            }
+            resolveWithClient(
+                videoId: videoId,
+                clientName: "ANDROID",
+                clientVersion: "19.29.37",
+                userAgent: "com.google.android.youtube/19.29.37 (Linux; U; Android 14)"
+            ) { androidUrl in
+                completion(androidUrl)
+            }
+        }
+    }
+
+    private static func resolveWithClient(
+        videoId: String,
+        clientName: String,
+        clientVersion: String,
+        userAgent: String,
+        completion: @escaping (URL?) -> Void
+    ) {
+        guard let apiUrl = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
             completion(nil)
             return
         }
         var req = URLRequest(url: apiUrl)
         req.httpMethod = "POST"
-        req.timeoutInterval = 8
+        req.timeoutInterval = 7
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         let payload: [String: Any] = [
             "videoId": videoId,
             "context": [
                 "client": [
-                    "clientName": "IOS",
-                    "clientVersion": "19.29.1",
-                    "deviceMake": "Apple",
-                    "deviceModel": "iPhone16,2",
+                    "clientName": clientName,
+                    "clientVersion": clientVersion,
                     "hl": "de",
                     "gl": "DE"
                 ]
