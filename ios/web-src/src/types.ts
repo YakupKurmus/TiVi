@@ -68,6 +68,19 @@ export interface Episode {
   progress: number;
 }
 
+export interface CastMember {
+  name: string;
+  character?: string;
+  profileUrl?: string;
+}
+
+export interface TrailerVideo {
+  title: string;
+  kind: string;
+  url: string;
+  thumb?: string;
+}
+
 export interface VodItem {
   id: string;
   title: string;
@@ -83,6 +96,9 @@ export interface VodItem {
   trailerUrl?: string;
   cast?: string;
   director?: string;
+  tmdbId?: string;
+  castMembers?: CastMember[];
+  trailers?: TrailerVideo[];
   streamUrl?: string;
   gradient: string;
   episodes?: Episode[];

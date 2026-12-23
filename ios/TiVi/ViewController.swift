@@ -4,6 +4,7 @@ import Compression
 import MediaPlayer
 import SafariServices
 import UIKit
+import UserNotifications
 import WebKit
 
 final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMessageHandler {
@@ -34,6 +35,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
         ucc.add(self, name: "nativeShare")
         ucc.add(self, name: "nativeTrailer")
         ucc.add(self, name: "nativeDownload")
+        ucc.add(self, name: "nativeNotify")
         ucc.addUserScript(WKUserScript(
             source: Self.nativeFetchShim,
             injectionTime: .atDocumentStart,
@@ -75,6 +77,35 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
 
     /// Opens native full-screen MPVKit/Apple player, resolves direct trailer video playback, handles offline downloads, or Share Sheet for backups.
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "nativeNotify",
+           let body = message.body as? [String: Any],
+           let action = body["action"] as? String,
+           let id = body["id"] as? String, !id.isEmpty {
+            let center = UNUserNotificationCenter.current()
+            if action == "cancel" {
+                center.removePendingNotificationRequests(withIdentifiers: [id])
+                return
+            }
+            if action == "schedule" {
+                let title = (body["title"] as? String) ?? "Sendung startet gleich"
+                let channel = (body["channel"] as? String) ?? "Live TV"
+                let fireMs = (body["fireMs"] as? Double) ?? 0
+                center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+                    guard granted else { return }
+                    let content = UNMutableNotificationContent()
+                    content.title = "Gleich im TV: \(title)"
+                    content.body = "\(channel) beginnt in Kürze."
+                    content.sound = .default
+                    let targetSec = (fireMs / 1000.0) - 300.0 - Date().timeIntervalSince1970
+                    let interval = max(5.0, targetSec)
+                    let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
+                    let req = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
+                    center.add(req, withCompletionHandler: nil)
+                }
+            }
+            return
+        }
+
         if message.name == "nativeDownload",
            let body = message.body as? [String: Any],
            let action = body["action"] as? String {
@@ -931,8 +962,10 @@ private struct OfflineDownloadRecord: Codable {
     var bytesWritten: Int64
     var totalBytes: Int64
     var error: String?
+    var customLocalUrl: String?
 
     var localUrl: String {
+        if let customLocalUrl, !customLocalUrl.isEmpty { return customLocalUrl }
         let dir = OfflineDownloadManager.downloadsDirectory
         return dir.appendingPathComponent(fileName).absoluteString
     }
@@ -957,7 +990,7 @@ private struct OfflineDownloadRecord: Codable {
     }
 }
 
-private final class OfflineDownloadManager: NSObject, URLSessionDownloadDelegate {
+private final class OfflineDownloadManager: NSObject, URLSessionDownloadDelegate, AVAssetDownloadDelegate {
     static var downloadsDirectory: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let dir = docs.appendingPathComponent("TiViDownloads", isDirectory: true)
@@ -972,13 +1005,19 @@ private final class OfflineDownloadManager: NSObject, URLSessionDownloadDelegate
     private let lock = NSLock()
     private var records: [String: OfflineDownloadRecord] = [:]
     private var activeTasks: [Int: String] = [:] // taskIdentifier -> record.id
-    private var tasksById: [String: URLSessionDownloadTask] = [:]
+    private var tasksById: [String: URLSessionTask] = [:]
     private var lastNotifyTime: Date = .distantPast
 
     private lazy var session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.waitsForConnectivity = true
         return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+    }()
+
+    private lazy var hlsSession: AVAssetDownloadURLSession = {
+        let cfg = URLSessionConfiguration.background(withIdentifier: "com.tivi.hls.downloads")
+        cfg.waitsForConnectivity = true
+        return AVAssetDownloadURLSession(configuration: cfg, assetDownloadDelegate: self, delegateQueue: nil)
     }()
 
     var onUpdate: ((String) -> Void)?
@@ -1001,8 +1040,9 @@ private final class OfflineDownloadManager: NSObject, URLSessionDownloadDelegate
             let genre = (body["genre"] as? String) ?? ""
             let subtitle = (body["subtitle"] as? String) ?? ""
             let rawExt = ((body["ext"] as? String) ?? url.pathExtension).lowercased()
-            let ext = ["mp4", "mkv", "mov", "m4v", "ts", "avi"].contains(rawExt) ? rawExt : "mp4"
-            startDownload(id: id, url: url, title: title, posterUrl: posterUrl, type: type, genre: genre, subtitle: subtitle, ext: ext)
+            let isHls = rawExt == "m3u8" || urlStr.lowercased().contains(".m3u8")
+            let ext = isHls ? "movpkg" : (["mp4", "mkv", "mov", "m4v", "ts", "avi"].contains(rawExt) ? rawExt : "mp4")
+            startDownload(id: id, url: url, title: title, posterUrl: posterUrl, type: type, genre: genre, subtitle: subtitle, ext: ext, isHls: isHls)
         case "cancel":
             guard let id = body["id"] as? String else { return }
             cancelDownload(id: id)
@@ -1028,12 +1068,13 @@ private final class OfflineDownloadManager: NSObject, URLSessionDownloadDelegate
         type: String,
         genre: String,
         subtitle: String,
-        ext: String
+        ext: String,
+        isHls: Bool
     ) {
         lock.lock()
         if let existing = records[id], existing.status == "completed" {
-            let fileUrl = Self.downloadsDirectory.appendingPathComponent(existing.fileName)
-            if FileManager.default.fileExists(atPath: fileUrl.path) {
+            let checkUrl = existing.customLocalUrl.flatMap { URL(string: $0) } ?? Self.downloadsDirectory.appendingPathComponent(existing.fileName)
+            if FileManager.default.fileExists(atPath: checkUrl.path) {
                 lock.unlock()
                 notify(force: true)
                 return
@@ -1055,10 +1096,21 @@ private final class OfflineDownloadManager: NSObject, URLSessionDownloadDelegate
             progress: 0,
             bytesWritten: 0,
             totalBytes: 0,
-            error: nil
+            error: nil,
+            customLocalUrl: nil
         )
         records[id] = record
-        let task = session.downloadTask(with: url)
+        let task: URLSessionTask
+        if isHls, let hlsTask = hlsSession.makeAssetDownloadTask(
+            asset: AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": "VLC/3.0.20 LibVLC/3.0.20"]]),
+            assetTitle: title,
+            assetArtworkData: nil,
+            options: nil
+        ) {
+            task = hlsTask
+        } else {
+            task = session.downloadTask(with: url)
+        }
         activeTasks[task.taskIdentifier] = id
         tasksById[id] = task
         saveIndexLocked()
@@ -1209,6 +1261,45 @@ private final class OfflineDownloadManager: NSObject, URLSessionDownloadDelegate
         saveIndexLocked()
         lock.unlock()
         notify(force: true)
+    }
+
+    func urlSession(_ session: URLSession, assetDownloadTask: AVAssetDownloadTask, didFinishDownloadingTo location: URL) {
+        lock.lock()
+        guard let id = activeTasks[assetDownloadTask.taskIdentifier], let rec = records[id] else {
+            lock.unlock()
+            return
+        }
+        records[id] = OfflineDownloadRecord(
+            id: rec.id, title: rec.title, posterUrl: rec.posterUrl,
+            type: rec.type, genre: rec.genre, subtitle: rec.subtitle,
+            fileName: rec.fileName, status: "completed", progress: 1.0,
+            bytesWritten: rec.bytesWritten, totalBytes: rec.bytesWritten, error: nil,
+            customLocalUrl: location.absoluteString
+        )
+        activeTasks.removeValue(forKey: assetDownloadTask.taskIdentifier)
+        tasksById.removeValue(forKey: id)
+        saveIndexLocked()
+        lock.unlock()
+        notify(force: true)
+    }
+
+    func urlSession(_ session: URLSession, assetDownloadTask: AVAssetDownloadTask, didLoad timeRange: CMTimeRange, totalTimeRangesLoaded loadedTimeRanges: [NSValue], timeRangeExpectedToLoad: CMTimeRange) {
+        let dur = CMTimeGetSeconds(timeRangeExpectedToLoad.duration)
+        guard dur.isFinite && dur > 0 else { return }
+        var loaded: Double = 0
+        for val in loadedTimeRanges {
+            loaded += CMTimeGetSeconds(val.timeRangeValue.duration)
+        }
+        let prog = min(1.0, max(0.0, loaded / dur))
+        lock.lock()
+        guard let id = activeTasks[assetDownloadTask.taskIdentifier], var rec = records[id] else {
+            lock.unlock()
+            return
+        }
+        rec.progress = prog
+        records[id] = rec
+        lock.unlock()
+        notify(force: false)
     }
 }
 

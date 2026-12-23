@@ -381,7 +381,7 @@ function firstBackdrop(raw: unknown): string | undefined {
 export async function loadXtreamVodInfo(
   config: PlaylistConfig,
   vodId: string
-): Promise<{ trailerUrl?: string; backdropUrl?: string; synopsis?: string; duration?: string; cast?: string; director?: string }> {
+): Promise<{ trailerUrl?: string; backdropUrl?: string; synopsis?: string; duration?: string; cast?: string; director?: string; tmdbId?: string }> {
   const host = normalizeHost(config.xtreamHost);
   const encUser = encodeURIComponent(config.xtreamUser.trim());
   const encPass = encodeURIComponent(config.xtreamPass.trim());
@@ -391,20 +391,22 @@ export async function loadXtreamVodInfo(
   const root = await res.json();
   const info = root?.info || {};
   const rawCast = info.cast || info.actors;
+  const rawTmdb = info.tmdb_id || root?.movie_data?.tmdb_id;
   return {
     trailerUrl: normalizeTrailerUrl(info.youtube_trailer || info.trailer),
     backdropUrl: firstBackdrop(info.backdrop_path),
     synopsis: typeof info.plot === 'string' && info.plot.trim() ? decodeHtmlEntities(info.plot.trim()) : undefined,
     duration: typeof info.duration === 'string' && info.duration.trim() ? info.duration.trim() : undefined,
     cast: typeof rawCast === 'string' && rawCast.trim() ? decodeHtmlEntities(rawCast.trim()) : undefined,
-    director: typeof info.director === 'string' && info.director.trim() ? decodeHtmlEntities(info.director.trim()) : undefined
+    director: typeof info.director === 'string' && info.director.trim() ? decodeHtmlEntities(info.director.trim()) : undefined,
+    tmdbId: rawTmdb && String(rawTmdb) !== '0' ? String(rawTmdb) : undefined
   };
 }
 
 export async function loadXtreamSeriesDetails(
   config: PlaylistConfig,
   seriesId: string
-): Promise<{ episodes: Episode[]; trailerUrl?: string; backdropUrl?: string; synopsis?: string; cast?: string; director?: string }> {
+): Promise<{ episodes: Episode[]; trailerUrl?: string; backdropUrl?: string; synopsis?: string; cast?: string; director?: string; tmdbId?: string }> {
   const host = normalizeHost(config.xtreamHost);
   const user = config.xtreamUser.trim();
   const pass = config.xtreamPass.trim();
@@ -435,13 +437,15 @@ export async function loadXtreamSeriesDetails(
     });
   }
   const rawCast = info.cast || info.actors;
+  const rawTmdb = info.tmdb_id;
   return {
     episodes: list.sort((a, b) => a.season - b.season || a.number - b.number),
     trailerUrl: normalizeTrailerUrl(info.youtube_trailer || info.trailer),
     backdropUrl: firstBackdrop(info.backdrop_path),
     synopsis: typeof info.plot === 'string' && info.plot.trim() ? decodeHtmlEntities(info.plot.trim()) : undefined,
     cast: typeof rawCast === 'string' && rawCast.trim() ? decodeHtmlEntities(rawCast.trim()) : undefined,
-    director: typeof info.director === 'string' && info.director.trim() ? decodeHtmlEntities(info.director.trim()) : undefined
+    director: typeof info.director === 'string' && info.director.trim() ? decodeHtmlEntities(info.director.trim()) : undefined,
+    tmdbId: rawTmdb && String(rawTmdb) !== '0' ? String(rawTmdb) : undefined
   };
 }
 
