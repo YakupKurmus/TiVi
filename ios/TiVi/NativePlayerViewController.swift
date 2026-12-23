@@ -54,24 +54,12 @@ final class NativePlayerViewController: UIViewController {
     private let bottomGradientView = GradientPassthroughView(topToBottom: false)
     private let topRow = UIView()
     private let closeGlassButton = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-    private let topLeftPill = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-    private let audioButton = UIButton(type: .system)
-    private let subtitleButton = UIButton(type: .system)
-    private let speedButton = UIButton(type: .system)
-    private let sleepButton = UIButton(type: .system)
-    private let pipButton = UIButton(type: .system)
-    private let zoomButton = UIButton(type: .system)
-    private let muteGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let topRightPill = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let listButton = UIButton(type: .system)
     private let muteButton = UIButton(type: .system)
-    private let lockGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-    private let lockButton = UIButton(type: .system)
+    private let moreButton = UIButton(type: .system)
     private let unlockGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
     private let unlockButton = UIButton(type: .system)
-    private let favGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-    private let favButton = UIButton(type: .system)
-    private let listGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-    private let listButton = UIButton(type: .system)
-    private let rightControlsStack = UIStackView()
 
     // Center frosted-glass circles (Apple iOS style)
     private let centerControls = UIStackView()
@@ -154,9 +142,19 @@ final class NativePlayerViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        mediaPlayer?.view.frame = videoContainerView.bounds
-        mediaPlayer?.view.setNeedsLayout()
-        mediaPlayer?.view.layoutIfNeeded()
+        if let mpvView = mediaPlayer?.view, mpvView.frame != videoContainerView.bounds {
+            mpvView.frame = videoContainerView.bounds
+        }
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { _ in
+            self.mediaPlayer?.view.frame = CGRect(origin: .zero, size: size)
+        }, completion: { _ in
+            self.mediaPlayer?.view.frame = self.videoContainerView.bounds
+            self.mediaPlayer?.forceRedraw()
+        })
     }
 
     override func viewDidLoad() {
@@ -433,10 +431,9 @@ final class NativePlayerViewController: UIViewController {
         let displayTitle = Self.cleanChannelName(item.title)
 
         errorHeadingLabel.text = displayTitle
-        listGlass.isHidden = !hasMultiple
-        favGlass.isHidden = !isLive || item.itemId.isEmpty
-        speedButton.isHidden = isLive
+        listButton.isHidden = !hasMultiple
         updateFavoriteIcon()
+        rebuildMoreMenu()
 
         timeLabel.isHidden = isLive
         remainingLabel.isHidden = isLive
@@ -459,10 +456,7 @@ final class NativePlayerViewController: UIViewController {
     }
 
     private func updateFavoriteIcon() {
-        let isFav = currentItem.isFavorite
-        let name = isFav ? "star.fill" : "star"
-        favButton.setImage(UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
-        favButton.tintColor = isFav ? .systemYellow : .white
+        rebuildMoreMenu()
     }
 
     // MARK: - Apple iOS System-Player Layout
@@ -511,9 +505,11 @@ final class NativePlayerViewController: UIViewController {
         configureGlassCircle(closeGlassButton, button: closeBtn, size: 42)
         topRow.addSubview(closeGlassButton)
 
-        // Frosted-glass pill: AirPlay + Chromecast + Audio + Subtitles + Zoom
-        styleGlassPill(topLeftPill, radius: 21)
-        topRow.addSubview(topLeftPill)
+        // Consolidated single frosted-glass header pill on the right: Senderliste + AirPlay + Chromecast + Mute + More (UIMenu)
+        styleGlassPill(topRightPill, radius: 21)
+        topRow.addSubview(topRightPill)
+
+        configurePillIcon(listButton, systemName: "list.bullet", action: #selector(playlistButtonTapped))
 
         let routePicker = AVRoutePickerView()
         routePicker.tintColor = .white
@@ -557,64 +553,31 @@ final class NativePlayerViewController: UIViewController {
             self.showToast("Wiedergabe wieder auf iPhone")
         }
 
-        configurePillIcon(audioButton, systemName: "waveform", action: #selector(audioTracksTapped))
-        configurePillIcon(subtitleButton, systemName: "captions.bubble", action: #selector(subtitleTracksTapped))
-        speedButton.setTitle("1×", for: .normal)
-        speedButton.setTitleColor(.white, for: .normal)
-        speedButton.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .bold)
-        speedButton.translatesAutoresizingMaskIntoConstraints = false
-        speedButton.addTarget(self, action: #selector(speedTapped), for: .touchUpInside)
-        NSLayoutConstraint.activate([
-            speedButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 30),
-            speedButton.heightAnchor.constraint(equalToConstant: 30)
-        ])
-        configurePillIcon(sleepButton, systemName: "moon.zzz", action: #selector(sleepTimerTapped))
-        configurePillIcon(pipButton, systemName: "pip.enter", action: #selector(openAVPlayerFallback))
-        configurePillIcon(zoomButton, systemName: "arrow.up.left.and.arrow.down.right", action: #selector(zoomTapped))
+        configurePillIcon(muteButton, systemName: "speaker.wave.2.fill", action: #selector(muteTapped))
 
-        let pillStack = UIStackView(arrangedSubviews: [routePicker, castButton, audioButton, subtitleButton, speedButton, sleepButton, pipButton, zoomButton])
+        moreButton.setImage(UIImage(systemName: "ellipsis.circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
+        moreButton.tintColor = .white
+        moreButton.translatesAutoresizingMaskIntoConstraints = false
+        moreButton.showsMenuAsPrimaryAction = true
+        NSLayoutConstraint.activate([
+            moreButton.widthAnchor.constraint(equalToConstant: 30),
+            moreButton.heightAnchor.constraint(equalToConstant: 30)
+        ])
+        rebuildMoreMenu()
+
+        let pillStack = UIStackView(arrangedSubviews: [listButton, routePicker, castButton, muteButton, moreButton])
         pillStack.axis = .horizontal
         pillStack.alignment = .center
-        pillStack.spacing = 6
+        pillStack.spacing = 8
         pillStack.translatesAutoresizingMaskIntoConstraints = false
-        topLeftPill.contentView.addSubview(pillStack)
+        topRightPill.contentView.addSubview(pillStack)
         NSLayoutConstraint.activate([
-            pillStack.topAnchor.constraint(equalTo: topLeftPill.contentView.topAnchor, constant: 6),
-            pillStack.bottomAnchor.constraint(equalTo: topLeftPill.contentView.bottomAnchor, constant: -6),
-            pillStack.leadingAnchor.constraint(equalTo: topLeftPill.contentView.leadingAnchor, constant: 10),
-            pillStack.trailingAnchor.constraint(equalTo: topLeftPill.contentView.trailingAnchor, constant: -10),
-            topLeftPill.heightAnchor.constraint(equalToConstant: 42)
+            pillStack.topAnchor.constraint(equalTo: topRightPill.contentView.topAnchor, constant: 6),
+            pillStack.bottomAnchor.constraint(equalTo: topRightPill.contentView.bottomAnchor, constant: -6),
+            pillStack.leadingAnchor.constraint(equalTo: topRightPill.contentView.leadingAnchor, constant: 10),
+            pillStack.trailingAnchor.constraint(equalTo: topRightPill.contentView.trailingAnchor, constant: -10),
+            topRightPill.heightAnchor.constraint(equalToConstant: 42)
         ])
-
-        muteButton.setImage(UIImage(systemName: "speaker.wave.2.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
-        muteButton.tintColor = .white
-        muteButton.addTarget(self, action: #selector(muteTapped), for: .touchUpInside)
-        configureGlassCircle(muteGlass, button: muteButton, size: 42)
-
-        favButton.setImage(UIImage(systemName: "star", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
-        favButton.tintColor = .white
-        favButton.addTarget(self, action: #selector(favoriteTapped), for: .touchUpInside)
-        configureGlassCircle(favGlass, button: favButton, size: 42)
-
-        listButton.setImage(UIImage(systemName: "list.bullet", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
-        listButton.tintColor = .white
-        listButton.addTarget(self, action: #selector(playlistButtonTapped), for: .touchUpInside)
-        configureGlassCircle(listGlass, button: listButton, size: 42)
-
-        lockButton.setImage(UIImage(systemName: "lock.open", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)), for: .normal)
-        lockButton.tintColor = .white
-        lockButton.addTarget(self, action: #selector(lockTapped), for: .touchUpInside)
-        configureGlassCircle(lockGlass, button: lockButton, size: 42)
-
-        rightControlsStack.axis = .horizontal
-        rightControlsStack.alignment = .center
-        rightControlsStack.spacing = 8
-        rightControlsStack.translatesAutoresizingMaskIntoConstraints = false
-        rightControlsStack.addArrangedSubview(listGlass)
-        rightControlsStack.addArrangedSubview(favGlass)
-        rightControlsStack.addArrangedSubview(lockGlass)
-        rightControlsStack.addArrangedSubview(muteGlass)
-        topRow.addSubview(rightControlsStack)
 
         unlockButton.setImage(UIImage(systemName: "lock.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .bold)), for: .normal)
         unlockButton.tintColor = .systemYellow
@@ -756,12 +719,9 @@ final class NativePlayerViewController: UIViewController {
             closeGlassButton.leadingAnchor.constraint(equalTo: topRow.leadingAnchor),
             closeGlassButton.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
 
-            topLeftPill.leadingAnchor.constraint(equalTo: closeGlassButton.trailingAnchor, constant: 10),
-            topLeftPill.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
-
-            rightControlsStack.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
-            rightControlsStack.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
-            topLeftPill.trailingAnchor.constraint(lessThanOrEqualTo: rightControlsStack.leadingAnchor, constant: -8),
+            topRightPill.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
+            topRightPill.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
+            topRightPill.leadingAnchor.constraint(greaterThanOrEqualTo: closeGlassButton.trailingAnchor, constant: 10),
 
             centerControls.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             centerControls.centerYAnchor.constraint(equalTo: view.centerYAnchor),
@@ -1143,9 +1103,72 @@ final class NativePlayerViewController: UIViewController {
         scheduleHideControls()
     }
 
+    private func rebuildMoreMenu() {
+        var actions: [UIMenuElement] = []
+
+        actions.append(UIAction(title: "Tonspur wählen", image: UIImage(systemName: "waveform")) { [weak self] _ in
+            self?.audioTracksTapped()
+        })
+        actions.append(UIAction(title: "Untertitel wählen", image: UIImage(systemName: "captions.bubble")) { [weak self] _ in
+            self?.subtitleTracksTapped()
+        })
+
+        if !currentItem.isLive {
+            let speedLabel = abs(currentSpeed - 1.0) < 0.01 ? "1×" : "\(String(format: "%g", currentSpeed))×"
+            let speedActions = [0.75, 1.0, 1.25, 1.5, 2.0].map { (spd: Float) -> UIAction in
+                let title = spd == 1.0 ? "1× (Normal)" : "\(String(format: "%g", spd))×"
+                return UIAction(title: title, state: abs(currentSpeed - spd) < 0.01 ? .on : .off) { [weak self] _ in
+                    guard let self else { return }
+                    self.currentSpeed = spd
+                    self.mediaPlayer?.rate = spd
+                    self.rebuildMoreMenu()
+                    self.showToast("Tempo: \(title)")
+                    self.scheduleHideControls()
+                }
+            }
+            actions.append(UIMenu(title: "Tempo (\(speedLabel))", image: UIImage(systemName: "gauge.medium"), children: speedActions))
+        }
+
+        let sleepActive = sleepTimer != nil
+        actions.append(UIAction(
+            title: sleepActive ? "Sleep-Timer (Aktiv)" : "Sleep-Timer",
+            image: UIImage(systemName: sleepActive ? "moon.zzz.fill" : "moon.zzz")
+        ) { [weak self] _ in
+            self?.sleepTimerTapped()
+        })
+
+        actions.append(UIAction(
+            title: zoomFill ? "Bildformat: Einpassen" : "Bildformat: Füllen",
+            image: UIImage(systemName: "arrow.up.left.and.arrow.down.right")
+        ) { [weak self] _ in
+            self?.zoomTapped()
+        })
+
+        actions.append(UIAction(title: "Apple Player / PiP", image: UIImage(systemName: "pip.enter")) { [weak self] _ in
+            self?.openAVPlayerFallback()
+        })
+
+        if currentItem.isLive && !currentItem.itemId.isEmpty {
+            let isFav = currentItem.isFavorite
+            actions.append(UIAction(
+                title: isFav ? "Aus Favoriten entfernen" : "Zu Favoriten",
+                image: UIImage(systemName: isFav ? "star.fill" : "star")
+            ) { [weak self] _ in
+                self?.favoriteTapped()
+            })
+        }
+
+        actions.append(UIAction(title: "Bildschirm sperren", image: UIImage(systemName: "lock")) { [weak self] _ in
+            self?.lockTapped()
+        })
+
+        moreButton.menu = UIMenu(title: "", children: actions)
+    }
+
     @objc private func zoomTapped() {
         zoomFill.toggle()
         mediaPlayer?.setFill(zoomFill)
+        rebuildMoreMenu()
         showToast(zoomFill ? "Bildformat: Füllen" : "Bildformat: Einpassen")
         showControls(autoHide: true)
     }
@@ -1167,8 +1190,8 @@ final class NativePlayerViewController: UIViewController {
             self?.scheduleHideControls()
         })
         if let pop = sheet.popoverPresentationController {
-            pop.sourceView = audioButton
-            pop.sourceRect = audioButton.bounds
+            pop.sourceView = moreButton
+            pop.sourceRect = moreButton.bounds
         }
         present(sheet, animated: true)
     }
@@ -1196,8 +1219,8 @@ final class NativePlayerViewController: UIViewController {
             self?.scheduleHideControls()
         })
         if let pop = sheet.popoverPresentationController {
-            pop.sourceView = subtitleButton
-            pop.sourceRect = subtitleButton.bounds
+            pop.sourceView = moreButton
+            pop.sourceRect = moreButton.bounds
         }
         present(sheet, animated: true)
     }
@@ -1228,7 +1251,7 @@ final class NativePlayerViewController: UIViewController {
                 guard let self = self else { return }
                 self.currentSpeed = spd
                 self.mediaPlayer?.rate = spd
-                self.speedButton.setTitle("\(String(format: "%g", spd))×", for: .normal)
+                self.rebuildMoreMenu()
                 self.showToast("Tempo: \(label)")
                 self.scheduleHideControls()
             })
@@ -1237,8 +1260,8 @@ final class NativePlayerViewController: UIViewController {
             self?.scheduleHideControls()
         })
         if let pop = sheet.popoverPresentationController {
-            pop.sourceView = speedButton
-            pop.sourceRect = speedButton.bounds
+            pop.sourceView = moreButton
+            pop.sourceRect = moreButton.bounds
         }
         present(sheet, animated: true)
     }
@@ -1269,8 +1292,8 @@ final class NativePlayerViewController: UIViewController {
             self?.scheduleHideControls()
         })
         if let pop = sheet.popoverPresentationController {
-            pop.sourceView = sleepButton
-            pop.sourceRect = sleepButton.bounds
+            pop.sourceView = moreButton
+            pop.sourceRect = moreButton.bounds
         }
         present(sheet, animated: true)
     }
@@ -1279,8 +1302,7 @@ final class NativePlayerViewController: UIViewController {
         sleepTimer?.invalidate()
         let seconds = TimeInterval(minutes * 60)
         sleepEndDate = Date().addingTimeInterval(seconds)
-        sleepButton.setImage(UIImage(systemName: "moon.zzz.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)), for: .normal)
-        sleepButton.tintColor = .systemYellow
+        rebuildMoreMenu()
         sleepTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
             guard let self = self else { return }
             self.cancelSleepTimer()
@@ -1295,8 +1317,7 @@ final class NativePlayerViewController: UIViewController {
         sleepTimer?.invalidate()
         sleepTimer = nil
         sleepEndDate = nil
-        sleepButton.setImage(UIImage(systemName: "moon.zzz", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)), for: .normal)
-        sleepButton.tintColor = .white
+        rebuildMoreMenu()
     }
 
     @objc private func openAVPlayerFallback() {

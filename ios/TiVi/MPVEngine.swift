@@ -20,13 +20,14 @@ struct EngineTrack {
 
 private final class MPVGLView: GLKView {
     var onLayout: (() -> Void)?
+    private var lastLayoutSize: CGSize = .zero
 
     override init(frame: CGRect, context: EAGLContext) {
         super.init(frame: frame, context: context)
         backgroundColor = .black
         isUserInteractionEnabled = false
         autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        contentScaleFactor = UIScreen.main.nativeScale
+        contentScaleFactor = min(UIScreen.main.scale, 2.0)
         enableSetNeedsDisplay = false
         drawableColorFormat = .RGBA8888
         drawableDepthFormat = .formatNone
@@ -36,7 +37,10 @@ private final class MPVGLView: GLKView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        onLayout?()
+        if bounds.size != lastLayoutSize {
+            lastLayoutSize = bounds.size
+            onLayout?()
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -57,7 +61,9 @@ final class MPVEngine: NSObject, GLKViewDelegate {
 
     private var mpv: OpaquePointer?
     private var mpvGL: OpaquePointer?
-    private let eventQueue = DispatchQueue(label: "com.tivi.mpv.events", qos: .userInitiated)
+    private let stateLock = NSLock()
+    private var renderPending = false
+    private var drainPending = false
     private(set) var currentTime: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
     private(set) var isPlaying: Bool = false
@@ -78,16 +84,20 @@ final class MPVEngine: NSObject, GLKViewDelegate {
         super.init()
         gv.delegate = self
         gv.onLayout = { [weak self] in
-            guard let self, !self.isInBackground, !self.isDestroyed, self.mpvGL != nil else { return }
-            guard UIApplication.shared.applicationState != .background else { return }
-            if self.glView.bounds.width > 1 && self.glView.bounds.height > 1 {
-                self.glView.display()
-            }
+            self?.forceRedraw()
         }
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(onDidEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         nc.addObserver(self, selector: #selector(onDidBecomeActive), name: UIApplication.willEnterForegroundNotification, object: nil)
         nc.addObserver(self, selector: #selector(onDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    func forceRedraw() {
+        guard !isInBackground, !isDestroyed, mpvGL != nil else { return }
+        guard UIApplication.shared.applicationState != .background else { return }
+        if glView.bounds.width > 1 && glView.bounds.height > 1 {
+            glView.display()
+        }
     }
 
     deinit {
@@ -135,6 +145,8 @@ final class MPVEngine: NSObject, GLKViewDelegate {
             mpv_set_option_string(ctx, "vo", "libmpv")
             mpv_set_option_string(ctx, "hwdec", "videotoolbox")
             mpv_set_option_string(ctx, "hwdec-image-format", "nv12")
+            mpv_set_option_string(ctx, "framedrop", "vo")
+            mpv_set_option_string(ctx, "vd-lavc-threads", "4")
             mpv_set_option_string(ctx, "subs-match-os-language", "yes")
             mpv_set_option_string(ctx, "subs-fallback", "yes")
             mpv_set_option_string(ctx, "user-agent", "VLC/3.0.20 LibVLC/3.0.20")
@@ -227,14 +239,26 @@ final class MPVEngine: NSObject, GLKViewDelegate {
         mpv_render_context_set_update_callback(gl, { raw in
             guard let raw else { return }
             let engine = Unmanaged<MPVEngine>.fromOpaque(raw).takeUnretainedValue()
-            DispatchQueue.main.async {
-                guard !engine.isInBackground, !engine.isDestroyed, engine.mpvGL != nil else { return }
-                guard UIApplication.shared.applicationState != .background else { return }
-                if engine.glView.bounds.width > 1 && engine.glView.bounds.height > 1 {
-                    engine.glView.display()
-                }
-            }
+            engine.scheduleRender()
         }, weakSelf)
+    }
+
+    private nonisolated func scheduleRender() {
+        stateLock.lock()
+        if renderPending {
+            stateLock.unlock()
+            return
+        }
+        renderPending = true
+        stateLock.unlock()
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            self.renderPending = false
+            self.stateLock.unlock()
+            self.forceRedraw()
+        }
     }
 
     // MARK: - GLKViewDelegate
@@ -273,6 +297,7 @@ final class MPVEngine: NSObject, GLKViewDelegate {
                     mpv_render_context_render(mpvGL, &params)
                 }
             }
+            mpv_render_context_report_swap(mpvGL)
         }
     }
 
@@ -404,10 +429,20 @@ final class MPVEngine: NSObject, GLKViewDelegate {
     // MARK: - Event Loop & Helpers
 
     private nonisolated func scheduleEventDrain() {
-        eventQueue.async { [weak self] in
-            Task { @MainActor in
-                self?.drainEvents()
-            }
+        stateLock.lock()
+        if drainPending {
+            stateLock.unlock()
+            return
+        }
+        drainPending = true
+        stateLock.unlock()
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            self.drainPending = false
+            self.stateLock.unlock()
+            self.drainEvents()
         }
     }
 

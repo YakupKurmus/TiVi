@@ -2,7 +2,7 @@ import UIKit
 
 /// Shared full-height frosted-glass Playlist Overlay (Group Dropdown, channel logos, name filter, ":" prefix stripping).
 /// Animates flying in from bottom to top, and out from top to bottom.
-final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate {
+final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableViewDelegate, UITableViewDataSourcePrefetching, UITextFieldDelegate, UIGestureRecognizerDelegate {
     var onSelectIndex: ((Int) -> Void)?
     var onToggleFavorite: ((Int) -> Void)?
     var onClose: (() -> Void)?
@@ -10,14 +10,15 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
     private static let cellReuseId = "SharedGlassChannelCell"
     private static let logoCache: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
-        c.countLimit = 400
+        c.countLimit = 600
         return c
     }()
     private static let logoSession: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 6
         cfg.timeoutIntervalForResource = 10
-        cfg.httpMaximumConnectionsPerHost = 6
+        cfg.httpMaximumConnectionsPerHost = 8
+        cfg.urlCache = URLCache(memoryCapacity: 32 * 1024 * 1024, diskCapacity: 128 * 1024 * 1024, diskPath: "tivi_logo_cache")
         cfg.requestCachePolicy = .returnCacheDataElseLoad
         return URLSession(configuration: cfg)
     }()
@@ -89,6 +90,7 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
         addSubview(glassPanel)
 
         let content = glassPanel.contentView
+        content.backgroundColor = UIColor(white: 0.08, alpha: 0.68)
 
         let grabber = UIView()
         grabber.backgroundColor = UIColor.white.withAlphaComponent(0.32)
@@ -167,8 +169,10 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
         tableView.separatorInset = UIEdgeInsets(top: 0, left: 66, bottom: 0, right: 14)
         tableView.dataSource = self
         tableView.delegate = self
+        tableView.prefetchDataSource = self
         tableView.rowHeight = 58
-        tableView.estimatedRowHeight = 58
+        tableView.estimatedRowHeight = 0
+        tableView.indicatorStyle = .white
         tableView.keyboardDismissMode = .onDrag
         tableView.register(SharedGlassChannelCell.self, forCellReuseIdentifier: Self.cellReuseId)
         tableView.translatesAutoresizingMaskIntoConstraints = false
@@ -370,12 +374,27 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
                 self.onToggleFavorite?(qIdx)
                 if self.selectedGroup == "Favoriten" {
                     self.applyFilter()
-                } else {
-                    self.tableView.reloadData()
+                } else if let currentRow = self.filteredIndices.firstIndex(of: qIdx) {
+                    self.tableView.reloadRows(at: [IndexPath(row: currentRow, section: 0)], with: .none)
                 }
             }
         )
         return cell
+    }
+
+    func tableView(_ tableView: UITableView, prefetchRowsAt indexPaths: [IndexPath]) {
+        for ip in indexPaths {
+            guard ip.row < filteredIndices.count else { continue }
+            let logoUrl = queue[filteredIndices[ip.row]].logo
+            guard !logoUrl.isEmpty,
+                  Self.logoCache.object(forKey: logoUrl as NSString) == nil,
+                  let url = URL(string: logoUrl) else { continue }
+            Self.logoSession.dataTask(with: url) { data, _, _ in
+                guard let data = data, let rawImg = UIImage(data: data) else { return }
+                let thumb = rawImg.preparingThumbnail(of: CGSize(width: 80, height: 80)) ?? rawImg
+                Self.logoCache.setObject(thumb, forKey: logoUrl as NSString)
+            }.resume()
+        }
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -386,6 +405,14 @@ final class GlassPlaylistOverlayView: UIView, UITableViewDataSource, UITableView
 }
 
 private final class SharedGlassChannelCell: UITableViewCell {
+    private static let starImage = UIImage(
+        systemName: "star",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+    )
+    private static let starFillImage = UIImage(
+        systemName: "star.fill",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+    )
     private let logoBox = UIView()
     private let logoImageView = UIImageView()
     private let monogramLabel = UILabel()
@@ -512,13 +539,7 @@ private final class SharedGlassChannelCell: UITableViewCell {
         livePill.isHidden = !isCurrent
         livePill.text = isLive ? " ● LIVE " : " ▶ "
         favButton.isHidden = !showFavorite
-        favButton.setImage(
-            UIImage(
-                systemName: isFavorite ? "star.fill" : "star",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-            ),
-            for: .normal
-        )
+        favButton.setImage(isFavorite ? Self.starFillImage : Self.starImage, for: .normal)
         favButton.tintColor = isFavorite ? .systemYellow : UIColor.white.withAlphaComponent(0.45)
         self.onFavoriteTap = onFavoriteTap
 
